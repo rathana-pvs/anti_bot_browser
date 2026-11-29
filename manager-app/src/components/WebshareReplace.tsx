@@ -1,31 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { setVisibleInterval } from '../services/visibleInterval';
 import { RefreshCw } from 'lucide-react';
 import { fetchWebshareReplace, startWebshareReplace, WebshareReplaceRun } from '../services/api';
 import { useAppDialog } from './ui/AppDialogProvider';
 
 /** Webshare replacement state for the Proxies page. Each Webshare source keeps its own API key,
  * set in the source's settings; a proxy is replaced with its own source's key. */
-export function useWebshare(onRefresh: () => void) {
+export function useWebshare(onRefresh: () => void, active = true) {
   const { showAlert, showConfirm } = useAppDialog();
   const [run, setRun] = useState<WebshareReplaceRun>({ state: 'idle' });
   const lastRun = useRef<string | undefined>(undefined);
   const running = run.state === 'running';
 
+  const refresh = useRef(onRefresh);
+  refresh.current = onRefresh;
   useEffect(() => {
-    fetchWebshareReplace().then(setRun).catch(() => {});
-  }, []);
+    if (!active) return;
+    let cancelled = false;
+    fetchWebshareReplace().then(next => {
+      if (!cancelled) { setRun(next); refresh.current(); }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [active]);
 
   useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(async () => {
+    if (!active || !running) return;
+    return setVisibleInterval(async () => {
       try {
         const next = await fetchWebshareReplace();
         setRun(next);
-        if (next.state !== 'running') onRefresh();
+        if (next.state !== 'running') refresh.current();
       } catch { /* the next poll tries again */ }
     }, 2000);
-    return () => window.clearInterval(timer);
-  }, [running, onRefresh]);
+  }, [active, running]);
 
   // Show what happened once, when a run this page started finishes.
   useEffect(() => {

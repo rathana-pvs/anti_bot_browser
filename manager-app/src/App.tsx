@@ -25,15 +25,14 @@ import { waitForBackend } from './services/backendStartup';
 import { BackendConnectionScreen } from './components/BackendConnectionScreen';
 import { ProxyPanel } from './components/ProxyPanel';
 import { CampaignsPanel } from './components/CampaignsPanel';
-import { ReelCreator } from './components/reel-creator/ReelCreator';
-import { ReelCreatorBoundary } from './components/reel-creator/ReelCreatorBoundary';
-import { AIReelStudio } from './components/ai-reel-studio/AIReelStudio';
+import { StudioPage } from './components/StudioPage';
 import type { CreatedReelMedia } from './types/reelCreator';
 import { CreateProfileModal } from './components/CreateProfileModal';
 import { TelemetryFooter } from './components/TelemetryFooter';
 import { ProfileActionErrorModal } from './components/ProfileActionErrorModal';
 import { SetupCenter } from './components/SetupCenter';
 import { SettingsModal } from './components/SettingsModal';
+import { RetainedPage } from './components/RetainedPage';
 import { NavRail, AppPage } from './components/NavRail';
 import { AccountsPage } from './components/accounts/AccountsPage';
 import { DevicesPage } from './components/devices/DevicesPage';
@@ -54,6 +53,9 @@ import { AccountTab, clearableFailures, phoneOf, useQueueExecutions } from './co
 import { fetchSetupStatus, isDesktopApp, SetupSnapshot } from './services/setup';
 import { useAppDialog } from './components/ui/AppDialogProvider';
 import { setVisibleInterval } from './services/visibleInterval';
+import { MiniStatus } from './components/mini/MiniStatus';
+import { useStatusPanel } from './components/mini/useStatusPanel';
+import { liveTargetOf, useLiveWindows } from './components/live/liveWindows';
 
 interface ProfileActionError {
   profileId: string;
@@ -311,6 +313,16 @@ export const App: React.FC = () => {
     setQueueRequest({ profileId, executionId, key: Date.now() });
   };
 
+  const liveWindows = useLiveWindows();
+  const popOutLive = (profile: Profile) => {
+    liveWindows.open?.(liveTargetOf(profile)).catch((error) => showToast(`Couldn’t open the live window: ${String(error)}`, 'error'));
+  };
+
+  const statusPanel = useStatusPanel((target) => {
+    if (target.page === 'live') openAccountPage(target.profileId, 'browser');
+    else openQueue(target.profileId, target.executionId);
+  });
+
   const clearFailures = async (profile: Profile, before?: number) => {
     const items = clearableFailures(profile.id, executions, before);
     const when = before === undefined ? '' : new Date(before).toDateString() === new Date().toDateString()
@@ -549,7 +561,7 @@ export const App: React.FC = () => {
   return (
     <div
       onContextMenu={(e) => { if (!allowsNativeMenu(e.target)) e.preventDefault(); }}
-      className="w-screen h-screen flex flex-col bg-background text-zinc-100 overflow-hidden font-sans"
+      className="relative w-screen h-screen flex flex-col bg-background text-zinc-100 overflow-hidden font-sans"
     >
       <div className="flex-1 flex overflow-hidden">
         {/* An account opened from Phones stays under Phones in the rail; leaving it by the rail closes it. */}
@@ -560,61 +572,89 @@ export const App: React.FC = () => {
             if (fromPhones || (next === 'accounts' && page === 'accounts')) setOpenAccount(null);
           }}
           onOpenSettings={() => setIsSettingsOpen(true)}
-          badges={{ accounts: accountsAttention, queue: campaignAttention }} />
+          badges={{ accounts: accountsAttention, queue: campaignAttention }}
+          statusOpen={statusPanel.place !== 'hidden'} onToggleStatus={statusPanel.toggle} />
 
         <main className={`flex-1 flex min-w-0 overflow-hidden ${page === 'accounts' ? '' : 'hidden'}`}>
-          {currentAccount && openAccount && <AccountPage key={currentAccount.id} profile={currentAccount} devices={devices} tab={openAccount.tab}
-              onTabChange={(tab) => setOpenAccount({ ...openAccount, id: currentAccount.id, tab })}
-              backLabel={openAccount.from === 'devices' ? 'Devices' : 'Accounts'}
-              onBack={() => { const from = openAccount.from; setOpenAccount(null); if (from === 'devices') setPage('devices'); }}
-              onOpenDevice={openDevice} handlers={handlers} busy={busyIds.has(currentAccount.id)}
-              executions={executions} proxies={proxies} profiles={profiles} groups={profileGroups} onSave={handleUpdate}
-              onOpenQueue={(executionId) => openQueue(currentAccount.id, executionId)} onReload={loadData} />}
-          {/* Kept mounted behind an open account, so Back returns to the same folder, filters and scroll. */}
-          <div className={`flex min-h-0 min-w-0 flex-1 ${currentAccount && openAccount ? 'hidden' : ''}`}>
-            <AccountsPage profiles={profiles} proxies={proxies} devices={devices} onOpenDevice={openDevice} groups={profileGroups} executions={executions} handlers={handlers} folderHandlers={folderHandlers}
-              busyIds={busyIds} deviceFocus={accountsDevice} onDeviceFocused={() => setAccountsDevice(null)} onCreate={() => { setPhonePreset(null); setIsCreateModalOpen(true); }} onImport={() => setImportOpen(true)} />
-          </div>
+          <RetainedPage active={page === 'accounts'}>
+            {currentAccount && openAccount && <AccountPage active={page === 'accounts'} key={currentAccount.id} profile={currentAccount} devices={devices} tab={openAccount.tab}
+                onTabChange={(tab) => setOpenAccount({ ...openAccount, id: currentAccount.id, tab })}
+                backLabel={openAccount.from === 'devices' ? 'Devices' : 'Accounts'}
+                onBack={() => { const from = openAccount.from; setOpenAccount(null); if (from === 'devices') setPage('devices'); }}
+                onOpenDevice={openDevice} handlers={handlers} busy={busyIds.has(currentAccount.id)}
+                executions={executions} proxies={proxies} profiles={profiles} groups={profileGroups} onSave={handleUpdate}
+                onOpenQueue={(executionId) => openQueue(currentAccount.id, executionId)} onReload={loadData}
+                poppedOut={liveWindows.popped.has(currentAccount.id)}
+                onPopOut={liveWindows.open ? () => popOutLive(currentAccount) : undefined} />}
+            {/* Kept mounted behind an open account, so Back returns to the same folder, filters and scroll. */}
+            <div className={`flex min-h-0 min-w-0 flex-1 ${currentAccount && openAccount ? 'hidden' : ''}`}>
+              <AccountsPage active={page === 'accounts'} profiles={profiles} proxies={proxies} devices={devices} onOpenDevice={openDevice} groups={profileGroups} executions={executions} handlers={handlers} folderHandlers={folderHandlers}
+                busyIds={busyIds} deviceFocus={accountsDevice} onDeviceFocused={() => setAccountsDevice(null)} onCreate={() => { setPhonePreset(null); setIsCreateModalOpen(true); }} onImport={() => setImportOpen(true)} />
+            </div>
+          </RetainedPage>
         </main>
 
         <main className={`flex-1 flex min-w-0 overflow-hidden ${page === 'post' || page === 'queue' ? '' : 'hidden'}`}>
-          <CampaignsPanel
-            section={page === 'queue' ? 'queue' : 'post'}
-            onSectionChange={setPage}
-            profiles={profiles}
-            queueRequest={queueRequest}
-            reelRequest={reelRequest}
-            onAttentionChange={setCampaignAttention}
-            onEditProfile={(profileId) => openAccountPage(profileId, 'settings')}
-            onSelectProfile={(profileId) => openAccountPage(profileId, 'browser')}
-            onOpenAccount={(profileId) => openAccountPage(profileId, 'overview')}
-          />
+          <RetainedPage active={page === 'post' || page === 'queue'} eager>
+            <CampaignsPanel
+              active={page === 'post' || page === 'queue'}
+              section={page === 'queue' ? 'queue' : 'post'}
+              onSectionChange={setPage}
+              profiles={profiles}
+              queueRequest={queueRequest}
+              reelRequest={reelRequest}
+              onAttentionChange={setCampaignAttention}
+              onEditProfile={(profileId) => openAccountPage(profileId, 'settings')}
+              onSelectProfile={(profileId) => openAccountPage(profileId, 'browser')}
+              onOpenAccount={(profileId) => openAccountPage(profileId, 'overview')}
+            />
+          </RetainedPage>
         </main>
 
-        <main className={`flex-1 min-w-0 overflow-y-auto bg-background ${page === 'reel_studio' ? '' : 'hidden'}`}>
-          <ReelCreatorBoundary><ReelCreator active={page === 'reel_studio'} onUseReel={useCreatedReel} /></ReelCreatorBoundary>
-        </main>
-
-        <main className={`flex-1 min-w-0 overflow-y-auto bg-background ${page === 'ai_studio' ? '' : 'hidden'}`}>
-          <ReelCreatorBoundary><AIReelStudio active={page === 'ai_studio'} onUseReel={useCreatedReel} /></ReelCreatorBoundary>
+        <main className={`flex-1 flex min-w-0 overflow-hidden bg-background ${page === 'studio' ? '' : 'hidden'}`}>
+          <RetainedPage active={page === 'studio'}>
+            <StudioPage active={page === 'studio'} onUseReel={useCreatedReel} />
+          </RetainedPage>
         </main>
 
         <main className={`flex-1 flex min-w-0 overflow-hidden ${page === 'devices' ? '' : 'hidden'}`}>
-          <DevicesPage active={page === 'devices'} profiles={profiles} proxies={proxies} stats={systemStats} focus={phoneFocus} rescan={phoneRescan}
-            onImport={(device, user) => { setPhonePreset({ serial: device.serial, userId: user.user_id }); setIsCreateModalOpen(true); }}
-            onAccountsChanged={loadData} onViewAccounts={viewDeviceAccounts}
-            onOpenAccount={(profileId) => openAccountPage(profileId, 'overview', 'devices')} />
+          <RetainedPage active={page === 'devices'}>
+            <DevicesPage active={page === 'devices'} profiles={profiles} proxies={proxies} stats={systemStats} focus={phoneFocus} rescan={phoneRescan}
+              onImport={(device, user) => { setPhonePreset({ serial: device.serial, userId: user.user_id }); setIsCreateModalOpen(true); }}
+              onAccountsChanged={loadData} onViewAccounts={viewDeviceAccounts}
+              onOpenAccount={(profileId) => openAccountPage(profileId, 'overview', 'devices')} />
+          </RetainedPage>
         </main>
 
         <main className={`flex-1 flex min-w-0 overflow-hidden ${page === 'proxies' ? '' : 'hidden'}`}>
-          <ProxyPanel
-            proxies={proxies}
-            profiles={profiles}
-            onRefresh={loadData}
-            onSelectProfile={(profileId) => openAccountPage(profileId, 'settings')}
-          />
+          <RetainedPage active={page === 'proxies'}>
+            <ProxyPanel
+              active={page === 'proxies'}
+              proxies={proxies}
+              profiles={profiles}
+              onRefresh={loadData}
+              onSelectProfile={(profileId) => openAccountPage(profileId, 'settings')}
+            />
+          </RetainedPage>
         </main>
       </div>
+
+      {statusPanel.place === 'docked' && (
+        <div className="pointer-events-none absolute bottom-10 right-4 z-40 w-[340px]">
+          <div className="pointer-events-auto">
+            <MiniStatus mode="docked"
+              onOpenQueue={(executionId, profileId) => openQueue(profileId, executionId)}
+              onOpenLive={(target) => {
+                if (!liveWindows.open) { openAccountPage(target.id, 'browser'); return; }
+                liveWindows.open(target).catch(() => openAccountPage(target.id, 'browser'));
+              }}
+              onPopOut={statusPanel.popOut ? () => {
+                statusPanel.popOut!().catch((error) => showToast(`Couldn’t open the status window: ${String(error)}`, 'error'));
+              } : undefined}
+              onClose={() => statusPanel.setPlace('hidden')} />
+          </div>
+        </div>
+      )}
 
       <TelemetryFooter stats={systemStats} loading={!statsLoaded} />
 

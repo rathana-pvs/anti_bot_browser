@@ -2,16 +2,23 @@ from pathlib import Path
 
 AUDIO_DIR = Path(__file__).parent / 'audio'
 PRESETS = {
-    'breaking': {'name': 'Breaking pulse', 'description': 'Urgent pulse and restrained news percussion.', 'duration': 20},
-    'urgent_wire': {'name': 'Urgent wire', 'description': 'Fast electronic ticks and driving bass for developing stories.', 'duration': 30},
-    'alert_desk': {'name': 'Alert desk', 'description': 'Sharp newsroom percussion with a confident brass-like pulse.', 'duration': 30},
-    'live_update': {'name': 'Live update', 'description': 'Light, quick-moving rhythm for rolling coverage and short updates.', 'duration': 30},
-    'developing_story': {'name': 'Developing story', 'description': 'Slow-building tension for unfolding events and investigations.', 'duration': 30},
-    'major_headline': {'name': 'Major headline', 'description': 'Broad cinematic chords and steady drums for major announcements.', 'duration': 30},
-    'washington_watch': {'name': 'Washington watch', 'description': 'Restrained piano-like notes and a low pulse for US political coverage.', 'duration': 30},
-    'headlines': {'name': 'Daily headlines', 'description': 'A brighter, steady general-news bed.', 'duration': 20},
-    'politics': {'name': 'Politics briefing', 'description': 'Measured low-key backing for political reporting.', 'duration': 20},
+    'news_intro': {'name': 'News intro', 'description': 'Driving news background with a confident intro.', 'duration': 17},
+    'daily_news': {'name': 'Daily news theme', 'description': 'A steady, longer theme for general news.', 'duration': 40},
+    'news_opener': {'name': 'News opener', 'description': 'A short logo opener for headlines.', 'duration': 12},
+    'breaking_intro': {'name': 'Breaking news intro', 'description': 'A short, urgent breaking-news sting.', 'duration': 9},
 }
+# Tracks that were bundled before; reels saved with one open with the recipe's music instead.
+RETIRED_PRESETS = ('breaking', 'urgent_wire', 'alert_desk', 'live_update', 'developing_story', 'major_headline',
+                   'washington_watch', 'headlines', 'politics')
+
+
+def known_preset(value):
+    """The validated music choice; a retired track becomes 'auto'."""
+    if value in RETIRED_PRESETS:
+        return 'auto'
+    if value not in ('auto', 'off', 'custom', *PRESETS):
+        raise ValueError('Choose one of the available music options.')
+    return value
 
 
 def preset_path(preset):

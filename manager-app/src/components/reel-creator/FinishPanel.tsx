@@ -9,7 +9,7 @@ import { Textarea } from '../ui/Textarea';
 import { reelApi } from '../../services/reelCreator';
 import type { LookInfo, MusicTrack, Reel, ReelGoal, ReelMotion } from '../../types/reelCreator';
 import { Thumb } from './Thumb';
-import { GoalPicker } from './SourceInput';
+import { GoalPicker } from './GoalPicker';
 
 interface Props {
   linkedArticle?: { title: string; url: string };
@@ -24,8 +24,7 @@ interface Props {
   busy: boolean;
   writing: boolean;
   canWrite: boolean;
-  onBrand: (patch: Partial<Pick<Reel, 'brand' | 'logo_id' | 'source'>>) => void;
-  onDate: (dateline: string) => void;
+  onBrand: (patch: Partial<Pick<Reel, 'brand' | 'logo_id'>>) => void;
   onProgress: (show: boolean) => void;
   onMotion: (motion: ReelMotion) => void;
   onMusic: (music: string) => void;
@@ -68,8 +67,6 @@ export function FinishPanel(p: Props) {
       </Button>
       <input ref={file} type="file" accept="image/png" hidden onChange={event => { const chosen = event.target.files?.[0]; event.target.value = ''; if (chosen) p.onLogo(chosen); }} />
       <Input value={p.reel.brand} onChange={event => p.onBrand({ brand: event.target.value })} maxLength={48} aria-label="Brand name" placeholder="Brand" />
-      <Input value={p.reel.source} onChange={event => p.onBrand({ source: event.target.value })} maxLength={90} aria-label="Source" placeholder="Source" />
-      <Input value={p.reel.dateline} onChange={event => p.onDate(event.target.value)} maxLength={32} aria-label="Date" placeholder="Date" className="max-w-[130px]" />
     </div>
     <div className="flex items-center gap-3">
       <div className="min-w-0 flex-1"><Select value={p.reel.music} options={options} ariaLabel="Music" disabled={p.busy}

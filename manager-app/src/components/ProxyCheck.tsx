@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { fetchProxyCheck, ProxyCheckRun, startProxyCheck, stopProxyCheck } from '../services/api';
 import { GRADE_LABEL, GRADE_TONE, ProxyGrade, ProxyItem, proxyWarnings } from '../types/proxy';
+import { setVisibleInterval } from '../services/visibleInterval';
 import { cn } from './ui/cn';
 
 const POLL_MS = 1000;
 
 /** The backend's proxy check run: start, stop and follow it, refreshing the list as results land. */
-export function useProxyCheckRun(onRefresh: () => void) {
+export function useProxyCheckRun(onRefresh: () => void, active = true) {
   const [run, setRun] = useState<ProxyCheckRun>({ state: 'idle' });
   const [showSummary, setShowSummary] = useState(false);
   const lastDone = useRef(-1);
@@ -29,15 +30,14 @@ export function useProxyCheckRun(onRefresh: () => void) {
   }, []);
 
   // Pick up a run that was already going, e.g. after switching pages.
-  useEffect(() => { void poll(); }, [poll]);
+  useEffect(() => { if (active) void poll(); }, [active, poll]);
   useEffect(() => {
-    if (run.state !== 'running') return;
-    const timer = window.setInterval(async () => {
+    if (!active || run.state !== 'running') return;
+    return setVisibleInterval(async () => {
       const next = await poll();
       if (next && next.state !== 'running') { setShowSummary(true); refresh.current(); }
     }, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [run.state, poll]);
+  }, [active, run.state, poll]);
 
   const start = async (ids?: string[], force = false) => {
     lastDone.current = -1;

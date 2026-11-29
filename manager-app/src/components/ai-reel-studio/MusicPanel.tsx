@@ -39,7 +39,7 @@ export function MusicPanel({ composition, busy, onMusic, onSting }: { compositio
   const own = composition.music === 'custom' ? mine.find(t => t.id === composition.music_id) : undefined;
   useEffect(() => { setLink(own?.source_url ?? ''); }, [own?.id, own?.source_url]);
 
-  const recipeTrack = lookMusic[composition.recipe ?? 'clean'];
+  const recipeTrack = lookMusic[composition.recipe ?? 'editorial'];
   const recipeName = builtIn.find(t => t.id === recipeTrack)?.name;
   const stop = () => { audio.current?.pause(); audio.current = null; setPlaying(false); };
   useEffect(() => stop, []);

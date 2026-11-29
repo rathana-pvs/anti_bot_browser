@@ -287,7 +287,10 @@ class ReelCreator:
         """Check every file exists and the text fits; returns (images, logo, music)."""
         images = {image_id: self.asset_path(image_id, 'image') for image_id in reel.image_ids()}
         logo = self.asset_path(reel.logo_id, 'logo') if reel.logo_id else None
-        if not any(scene.headline or scene.detail for scene in reel.scenes):
+        if getattr(reel, 'look', None) == 'image':  # an image reel is its images: no text needed
+            if not any(scene.image_id for scene in reel.scenes):
+                raise ValueError('Add an image to at least one scene.')
+        elif not any(scene.headline or scene.detail for scene in reel.scenes):
             raise ValueError('Add a headline to at least one scene.')
         plan_for(reel, 360, images, logo)  # lays out all text; raises a readable error if it cannot fit
         if isinstance(reel, Composition):
@@ -350,19 +353,6 @@ class ReelCreator:
                 ImageOps.contain(image, (256, 160)).convert('RGB').save(path, 'JPEG', quality=80)
             return path
 
-    def _prepare_images(self, reel, images, scene_index=None):
-        # Pop art cuts its subject out of the photo; a composition does that only for scenes in the pop collage layout.
-        if isinstance(reel, Composition):
-            popped = {s.image_id for s in reel.scenes if s.layout == 'pop_collage' and s.image_id}
-        else:
-            popped = set(images) if reel.look == 'pop_art' else set()
-        if not popped:
-            return images
-        from .cutout import prepare_cutout
-        selected = ({reel.scenes[scene_index].image_id} if scene_index is not None else set(images)) & popped
-        return {key: prepare_cutout(path, self.root / 'cutouts') if key in selected else path
-                for key, path in images.items()}
-
     def render_poster(self, reel, scene_index=0):
         """The scene as it looks once its text has animated in. Runs alongside a video render."""
         if not 0 <= scene_index < len(reel.scenes):
@@ -372,7 +362,6 @@ class ReelCreator:
             if key in self._posters:
                 return self._posters[key]
             images, logo, _ = self.validate_assets(reel)
-            images = self._prepare_images(reel, images, scene_index)
             plan = plan_for(reel, PREVIEW_WIDTH, images, logo, FPS)
             output = io.BytesIO()
             plan.frame(plan.settled(scene_index)).save(output, format='JPEG', quality=88)
@@ -394,14 +383,13 @@ class ReelCreator:
         if not 0 <= scene_index < len(reel.scenes):
             raise ValueError('That scene does not exist.')
         if ratio not in RATIOS:
-            raise ValueError('Choose 9:16 or 4:5.')
+            raise ValueError('Choose 9:16, 4:5 or 2:3.')
         reel = reel.model_copy(update=dict(ratio=ratio, show_progress=False))  # a still has no progress to show
         photo_id = hashlib.sha256((reel.model_dump_json() + ':' + str(scene_index)).encode()).hexdigest()[:32]
         path = self.photo_path(photo_id)
         if not path.is_file():
             with self.poster_lock:
                 images, logo, _ = self.validate_assets(reel)
-                images = self._prepare_images(reel, images, scene_index)
                 plan = plan_for(reel, FINAL_WIDTH, images, logo, FPS)
                 self.media_dir.mkdir(parents=True, exist_ok=True)
                 partial = path.with_suffix('.part')
@@ -773,7 +761,6 @@ class ReelCreator:
                 raise RuntimeError('At least 512 MB of free disk space is required to render.')
             reel = parse_document(job['reel'])
             images, logo, music = self.validate_assets(reel)
-            images = self._prepare_images(reel, images)
             output = workdir / 'output.mp4'
             self._encode(job, reel, images, logo, music, output)
             self.store.update(job['id'], state='verifying', progress=0.99)

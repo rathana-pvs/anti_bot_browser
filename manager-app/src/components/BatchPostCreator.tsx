@@ -47,6 +47,7 @@ export type CampaignKind = 'posts' | 'live' | 'warmup';
 const RECENT_VISIT_MINUTES = 90;
 
 interface BatchPostCreatorProps {
+  active?: boolean;
   profiles: Profile[];
   onBatchCreated: () => void;
   mode?: CampaignKind;
@@ -76,6 +77,7 @@ interface DraftPostRow {
 
 export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
   profiles,
+  active = true,
   onBatchCreated,
   mode = 'posts',
   incomingReel,
@@ -87,9 +89,9 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
   const warmupMode = mode === 'warmup';
   const [autoWarmingOn, setAutoWarmingOn] = useState(false);
   useEffect(() => {
-    if (!warmupMode) return;
+    if (!active || !warmupMode) return;
     fetchAutoWarming().then(summary => setAutoWarmingOn(summary.enabled)).catch(() => undefined);
-  }, [warmupMode]);
+  }, [active, warmupMode]);
   const storageKey = (name: string) => `${STORAGE_PREFIX[mode]}_${name}`;
   const [warmingOptions, setWarmingOptions] = useState<WarmingOptions>(() => {
     // Older versions saved many low-level options; keep only the two choices they map to.
@@ -213,6 +215,7 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
   // Accounts that already have queued or running work start this batch only after it.
   const [busyProfileIds, setBusyProfileIds] = useState<string[]>([]);
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     const load = async () => {
       try {
@@ -225,7 +228,7 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
     load();
     const stop = setVisibleInterval(load, 10000);
     return () => { cancelled = true; stop(); };
-  }, []);
+  }, [active]);
 
   useEffect(() => {
     localStorage.setItem(storageKey('warming_options'), JSON.stringify(warmingOptions));

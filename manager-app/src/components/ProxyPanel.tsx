@@ -21,6 +21,7 @@ const ACCOUNT_LIMIT_OPTIONS = Array.from({ length: 20 }, (_, i) => i + 1);
 type ProxySortKey = 'proxy' | 'location' | 'assignment' | 'latency' | 'quality';
 
 interface ProxyPanelProps {
+  active?: boolean;
   proxies: ProxyItem[];
   profiles: Profile[];
   onRefresh: () => void;
@@ -29,6 +30,7 @@ interface ProxyPanelProps {
 
 export const ProxyPanel: React.FC<ProxyPanelProps> = ({
   proxies,
+  active = true,
   profiles,
   onRefresh,
   onSelectProfile,
@@ -40,7 +42,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
   // null: closed · 'new': adding one · otherwise the source being edited.
   const [editing, setEditing] = useState<ProxySource | 'new' | null>(null);
   const loadSources = () => fetchProxySources().then(setSources).catch(() => {});
-  useEffect(() => { void loadSources(); }, [proxies]);
+  useEffect(() => { if (active) void loadSources(); }, [active, proxies]);
   const source = sources.find(s => s.id === sourceId) ?? null;
   const sourceById = new Map(sources.map(s => [s.id, s]));
   // A source that was deleted, or never loaded, falls back to all proxies.
@@ -48,7 +50,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
   const inSource = (proxy: ProxyItem) => sourceId === ALL_SOURCES || (proxy.source_id || 'default') === sourceId;
   const sourceProxies = proxies.filter(inSource);
   const [importSource, setImportSource] = useState('default');
-  const checkRun = useProxyCheckRun(onRefresh);
+  const checkRun = useProxyCheckRun(onRefresh, active);
   const checkingIds = new Set(checkRun.run.running_ids || []);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [importText, setImportText] = useState('');
@@ -64,7 +66,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
   const location = useProxyLocationFilter(proxies);
   const inLocation = new Set(location.filtered.map(p => p.id));
   const [isDeleting, setIsDeleting] = useState(false);
-  const webshare = useWebshare(onRefresh);
+  const webshare = useWebshare(onRefresh, active);
   const busy = isDeleting || isImporting || isSyncing || isRefreshingStatus || checkRun.running || webshare.running;
   // A source that uses its provider's API only gets proxies by syncing; pasted ones go to a manual source.
   const importable = sources.filter(s => !s.uses_api);

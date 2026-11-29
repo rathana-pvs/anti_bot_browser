@@ -6,8 +6,10 @@ checker and the AI composer all read these lists, so adding a part means: draw i
 from dataclasses import asdict, dataclass, field
 from typing import Literal, get_args
 
-LayoutId = Literal['news_strap', 'big_headline', 'photo_panel', 'light_card', 'wire_report', 'magazine', 'pop_collage',
-                   'big_number', 'quote_card', 'centered_card', 'split', 'open_photo', 'paper', 'ruled_photo']
+LayoutId = Literal['photo_panel', 'magazine', 'breaking_card', 'poster']
+DEFAULT_LAYOUT = 'magazine'  # what a scene saved with a layout that no longer exists opens as
+RETIRED_LAYOUTS = ('news_strap', 'big_headline', 'light_card', 'wire_report', 'pop_collage', 'big_number', 'quote_card',
+                   'centered_card', 'split', 'open_photo', 'paper', 'ruled_photo')
 CameraId = Literal['zoom_in', 'zoom_out', 'still', 'pan_left', 'pan_right', 'pan_up', 'push_face']
 TransitionId = Literal['crossfade', 'cut', 'slide', 'wipe', 'zoom_through']
 AnimationId = Literal['fade', 'rise', 'left', 'pop', 'wipe', 'none', 'words', 'typewriter', 'count_up', 'punch_in']
@@ -30,7 +32,6 @@ class Part:
     needs_photo: bool = False
     loud: bool = False                 # draws attention; the quality checker allows one per scene
     look: str = ''                     # layouts: the renderer layout that draws it
-    text_moves: bool = False           # layouts: the text block floats over the photo, so a scene can move it up or down
 
     def public(self):
         value = asdict(self)
@@ -40,30 +41,16 @@ class Part:
 
 PARTS = (
     # Layouts: where the photo and the text sit in the frame.
-    Part('news_strap', 'layout', 'News strap', 'Breaking or developing news over a full photo, with a ticker.', 'Calm explainers.',
-         mood=('urgent',), look='breaking', text_moves=True),
-    Part('big_headline', 'layout', 'Big headline', 'A short, strong headline over a photo; trending stories.', 'Long headlines.',
-         mood=('energetic',), look='hot', text_moves=True),
-    Part('photo_panel', 'layout', 'Photo and panel', 'Photo on top, text on a panel below: politics and analysis.', mood=('serious',), look='politics'),
-    Part('light_card', 'layout', 'Light card', 'A photo card on a light page, like a news site: neutral updates.', mood=('calm', 'explainer'), look='clean'),
-    Part('wire_report', 'layout', 'Wire report', 'A straight factual block over a photo.', mood=('serious',), look='wire', text_moves=True),
-    Part('magazine', 'layout', 'Magazine', 'Headline on top, photo across the bottom: explainers and analysis.', mood=('calm', 'explainer'), look='editorial'),
-    Part('pop_collage', 'layout', 'Pop collage', 'One clear person in a bold collage: entertainment and trends.', 'Tragedy, conflict, politics.',
-         mood=('energetic',), needs_photo=True, loud=True, look='pop_art'),
-    Part('big_number', 'layout', 'Big number', 'One figure the story turns on, as large as the frame allows.', 'Scenes without a figure.',
-         applies_to=frozenset({'stat'}), mood=('energetic', 'explainer'), look='big_number'),
-    Part('quote_card', 'layout', 'Quote card', 'Someone\'s exact words, large, with the speaker underneath.', 'Reported speech.',
-         applies_to=frozenset({'quote'}), mood=('serious', 'calm'), look='quote_card'),
-    Part('open_photo', 'layout', 'Open photo', 'A strong photo with the headline low on it, no card: most stories.',
-         'Busy photos where text would not read (use centred card).', mood=('calm', 'serious', 'explainer', 'energetic'), look='open_photo', text_moves=True),
-    Part('paper', 'layout', 'Paper page', 'Serious or analytical stories: the photo above, a serif headline printed on a paper page.',
-         'Urgent or playful stories.', mood=('serious', 'calm', 'explainer'), look='paper'),
-    Part('ruled_photo', 'layout', 'Photo with accent bar', 'A straight report: the text low on the photo, a bright bar beside it.',
-         mood=('serious', 'explainer', 'urgent'), look='ruled_photo', text_moves=True),
-    Part('centered_card', 'layout', 'Centred card', 'A key fact on a card over a strong photo; also good for end cards.',
-         mood=('calm', 'explainer'), look='centered_card'),
-    Part('split', 'layout', 'Split', 'Photo on top, a bold headline on an accent panel: a punchy hook or a new development.',
-         'Long headlines.', mood=('energetic',), look='split'),
+    Part('photo_panel', 'layout', 'Photo and panel', 'Photo on top, text on a dark panel below: politics, hard news and analysis.',
+         mood=('serious', 'urgent'), look='politics'),
+    Part('magazine', 'layout', 'Magazine', 'Headline on a light page, photo across the bottom: explainers, features, calm updates.',
+         mood=('calm', 'explainer'), look='editorial'),
+    Part('breaking_card', 'layout', 'Breaking card', 'Photo fading into black, a red BREAKING NEWS tag, a red rule and a long caps '
+         'headline with red key words; an optional round or square inset photo. One-card reels and photo posts.',
+         'Calm explainers; reels of many short scenes.', mood=('urgent', 'serious'), look='breaking_card'),
+    Part('poster', 'layout', 'Poster', 'A poster card centred over a moving blurred background: a red BREAKING NEWS banner, the photo '
+         'filling the card above the text and an optional second photo below it, big yellow caps headline in two tiers. One-card reels.',
+         'Calm explainers; reels of many short scenes.', mood=('urgent', 'serious'), look='poster'),
     # Cameras: how the photo moves.
     Part('zoom_in', 'camera', 'Push in', 'Building tension or focus on one subject.', mood=('urgent', 'serious')),
     Part('zoom_out', 'camera', 'Pull out', 'Revealing context; the end of a story.', mood=('calm', 'explainer')),
@@ -145,10 +132,8 @@ class Recipe:
     cameras: tuple = ('zoom_in', 'zoom_out')  # used in turn, scene by scene
     transition: str = 'crossfade'
     pacing: str = 'normal'
-    urgent: bool = False                 # only when the operator asks for it
-    look: str = 'clean'                  # the look whose tag, accent and music it starts from
+    look: str = 'editorial'              # the look whose tag, accent and music it starts from
     animations: dict = field(default_factory=dict)  # role -> animation
-    studio: str = 'reel'                 # reel: one of Reel Studio's looks; ai: AI Studio's own
     accent: str | None = None            # its own accent colour, tag and music instead of the look's
     tag: str | None = None
     music: str | None = None
@@ -169,68 +154,21 @@ def _same(layout):
 
 
 RECIPES = (
-    Recipe('breaking', 'Breaking', 'Urgent, developing news, only when the operator asks for it.', _same('news_strap'),
-           transition='cut', pacing='fast', urgent=True, look='breaking'),
-    Recipe('hot', 'Hot', 'Trending or viral stories, only when the operator asks for it.', _same('big_headline'),
-           transition='slide', pacing='fast', urgent=True, look='hot'),
-    Recipe('politics', 'Politics', 'Political news and analysis.', _same('photo_panel'), look='politics'),
-    Recipe('clean', 'Clean', 'Neutral updates; the safe default.', _same('light_card'), look='clean'),
-    Recipe('wire', 'Wire', 'A straight factual report.', _same('wire_report'), look='wire'),
-    Recipe('editorial', 'Editorial', 'Explainers and analysis.', _same('magazine'), pacing='calm', look='editorial'),
-    Recipe('pop_art', 'Pop Art', 'Entertainment or trending news about one clear person, only when the operator asks for it.',
-           _same('pop_collage'), urgent=True, look='pop_art'),
-)
-# AI Studio's own recipes: built from the newer parts, each with its own type, colour, motion and music.
-CARDS = {'stat': 'big_number', 'quote': 'quote_card', 'end': 'centered_card'}
-RECIPES += (
-    Recipe('spotlight', 'Spotlight', 'The safe default: any story, told clearly over strong photos.', {'story': 'centered_card', **CARDS},
-           cameras=('zoom_in', 'pan_right', 'zoom_out'), studio='ai', accent='#38bdf8', tag='NEWS', music='headlines',
-           emphasis={'story': 'highlight_sweep', 'stat': 'pulse', 'quote': 'underline'}, exit='fade_up', mood=('calm', 'explainer'),
-           animations={'headline': 'rise'}),
-    Recipe('boxed', 'Boxed', 'Social-first updates: headline lines on white boxes over the photo, brisk and modern.',
-           {'story': 'open_photo', **CARDS}, cameras=('zoom_in', 'pan_left'), transition='slide', pacing='fast', studio='ai',
-           accent='#e11d48', tag='UPDATE', music='live_update', exit='slide_out', mood=('energetic',),
-           styles={'headline': dict(text_style='condensed', color='#0b0b0f', background='#ffffff')},
-           emphasis={'story': 'word_pop', 'stat': 'pulse', 'quote': 'underline'}, animations={'headline': 'left'}),
-    Recipe('night_desk', 'Night desk', 'Serious news and analysis: serif type and gold on dark, slow and steady.',
-           {'story': 'open_photo', **CARDS}, cameras=('pan_left', 'zoom_out', 'still'), transition='wipe', pacing='calm', studio='ai',
-           accent='#e0b354', tag='ANALYSIS', music='washington_watch', exit='wipe_out', mood=('serious',),
-           styles={'headline': dict(text_style='serif'), 'detail': dict(text_style='serif-italic')},
-           emphasis={'story': 'underline', 'stat': 'underline', 'quote': 'drift'}, animations={'headline': 'wipe'}),
-    Recipe('explainer', 'Explainer', 'Numbers and how-it-works stories: photo above, a teal panel for the point.',
-           {'story': 'split', **CARDS}, cameras=('zoom_in', 'zoom_out'), transition='slide', studio='ai', accent='#14b8a6',
-           tag='EXPLAINED', music='headlines', exit='slide_out', mood=('explainer',),
-           emphasis={'story': 'highlight_sweep', 'stat': 'pulse', 'quote': 'underline'}, animations={'headline': 'words', 'lead': 'count_up'}),
-    Recipe('pulse', 'Pulse', 'Urgent, live developments, only when the operator asks for it: red boxes, hard cuts.',
-           {'story': 'open_photo', **CARDS}, cameras=('zoom_in', 'push_face'), transition='cut', pacing='fast', urgent=True, studio='ai',
-           accent='#ffd60a', tag='LIVE', music='urgent_wire', exit='slide_out', mood=('urgent',),
-           styles={'headline': dict(text_style='display', color='#ffffff', background='#e5172f')},
-           emphasis={'story': 'word_pop', 'stat': 'pulse', 'quote': 'underline'}, animations={'headline': 'punch_in'}),
-    # From how leading news outlets post: their patterns, not their identity (no names, logos, fonts or colours of theirs).
-    Recipe('broadsheet', 'Broadsheet', 'Analysis and big stories told like a quality paper: serif print on a paper page.',
-           {'story': 'paper', 'stat': 'paper', 'quote': 'paper', 'end': 'paper'}, cameras=('zoom_in', 'still'), pacing='calm', studio='ai', accent='#c8283c', tag='ANALYSIS',
-           music='major_headline', exit='fade_up', mood=('serious', 'explainer'),
-           emphasis={'story': 'underline', 'stat': 'pulse', 'quote': 'underline'}, animations={'headline': 'rise'}),
-    Recipe('captioned', 'Captioned', 'Sound-off social video: white text on dark boxes, line by line, readable on any photo.',
-           {'story': 'open_photo', **CARDS}, cameras=('zoom_in', 'pan_right', 'zoom_out'), studio='ai', accent='#ff5a4e', tag='NEWS',
-           music='headlines', exit='fade', mood=('calm', 'serious', 'explainer'),
-           styles={'headline': dict(text_style='bold', color='#ffffff', background='#101114')},
-           emphasis={'story': 'highlight_sweep', 'stat': 'pulse', 'quote': 'drift'}, animations={'headline': 'words'}),
-    Recipe('dispatch', 'Dispatch', 'Straight factual reports: the fact low on the photo with a bright accent bar, crisp and quick.',
-           {'story': 'ruled_photo', **CARDS}, cameras=('pan_left', 'zoom_in'), transition='wipe', studio='ai', accent='#ff8a1f',
-           tag='REPORT', music='alert_desk', exit='wipe_out', mood=('serious', 'urgent', 'explainer'),
-           styles={'headline': dict(text_style='condensed'), 'detail': dict(text_style='regular')},
-           emphasis={'story': 'highlight_sweep', 'stat': 'pulse', 'quote': 'underline'}, animations={'headline': 'left'}),
-    Recipe('gentle', 'Gentle', 'Human, sad or sensitive stories: quiet serif cards, still photos, no flourish.',
-           {'story': 'centered_card', **CARDS}, cameras=('still', 'zoom_out'), pacing='calm', studio='ai', accent='#a5b4cb',
-           tag='STORY', music='developing_story', exit='fade', mood=('calm', 'serious'),
-           styles={'headline': dict(text_style='serif'), 'detail': dict(text_style='regular')},
-           emphasis={'story': 'drift', 'stat': 'drift', 'quote': 'drift'}, animations={'headline': 'fade', 'detail': 'fade'}),
+    Recipe('politics', 'Politics', 'Political news, hard news and analysis.', _same('photo_panel'), look='politics', mood=('serious',)),
+    Recipe('editorial', 'Editorial', 'Explainers, features and calm updates; the default.', _same('magazine'), pacing='calm', look='editorial',
+           mood=('calm', 'explainer')),
+    Recipe('breaking_card', 'Breaking card', 'One hard-hitting card: breaking news or a debate question over a photo.',
+           _same('breaking_card'), cameras=('zoom_in',), transition='cut', look='breaking_card', mood=('urgent', 'serious'),
+           animations={'headline': 'words'}, emphasis={'story': 'word_pop'}),
+    Recipe('poster', 'Poster', 'One poster card over a moving background: breaking news or a strong quote.',
+           _same('poster'), cameras=('still',), transition='cut', look='poster', mood=('urgent', 'serious'),
+           animations={'headline': 'words'}, emphasis={'story': 'word_pop'}),
 )
 RECIPE_BY_ID = {r.id: r for r in RECIPES}
-AI_RECIPES = tuple(r for r in RECIPES if r.studio == 'ai')
-DEFAULT_RECIPE = 'spotlight'
-LOOK_LAYOUT = {r.look: r.layouts['story'] for r in RECIPES if r.studio == 'reel'}  # each Reel Studio look and the layout that draws it
+RETIRED_RECIPES = ('breaking', 'hot', 'clean', 'wire', 'pop_art', 'spotlight', 'boxed', 'night_desk', 'explainer', 'pulse',
+                   'broadsheet', 'captioned', 'dispatch', 'gentle')
+DEFAULT_RECIPE = 'editorial'
+LOOK_LAYOUT = {r.look: r.layouts['story'] for r in RECIPES}  # each Reel Studio look and the layout that draws it
 
 
 def catalog():

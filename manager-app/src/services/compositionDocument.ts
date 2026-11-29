@@ -1,5 +1,8 @@
 /** Pure helpers for AI Reel Studio documents. */
-import type { Composition } from '../types/composition';
+import type { Composition, PartsCatalog } from '../types/composition';
+
+/** Recipes as Select options: Politics and Editorial. */
+export const recipeOptions = (catalog: PartsCatalog | null) => (catalog?.recipes ?? []).map(r => ({ value: r.id, label: r.label }));
 
 /** The highlight as whole words in the headline, ignoring case and spacing (as the renderer matches it). */
 function highlighted(headline: string, phrase: string) {

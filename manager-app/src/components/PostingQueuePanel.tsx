@@ -33,6 +33,7 @@ import {
 import { setVisibleInterval } from '../services/visibleInterval';
 
 interface PostingQueuePanelProps {
+  active?: boolean;
   profiles: Profile[];
   /** Reports how many items need the user, so the parent can badge its tab. */
   onAttentionChange?: (count: number) => void;
@@ -77,7 +78,7 @@ const FINISHED_PAGE = 25;
 const sortTime = (item: QueueExecutionItem) => new Date(item.published_at || item.stage_updated_at || item.scheduled_at).getTime() || 0;
 const scheduledTime = (item: QueueExecutionItem) => new Date(item.scheduled_at).getTime() || 0;
 
-export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ profiles, onAttentionChange, onWatchProfile, onOpenAccount, onCreate, focusAccount }) => {
+export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = true, profiles, onAttentionChange, onWatchProfile, onOpenAccount, onCreate, focusAccount }) => {
   const { showConfirm, showPrompt, showToast } = useAppDialog();
   const [queueData, setQueueData] = useState<QueueDataResponse | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -126,8 +127,9 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ profiles, 
 
   useEffect(() => {
     loadQueue();
-    return setVisibleInterval(loadQueue, 5000);
-  }, [loadQueue]);
+    // Keep the navigation badge current while hidden, with fewer history refreshes.
+    return setVisibleInterval(loadQueue, active ? 5000 : 30000);
+  }, [loadQueue, active]);
 
   useEffect(() => { setNextLimit(NEXT_PAGE); setFinishedLimit(FINISHED_PAGE); }, [typeFilter, batchFilter, search, accountFilter, dateFilter]);
 

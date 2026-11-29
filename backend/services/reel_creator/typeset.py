@@ -14,7 +14,7 @@ _measure = ImageDraw.Draw(Image.new('RGB', (1, 1)))
 FACES = {
     'bold': 'NotoSans-Bold.ttf',
     'regular': 'NotoSans-Regular.ttf',
-    'display': 'Anton-Regular.ttf',                  # condensed poster face: Breaking, Hot
+    'display': 'Anton-Regular.ttf',                  # condensed poster face
     'condensed': 'BarlowCondensed-Bold.ttf',         # broadcast face: Politics, brand, labels
     'condensed-semi': 'BarlowCondensed-SemiBold.ttf',
     'serif': 'SourceSerif4-Bold.ttf',                # Editorial headline

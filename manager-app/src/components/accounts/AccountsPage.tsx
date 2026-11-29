@@ -49,7 +49,8 @@ function accountSortValue(profile: Profile, key: AccountSortKey,
   }
 }
 
-export function AccountsPage({ profiles, proxies, devices, groups, executions, handlers, folderHandlers, busyIds, onCreate, onImport, onOpenDevice, deviceFocus, onDeviceFocused }: {
+export function AccountsPage({ active = true, profiles, proxies, devices, groups, executions, handlers, folderHandlers, busyIds, onCreate, onImport, onOpenDevice, deviceFocus, onDeviceFocused }: {
+  active?: boolean;
   profiles: Profile[]; proxies: ProxyItem[]; devices: AndroidDevice[]; groups: string[]; executions: QueueExecutionItem[];
   handlers: AccountHandlers; folderHandlers: FolderHandlers;
   /** Accounts with a start/stop request in flight. */
@@ -77,8 +78,17 @@ export function AccountsPage({ profiles, proxies, devices, groups, executions, h
   const { sort, toggle: toggleSort } = useSort<AccountSortKey>();
   const menu = useContextMenu();
 
-  const activity = useMemo(() => new Map(profiles.map(p => [p.id, activityFor(p.id, executions, period)])), [profiles, executions, period]);
-  const { health } = useAccountHealth();
+  const activity = useMemo(() => {
+    // Group once instead of scanning the entire posting history for every account.
+    const byProfile = new Map<string, QueueExecutionItem[]>();
+    for (const item of executions) {
+      const items = byProfile.get(item.profile_id);
+      if (items) items.push(item);
+      else byProfile.set(item.profile_id, [item]);
+    }
+    return new Map(profiles.map(p => [p.id, activityFor(p.id, byProfile.get(p.id) ?? [], period)]));
+  }, [profiles, executions, period]);
+  const { health } = useAccountHealth(active);
   // Account health is independent of job failures and the table's activity period.
   const stages = useMemo(() => new Map(profiles.map(p => [p.id, stageView(p, health[p.id])])),
     [profiles, health]);

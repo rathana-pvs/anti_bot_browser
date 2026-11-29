@@ -6,7 +6,7 @@ renderer preset needs its code, a test and an entry here; a parity test fails wh
 from dataclasses import asdict, dataclass, field
 from typing import get_args
 
-from .reel import LOOKS, Anim, Look, SceneKind, Transition
+from .reel import LOOKS, Anim, Look, TextLook, SceneKind, Transition
 
 ALL_KINDS = frozenset(get_args(SceneKind))
 
@@ -29,15 +29,14 @@ class Preset:
 
 
 CATALOG = (
-    # Looks: the whole reel's design. Urgency looks are the operator's call (writer.py keeps the same rule).
-    Preset('breaking', 'look', LOOKS['breaking']['name'], 'Urgent, developing news, and only when the operator asks for it.',
-           'Anything not urgent or still unconfirmed.', mood=('urgent',)),
-    Preset('hot', 'look', LOOKS['hot']['name'], 'Trending or viral stories, and only when the operator asks for it.', 'Serious or sad news.', mood=('energetic',)),
-    Preset('politics', 'look', LOOKS['politics']['name'], 'Political news and analysis.', mood=('serious',)),
-    Preset('clean', 'look', LOOKS['clean']['name'], 'Neutral updates; the safe default.', mood=('calm', 'explainer')),
-    Preset('wire', 'look', LOOKS['wire']['name'], 'A straight factual report.', mood=('serious',)),
-    Preset('editorial', 'look', LOOKS['editorial']['name'], 'Explainers and analysis.', mood=('calm', 'explainer')),
-    Preset('pop_art', 'look', LOOKS['pop_art']['name'], 'Trending or entertainment news about one clear person.', 'Tragedy, conflict or politics.', mood=('energetic',)),
+    # Looks: the whole reel's design.
+    Preset('politics', 'look', LOOKS['politics']['name'], 'Political news, hard news and analysis.', mood=('serious',)),
+    Preset('editorial', 'look', LOOKS['editorial']['name'], 'Explainers, features and calm updates; the default.', mood=('calm', 'explainer')),
+    Preset('breaking_card', 'look', LOOKS['breaking_card']['name'], 'One hard-hitting card: breaking news or a debate question over a photo, '
+           'with an optional round or square inset photo.', 'Reels of several scenes; calm explainers.', mood=('urgent', 'serious')),
+    Preset('poster', 'look', LOOKS['poster']['name'], 'One poster card over a moving background: a red BREAKING NEWS banner, '
+           'the photo filling the card and a big yellow headline in two tiers.', 'Reels of several scenes; calm explainers.',
+           mood=('urgent', 'serious')),
     # Scene kinds: what one scene is.
     Preset('story', 'scene_kind', 'Story', 'One key fact as a headline and a supporting line. Scene 1 is always a story (the hook).'),
     Preset('stat', 'scene_kind', 'Figure', 'The point is one specific number the article gives.', 'There is no figure in the article.'),
@@ -81,7 +80,7 @@ def schema_values(name):
     return {value(p) for p in group(name)}
 
 
-EXPECTED = {'look': set(get_args(Look)), 'scene_kind': set(get_args(SceneKind)), 'entrance': set(get_args(Anim)),
+EXPECTED = {'look': set(get_args(TextLook)), 'scene_kind': set(get_args(SceneKind)), 'entrance': set(get_args(Anim)),
             'motion': {'zoom_in', 'zoom_out', 'none'}, 'transition': set(get_args(Transition)), 'fit': {'cover', 'blur'}}
 
 

@@ -92,7 +92,7 @@ export function PhonePreview({ active, reel, scene, onScene, job, fresh, onCance
   const current = reel.scenes[Math.min(scene, reel.scenes.length - 1)];
   const box = !video && !shown && !working && poster ? layout?.photo ?? null : null;
 
-  const shape = reel.ratio === '4:5' ? 'aspect-[4/5]' : 'aspect-[9/16]';
+  const shape = reel.ratio === '4:5' ? 'aspect-[4/5]' : reel.ratio === '2:3' ? 'aspect-[2/3]' : 'aspect-[9/16]';
   return <div className="flex flex-col items-center gap-3">
     <div className="reel-phone relative w-full max-w-[300px] overflow-hidden rounded-[28px] border-4 border-zinc-800 bg-black shadow-xl">
       {video ? <video ref={player} key={video} src={video} poster={previewImage || undefined} controls loop playsInline preload="metadata"

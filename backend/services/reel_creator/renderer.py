@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
-from .reel import Reel, highlight_span
+from .reel import Reel, highlight_spans
 from .acceleration import resize_photo
 from .typeset import covers, draw_line, font_at, metrics, resolve, runs, text_width, wrap
 
@@ -21,38 +21,43 @@ DRIFT_ROLES = ('headline', 'detail', 'lead')
 DRIFT = 34           # design pixels the text floats over a scene
 OVERSCAN = 1.18      # background is rendered larger than the canvas so it can zoom
 INK, MUTED = (17, 24, 39), (75, 85, 99)
-PAGE, PANEL = (244, 246, 250), (12, 14, 20)  # clean page, politics text panel
+PANEL = (12, 14, 20)                           # politics text panel
 PAPER = (250, 246, 238)                        # editorial page
-LIGHT_PAGE = ('clean', 'editorial', 'paper')            # looks that sit on a light page: dark type, light progress track
+CARD = (0, 0, 0)                               # breaking card: the photo fades into plain black
+LIGHT_PAGE = ('editorial',)                    # looks that sit on a light page: dark type, light progress track
 WHITE = (255, 255, 255, 255)
 LEFT = 64            # text starts here on every look
-RIGHT_REELS = 150    # Reels lays its like, comment and share buttons over the right edge of 9:16 video
 STAT_SIZES = (330, 280, 236, 196, 160, 130)  # design px tried for a stat figure, largest first
 MARK_SIZES = (210, 176, 148, 124)            # the quote mark and the end card's ? or →
 LEAD_GAP = 14
 BOX_PAD = 14         # extra room around a line drawn on a box
-MOVABLE = ('breaking', 'wire', 'hot', 'open_photo', 'ruled_photo')  # looks whose text block floats over a full-bleed photo, so it can move up or down
-NO_SUBJECT = (.5, .4)  # the focus a photo gets when no face was found in it
 
 # Type per look, in design px at 1080 wide: (face, preferred size, smallest size). Headline and detail
 # shrink together until the block fits; the smallest sizes stay readable on a phone held at arm's length.
 TYPE = {
-    'pop_art': dict(head=('bold', 86, 50), detail=('regular', 40, 34), label='bold', head_pitch=1.12),
-    'breaking': dict(head=('display', 108, 60), detail=('regular', 46, 34), label='condensed', head_pitch=1.1),
-    'hot': dict(head=('display', 140, 64), detail=('bold', 46, 34), label='condensed', head_pitch=1.06),
-    'politics': dict(head=('condensed', 112, 62), detail=('regular', 46, 34), label='condensed-semi', head_pitch=1.06),
-    'clean': dict(head=('bold', 86, 50), detail=('regular', 44, 34), label='bold', head_pitch=1.2),
-    'wire': dict(head=('bold', 84, 50), detail=('regular', 44, 34), label='condensed-semi', head_pitch=1.18),
-    'editorial': dict(head=('serif', 96, 54), detail=('serif-italic', 50, 36), label='condensed-semi', head_pitch=1.12),
-    # AI Reel Studio layouts; a composition picks them per scene.
-    'big_number': dict(head=('bold', 66, 44), detail=('regular', 42, 34), label='condensed-semi', head_pitch=1.15),
-    'quote_card': dict(head=('serif-italic', 78, 48), detail=('regular', 40, 32), label='condensed-semi', head_pitch=1.18),
-    'centered_card': dict(head=('bold', 80, 50), detail=('regular', 42, 34), label='bold', head_pitch=1.15),
-    'paper': dict(head=('serif', 80, 48), detail=('regular', 40, 32), label='condensed-semi', head_pitch=1.14),
-    'ruled_photo': dict(head=('bold', 82, 50), detail=('regular', 42, 34), label='condensed-semi', head_pitch=1.14),
-    'open_photo': dict(head=('bold', 84, 50), detail=('regular', 42, 34), label='condensed-semi', head_pitch=1.16),
-    'split': dict(head=('display', 94, 56), detail=('regular', 42, 34), label='condensed', head_pitch=1.08),
+    'politics': dict(head=('condensed', 148, 40), detail=('regular', 42, 34), label='condensed-semi', head_pitch=1.06),
+    'editorial': dict(head=('serif', 124, 38), detail=('serif-italic', 42, 34), label='condensed-semi', head_pitch=1.12),
+    'breaking_card': dict(head=('condensed', 132, 40), detail=('regular', 42, 34), label='condensed', head_pitch=1.04),
+    # Poster: the first sentence is the big tier; the rest, under a red line, is the smaller one (also the Anton face).
+    'poster': dict(head=('display', 132, 40), detail=('display', 92, 34), label='display', head_pitch=1.08),
+    'image': dict(head=('display', 132, 40), detail=('display', 92, 34), label='display', head_pitch=1.08),  # draws no text
 }
+# Breaking card geometry, in design px: the red rule, the text beside it, the BREAKING NEWS tag (every look draws it) and
+# how far the tag reaches up into the photo's fade. The inset photo's size: a circle's diameter or a square's side.
+CARD_RULE_X, CARD_RULE_W, CARD_LEFT = 40, 8, 76
+CARD_TAG_H, CARD_TAG_GAP, CARD_OVERLAP = 76, 24, 44
+BREAKING = 'BREAKING NEWS'      # the one label every look draws: a red strap above the headline
+BREAKING_RED = (215, 38, 30, 255)
+INSET = {'circle': 430, 'square': 340}
+# Poster geometry, in design px: the card's width (centred), the text's margin inside it, the banner's height, and the
+# share of the card kept as photo under the text (more when a lower photo fills it). Yellow is the poster's type; the backdrop is tinted toward NEWS_BLUE.
+POSTER_W, POSTER_PAD, POSTER_BANNER, POSTER_FOOT = 900, 44, 150, .16
+POSTER_PHOTO = .24  # the share of the card under the banner kept clear of text, when the text allows
+POSTER_BAND = .42   # with two photos: the share of the card under the banner the text may take, when it fits
+YELLOW = (255, 214, 10, 255)
+GOLD = (255, 190, 50, 255)
+NEWS_BLUE = (12, 52, 150)
+INSET_RING = 9
 # Per-word and per-letter reveal speeds, in seconds.
 WORD_STEP, LETTER_STEP = .13, .035
 COUNT_FRAMES = 24
@@ -143,7 +148,7 @@ class Plan:
         # Reels cover the bottom with captions and buttons; a feed video has far less in the way.
         self.inset = 150 if portrait else 70     # top of the logo row
         self.limit = self.DH - (380 if portrait else 100)  # text must end above this line
-        self.right = RIGHT_REELS if portrait else LEFT     # text keeps clear of the Reels button column
+        self.right = LEFT  # text runs the full width with the same margin on both sides, on every ratio
         self.text_w = DESIGN_W - LEFT - self.right
         self.look_type = self.type = TYPE[self.look]
         self.ink = INK + (255,) if self.look in LIGHT_PAGE else WHITE
@@ -153,13 +158,13 @@ class Plan:
         self.duration = sum(self.lengths)
         self.accent = rgb(reel.accent_color)
         self._bases, self._masks = {}, {}
+        self._scene, self._bands, self._backdrops, self._card_shadow = None, {}, {}, {}
         default, self.page = self._frame()
         # Looks with a page or panel size the photo to the text each scene needs.
-        self.scene_elements, self.rects, self.positions, self.photo_sizes = [], [], [], []
-        self.text_low = []  # per scene: the text block sits in the lower half, so the scrim darkens the bottom
+        self.scene_elements, self.rects, self.photo_sizes, self.text_ys = [], [], [], []
         for index, scene in enumerate(reel.scenes):
             self._index = index
-            self._scene_rect, self._lead_plan, self._photo_size = default, None, None
+            self._scene_rect, self._lead_plan, self._photo_size, self._text_y = default, None, None, None
             self._scene = self._shown(scene)
             self.type = self._type_for(scene)
             try:
@@ -169,9 +174,8 @@ class Plan:
                 if scene.photo_size is not None and 'too long' in message:
                     message = message.removesuffix('.') + ', or make the photo smaller.'
                 raise ValueError(f'Scene {index + 1}: {message}') from None
-            self.positions.append(self._place(elements, scene.text_position))
             self.photo_sizes.append(None if self._photo_size is None else round(clamp(self._photo_size), 3))
-            self.text_low.append(bool(elements) and min(e.y for e in elements) + max(e.y + e.tile.height for e in elements) > self.H)
+            self.text_ys.append(None if self._text_y is None else round(clamp(self._text_y), 3))
             elements += self._restyle(self._credit(scene, elements))
             self._time_holds(index, elements)
             self.scene_elements.append(elements)
@@ -322,32 +326,10 @@ class Plan:
                 e.tile, e.alt = e.alt, None  # the swept highlight was not used: keep the plain line
         self.hold_ends.append(done)
 
-    def _place(self, elements, position):
-        """Move the scene's text block to `position` (0 top to 1 bottom of the room it has), inside the safe area.
-
-        Returns where the block now sits on that scale, or None when this look or scene cannot move its text.
-        """
-        if self.look not in MOVABLE or not elements:
-            return None
-        top = min(e.y for e in elements)
-        bottom = max(e.y + e.tile.height for e in elements)
-        # Below the logo row and above the ticker; the look's own place is always in range, padding and all.
-        highest = min(top, self.px(self.inset + 120))
-        lowest = max(top, self.px(self.limit - (80 if self.look == 'breaking' else 0)) - (bottom - top))
-        if lowest - highest < self.px(40):
-            return None
-        if position is None:
-            return round(clamp((top - highest) / (lowest - highest)), 3)
-        shift = round(highest + position * (lowest - highest)) - top
-        for element in elements:
-            element.y += shift
-        return position
-
     def _credit(self, scene, elements):
         """The photo credit, small and right-aligned to the text column so it stays clear of the Reels buttons.
 
-        Breaking and Wire (and Hot when its text sits low) set it just above their text; Pop Art above its label
-        sticker; the others at the photo's edge.
+        Editorial sets it at the photo's top edge, Politics at its bottom edge, where the photo meets the panel.
         """
         if not scene.credit or not scene.image_id or not self._scene_rect[3]:
             return []
@@ -356,13 +338,10 @@ class Plan:
         tile, _ = self._text(text, size, self._ink('credit', (255, 255, 255, 225)), 'condensed-semi')  # always over the photo
         x0, y0, rw, rh, _ = self._scene_rect
         right = min(x0 + rw - px(20), px(DESIGN_W - self.right + 8))
-        low_hot = look == 'hot' and elements and min(e.y for e in elements) + max(e.y + e.tile.height for e in elements) > self.H
-        if look in ('breaking', 'wire') or low_hot:
-            y = min(e.y for e in elements) - px(10) - tile.height if elements else px(self.limit) - tile.height
-        elif look == 'pop_art':
-            y = y0 + rh - px(48) - tile.height
-        elif look == 'editorial':
+        if look == 'editorial':
             y = y0 + px(10)
+        elif look == 'poster':  # under the banner, at the top of the photo
+            y = y0 + px((POSTER_BANNER if not self._hidden('label') else 0) + 12)
         else:
             y = y0 + rh - px(12) - tile.height
         y = max(px(self.inset + 110), min(y, px(self.limit) - tile.height))
@@ -385,13 +364,14 @@ class Plan:
             boxes[element.role] = (min(x0, old[0]), min(y0, old[1]), max(x1, old[2]), max(y1, old[3])) if old else (x0, y0, x1, y1)
         out = [dict(role=role, x=round(a / self.W, 4), y=round(b / self.H, 4), w=round((c - a) / self.W, 4), h=round((d - b) / self.H, 4))
                for role, (a, b, c, d) in boxes.items()]
-        return dict(boxes=sorted(out, key=lambda box: -box['w'] * box['h']), position=self.positions[index],
-                    photo=self._photo_box(index), photo_size=self.photo_sizes[index])
+        return dict(boxes=sorted(out, key=lambda box: -box['w'] * box['h']), 
+                    photo=self._photo_box(index), photo_size=self.photo_sizes[index],
+                    text_y=self.text_ys[index])
 
     def _photo_box(self, index):
         """Where a croppable photo shows, as fractions of the frame, so the app can drag it; None when nothing is cropped."""
         scene, (x0, y0, rw, rh, _) = self.reel.scenes[index], self.rects[index]
-        if not scene.image_id or scene.fit == 'blur' or self.look == 'pop_art' or not rw or not rh:
+        if not scene.image_id or scene.fit == 'blur' or not rw or not rh:
             return None
         return dict(x=round(x0 / self.W, 4), y=round(y0 / self.H, 4), w=round(rw / self.W, 4), h=round(rh / self.H, 4))
 
@@ -465,22 +445,18 @@ class Plan:
     # ---- background -----------------------------------------------------
     def _frame(self):
         """Where the photo sits by default: (x, y, w, h, radius) in pixels, and the color around it."""
-        px, look = self.px, self.look
-        if look == 'pop_art':
-            rect, page = (0, 0, DESIGN_W, round(self.DH * .62), 0), (17, 17, 17)
-        elif look == 'politics':   # photo on top, text panel below
+        px = self.px
+        if self.look == 'politics':   # photo on top, text panel below
             rect, page = (0, 0, DESIGN_W, round(self.DH * .52), 0), PANEL
-        elif look == 'clean':  # photo card under a masthead rule, on a light page
-            rect, page = (48, self.inset + 140, 984, round(self.DH * .41), 12), PAGE
-        elif look == 'paper':  # a paper page: the masthead row, the photo across it, the story printed below
-            rect, page = (0, self.inset + 120, DESIGN_W, round(self.DH * .37), 0), PAPER
-        elif look == 'split':  # photo on top, the text on an accent panel below
-            rect, page = (0, 0, DESIGN_W, round(self.DH * .5), 0), self.accent
-        elif look == 'editorial':  # headline on top, photo across the bottom
+        elif self.look == 'breaking_card':  # photo on top, fading into black
+            rect, page = (0, 0, DESIGN_W, round(self.DH * .55), 0), CARD
+        elif self.look == 'poster':         # a card filled by the photo, over a moving backdrop
+            rect, page = self._poster_card() + (0,), NEWS_BLUE
+        elif self.look == 'image':          # each scene's own image, whole; set per scene by _image
+            rect, page = (0, 0, 0, 0, 0), NEWS_BLUE
+        else:                         # editorial: headline on top, photo across the bottom
             top = round(self.DH * (.46 if self.reel.ratio == '9:16' else .52))
             rect, page = (0, top, DESIGN_W, self.DH - top, 0), PAPER
-        else:                 # full bleed
-            rect, page = (0, 0, DESIGN_W, self.DH, 0), None
         return tuple(px(v) for v in rect), page
 
     def _mask(self, rect):
@@ -494,6 +470,8 @@ class Plan:
 
     def background(self, index, local):
         scene, rect = self.reel.scenes[index], self.rects[index]
+        if self.look == 'image':
+            return self._image_background(index, local)
         if not rect[2] or not rect[3]:
             return Image.new('RGB', (self.W, self.H), rgb(scene.backdrop) if scene.backdrop else self.page or PANEL)
         base = self._base(index)
@@ -524,9 +502,7 @@ class Plan:
         elif camera == 'pan_up':
             y = (base.height - view_h) * (1 - travel)
         photo = resize_photo(base, (rw, rh), (x, y, x + view_w, y + view_h))
-        if self.page is None:
-            return photo
-        canvas = Image.new('RGB', (self.W, self.H), self.page)
+        canvas = self._poster_page(index, local) if self.look == 'poster' else Image.new('RGB', (self.W, self.H), self.page)
         canvas.paste(photo, (x0, y0), self._mask(rect))
         return canvas
 
@@ -538,60 +514,20 @@ class Plan:
         path = self.images.get(scene.image_id) if scene.image_id else None
         if path:
             with Image.open(path) as source:
-                photo = source.convert('RGBA' if self.look == 'pop_art' and source.mode in ('RGBA', 'LA', 'P') else 'RGB')
-            if self.look == 'pop_art' and photo.mode == 'RGBA' and photo.getchannel('A').getextrema()[0] < 255:
-                base = self._collage_photo(photo, size)
-            elif scene.fit == 'blur':
+                photo = source.convert('RGB')
+            if scene.fit == 'blur':
                 base = self._blur_fill(photo, size)
             else:
                 base = ImageOps.fit(zoom_crop(photo, size, scene), size, Image.Resampling.LANCZOS, centering=(scene.focal_x, scene.focal_y))
         elif scene.backdrop:
             base = Image.new('RGB', size, rgb(scene.backdrop))
-        elif self.look == 'pop_art':
-            base = self._collage_photo(None, size)
         else:
             base = self._plain_background(size)
-        base = self._scrim(base, 1 if scene.shade is None else scene.shade, self.text_low[index])
+        shade = 1 if scene.shade is None else scene.shade
+        base = self._poster_shade(base, index, shade) if self.look == 'poster' else self._scrim(base, shade)
         if len(self._bases) >= 3:  # long reels would otherwise hold every scene in memory
             self._bases.pop(next(iter(self._bases)))
         self._bases[index] = base
-        return base
-
-    def _halftone(self, size):
-        """Pop Art's page: accent dots on near-black, largest at the top and fading out toward the text panel."""
-        w, h = size
-        base = Image.new('RGB', size, (17, 17, 17))
-        draw = ImageDraw.Draw(base)
-        dot = tuple(round(17 + (c - 17) * .3) for c in self.accent)
-        step = max(8, round(w / 22))
-        for row, y in enumerate(range(0, h + step, step)):
-            radius = step * .34 * (1 - .9 * clamp(y / h))
-            for x in range(-step, w + step, step):
-                cx = x + (step // 2 if row % 2 else 0)
-                draw.ellipse((cx - radius, y - radius, cx + radius, y + radius), fill=dot)
-        return base
-
-    def _collage_photo(self, photo, size):
-        """A cutout on the halftone page, in front of an accent halo with a white outline; no photo: the page alone."""
-        w, h = size
-        base = self._halftone(size)
-        if photo is None:
-            return base
-        bounds = photo.getchannel('A').getbbox()
-        if bounds is None:
-            return base
-        draw = ImageDraw.Draw(base)
-        radius = w * .36
-        cx, cy = w * .53, h * .39
-        draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=self.accent)
-        front = ImageOps.contain(photo.crop(bounds), (round(w * .9), round(h * .78)), Image.Resampling.LANCZOS)  # the head clears the brand pill
-        x, y = (w - front.width) // 2, h - front.height
-        mask = Image.new('L', size)
-        mask.paste(front.getchannel('A'), (x, y))
-        spread = max(3, round(w * .008)) | 1
-        outline = mask.filter(ImageFilter.MaxFilter(spread))
-        base.paste((255, 255, 255), (0, 0, w, h), outline)
-        base.paste(front, (x, y), front.getchannel('A'))
         return base
 
     def _blur_fill(self, photo, size):
@@ -601,10 +537,9 @@ class Plan:
         backdrop = small.filter(ImageFilter.GaussianBlur(3)).resize(size, Image.Resampling.BICUBIC)
         backdrop = Image.blend(backdrop, Image.new('RGB', size, (0, 0, 0)), .35)
         # Sized to the frame at full zoom-in, so no edge of the photo is lost while it moves.
-        full_bleed = self.page is None
-        front = ImageOps.contain(photo, (round(w / OVERSCAN), round(h / OVERSCAN * (.9 if full_bleed else 1))), Image.Resampling.LANCZOS)
+        front = ImageOps.contain(photo, (round(w / OVERSCAN), round(h / OVERSCAN)), Image.Resampling.LANCZOS)
         x = (w - front.width) // 2
-        center = h * (.36 if full_bleed else .5)  # above the text on full-bleed looks
+        center = h * .5
         y = round(clamp(center - front.height / 2, 0, h - front.height))
         shadow = Image.new('L', size, 0)
         spread = max(2, round(w * .02))
@@ -624,21 +559,10 @@ class Plan:
         glow = glow.filter(ImageFilter.GaussianBlur(size[0] * .12))
         return Image.composite(Image.new('RGB', size, self.accent), base, glow)
 
-    def _scrim(self, base, shade=1, low=False):
-        """Darken where text sits so it stays readable on any photo; `shade` scales it. Clean needs none."""
-        if self.look == 'hot' and low:  # Hot's text moved below the subject: dark at the bottom, light up top
-            spec = ((.36, .82, .9), (.18, .5), (6, 8, 14))
-        else:
-            spec = {'breaking': ((.40, .78, .86), (.2, .55), (6, 8, 14)),
-                    'hot': ((.62, .95, .55), (.64, .86), (6, 8, 14)),         # mostly the top, where the headline and sticker sit
-                    'wire': ((.45, .86, .9), (.2, .5), (6, 8, 14)),
-                    'politics': ((.74, 1.0, 1.0), (.25, .5), PANEL),  # photo melts into the panel
-                    'big_number': ((.0, .7, .62), (.4, .5), (6, 8, 14)),   # the figure sits mid-frame: darken it all
-                    'quote_card': ((.0, .6, .78), (.4, .6), (6, 8, 14)),
-                    'centered_card': ((.3, .9, .5), (.25, .4), (6, 8, 14)),
-                    'split': ((.8, 1.0, .9), (.2, .3), self.accent),
-                    'open_photo': ((.38, .92, .88), (.2, .45), (6, 8, 14)),
-                    'ruled_photo': ((.4, .92, .9), (.2, .45), (6, 8, 14))}.get(self.look)
+    def _scrim(self, base, shade=1):
+        """Politics' photo melts into its text panel; `shade` scales it. Editorial's photo sits under the text and needs none."""
+        spec = {'politics': ((.74, 1.0, 1.0), (.25, .5), PANEL),
+                'breaking_card': ((.5, .88, 1.0), (.22, .45), CARD)}.get(self.look)
         if not spec or not shade:
             return base
         (start, end, strength), (reach, top_strength), color = spec
@@ -797,8 +721,7 @@ class Plan:
 
     def _underline(self, image, box, alpha):
         draw = ImageDraw.Draw(image, 'RGBA')
-        color = self._ink_on(self.accent)[:3] if self.look == 'split' else self.accent  # on the accent panel, the panel's ink
-        draw.rounded_rectangle(box, max(1, self.px(4)), fill=color + (round(255 * alpha),))
+        draw.rounded_rectangle(box, max(1, self.px(4)), fill=self.accent + (round(255 * alpha),))
 
     @staticmethod
     def _shine(tile, phase):
@@ -813,7 +736,7 @@ class Plan:
     def _progress(self, image, t, index, local):
         draw = ImageDraw.Draw(image, 'RGBA')
         accent, light = self.accent + (255,), self.look in LIGHT_PAGE
-        if self.look in ('hot', 'politics'):  # segmented: one bar per scene
+        if self.look == 'politics':  # segmented: one bar per scene
             count, gap, height = len(self.lengths), self.px(8), max(3, self.px(7))
             y = self.px(46 if self.reel.ratio == '9:16' else 22)
             width = (self.W - 2 * self.px(40) - gap * (count - 1)) / count
@@ -862,15 +785,14 @@ class Plan:
             return tile, base
         if shadow and not stroke:
             draw_line(draw, (pad, base + self.px(3)), text, size, (0, 0, 0, 130), face)
+        elif shadow:  # outlined poster type also casts a hard drop shadow
+            draw_line(draw, (pad + self.px(3), base + self.px(5)), text, size, (0, 0, 0, 170), face, stroke_width=stroke, stroke_fill=(0, 0, 0, 170))
         if not mark:
             draw_line(draw, (pad, base), text, size, color, face, stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
             return tile, base
         accent = self.accent + (255,)
         marker = self._marker() if marker is None else marker
-        on_accent = self.look == 'split'  # the panel is the accent colour: the highlight is a white marker with accent letters
-        marker = marker or on_accent
-        start, end = mark
-        for left, right, marked in ((0, start, False), (start, end, True), (end, len(text), False)):
+        for left, right, marked in self._segments(text, mark):
             piece = text[left:right]
             if not piece.strip():
                 continue
@@ -879,17 +801,32 @@ class Plan:
                 cap = -font_at(size, face).getbbox('H', anchor='ls')[1]
                 pad_x = self.px(10)
                 draw.rounded_rectangle((x - pad_x, base - cap - self.px(10), x + text_width(piece, size, face) + pad_x,
-                                        base + self.px(12)), self.px(6), fill=WHITE if on_accent else accent)
-            fill = ((accent if on_accent else self._ink_on(self.accent)) if marker else accent) if marked else color
+                                        base + self.px(12)), self.px(6), fill=accent)
+            fill = (self._ink_on(self.accent) if marker else accent) if marked else color
             draw_line(draw, (x, base), piece, size, fill, face, stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
         return tile, base
 
+    @staticmethod
+    def _segments(text, mark):
+        """(start, end, highlighted) pieces of a line, for one (start, end) span or a list of them."""
+        spans = [mark] if isinstance(mark[0], int) else sorted(mark)
+        out, at = [], 0
+        for start, end in spans:
+            if start > at:
+                out.append((at, start, False))
+            out.append((start, end, True))
+            at = end
+        if at < len(text):
+            out.append((at, len(text), False))
+        return out
+
     def _marker(self):
-        """Breaking sets highlights on an accent block, like a broadcast strap; light pages do too when the accent is pale."""
+        """Light pages set highlights on an accent block when the accent is too pale to read as type."""
         r, g, b = self.accent
-        return self.look == 'breaking' or (self.look in LIGHT_PAGE and .2126 * r + .7152 * g + .0722 * b > 150)
+        return (self.look in LIGHT_PAGE and .2126 * r + .7152 * g + .0722 * b > 150)
 
     def _box(self, size, color, radius=0):
+        size = (max(1, size[0]), max(1, size[1]))  # a hairline at a small preview width still draws one pixel
         tile = Image.new('RGBA', size)
         ImageDraw.Draw(tile).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius, fill=color)
         return tile
@@ -911,7 +848,8 @@ class Plan:
             left = x - self.px(8) - style.get('stroke', 0) - (self.px(BOX_PAD) if box else 0)
             inset = self.px(8) + style.get('stroke', 0) + (self.px(BOX_PAD) if box else 0)
             sized, resolved = max(1, round(size)), resolve(line, face)
-            span = (inset + round(text_width(line[:mark[0]], sized, resolved)), inset + round(text_width(line[:mark[1]], sized, resolved))) if mark else ()
+            first, last = (mark[0][0], mark[-1][1]) if mark else (0, 0)  # word pop and the sweep cover every highlight on the line
+            span = (inset + round(text_width(line[:first], sized, resolved)), inset + round(text_width(line[:last], sized, resolved))) if mark else ()
             alt = self._text(line, size, color, face, **style)[0] if sweep and mark else None
             elements.append(Element(tile, left, baseline - base, start + k * step, .45, anim, role=role,
                                     source=(line, sized, resolved, inset), base=base, mark=span, alt=alt))
@@ -944,7 +882,8 @@ class Plan:
     def _layout(self, scene):
         return getattr(self, '_' + self.look)(scene)
 
-    def _fit(self, headline, detail, width, avail, head=None, detail_type=None, det_pitch=1.38, gap=16, lead=True, max_head_lines=5):
+    def _fit(self, headline, detail, width, avail, head=None, detail_type=None, det_pitch=1.38, gap=16, lead=True, max_head_lines=5,
+             max_detail_lines=4):
         """Largest type, headline and detail shrinking together, whose block fits `avail` design px.
 
         head/detail_type are (face, preferred, smallest) design sizes, by default the look's own. With `lead`,
@@ -971,7 +910,7 @@ class Plan:
                 size, detail_size = round(h0 - (h0 - h1) * k / steps), round(d0 - (d0 - d1) * k / steps)
                 try:
                     hl = wrap(headline, px(size), px(width), max_head_lines, hface) if headline else []
-                    dl = wrap(detail, px(detail_size), px(width), 4, dface) if detail else []
+                    dl = wrap(detail, px(detail_size), px(width), max_detail_lines, dface) if detail else []
                 except ValueError:
                     continue
                 height = lead_h + (len(hl) * round(px(size) * self.type['head_pitch'])
@@ -995,34 +934,33 @@ class Plan:
         return mark, face, self.px(size), bottom - top, -top
 
     def _highlights(self, lines):
-        """Per line, the (start, end) span of the scene's highlight, if the headline contains it."""
-        span = highlight_span(' '.join(lines), self._scene.highlight)
+        """Per line, the (start, end) spans of the scene's highlighted phrases on it, or None."""
+        spans = highlight_spans(' '.join(lines), self._scene.highlight)
         marks, offset = [], 0
         for line in lines:
-            start, end = (max(span[0], offset) - offset, min(span[1], offset + len(line)) - offset) if span else (0, 0)
-            marks.append((start, end) if start < end else None)
+            here = [(max(a, offset) - offset, min(b, offset + len(line)) - offset) for a, b in spans]
+            marks.append([(a, b) for a, b in here if a < b] or None)
             offset += len(line) + 1
         return marks
 
     def _label(self, text, size, fg, bg, radius, height, pad, face=None):
-        """A filled label (pill, strap or chip) holding one line of text."""
+        """A filled label (strap) holding one line of text."""
         tile, base = self._text(text, size, fg, face or self.type['label'], shadow=False)
         box = self._box((tile.width + 2 * self.px(pad) - 2 * self.px(8), self.px(height)), bg, self.px(radius))
         # Center the letters, not the font's line box: caps sit on the baseline.
         box.alpha_composite(tile, (self.px(pad) - self.px(8), (box.height + round(size * .7)) // 2 - base))
         return box
 
-    def _tag(self, text, size, fg, bg, radius, height, pad, face=None):
-        """The look's label (strap, pill or chip) in its advanced-mode colors and font."""
-        fill = self._fill('label', bg)
-        ink = self._ink('label', self._ink_on(fill[:3]) if fill is not bg else fg)
-        return self._label(text, size, ink, fill, radius, height, pad, face=self._face('label', face or self.type['label']))
-
     @property
-    def _source(self):
-        """The article's publisher, unless it is the brand already shown at the top."""
-        source = self.reel.source
-        return '' if source.casefold() == self.reel.brand.casefold() else source
+    def _has_tag(self):
+        return not self._hidden('label')
+
+    def _breaking_tag(self, x, y):
+        """The red BREAKING NEWS strap, the same on every look, in its advanced-mode colors and font."""
+        fill = self._fill('label', BREAKING_RED)
+        ink = self._ink('label', self._ink_on(fill[:3]) if fill is not BREAKING_RED else WHITE)
+        tile = self._label(BREAKING, self.px(52), ink, fill, 0, CARD_TAG_H, 22, face=self._face('label', 'condensed'))
+        return Element(tile, x, y, 0, .45, 'wipe', role='label')
 
     def _bare(self, scene):
         """A scene with no photo on a page look: the page itself, rather than an empty photo frame."""
@@ -1032,176 +970,139 @@ class Plan:
         r, g, b = color
         return (12, 12, 12, 255) if .2126 * r + .7152 * g + .0722 * b > 150 else WHITE
 
-    def _breaking(self, scene):
-        """Lower-third news strap over a full-bleed photo; a ticker runs along the bottom edge."""
-        px, accent = self.px, self.accent + (255,)
-        zone = self.limit - 80                                   # the ticker takes the last 80
-        tag = self.reel.tag_text
-        top_limit = self.inset + 150 + (84 if tag else 0)
-        hl, hs, dl, ds, block = self._fit(scene.headline, scene.detail_text, self.text_w, zone - top_limit - 60, gap=14)
-        if not block:
-            return []
-        height = px(30) + block + px(30)
-        top = px(zone) - height
-        out = [Element(self._box((self.W, height), (10, 12, 18, 232)), 0, top, .05, .5, 'rise'),
-               Element(self._box((px(16), height), accent), 0, top, .05, .5, 'rise')]
-        if tag:
-            bar = self._tag(tag, px(46), WHITE, accent, 0, 84, 66)
-            out += self._role('label', [Element(bar, 0, top - px(84), 0, .4, 'left', fades_out=False),
-                                        Element(self._box((px(20), px(20)), WHITE, px(10)), px(30), top - px(84) + px(32), .4, .3, 'blink', fades_out=False)])
-        lines, y = self._headline(hl, hs, WHITE, px(LEFT), top + px(30), .2)
-        out += lines
-        if dl:
-            details, y = self._details(dl, ds, (220, 225, 233, 255), px(LEFT), y + px(14), .3 + len(hl) * .12)
-            out += details
-        return out
-
-    def _hot(self, scene):
-        """Huge headline up top on a dark scrim, the detail on a sticker right under it; the photo shows below.
-
-        When the photo's subject (a face) sits in the upper half of the frame, the whole block moves to the bottom instead.
-        """
-        px, accent = self.px, self.accent + (255,)
-        subject = self._subject_y(scene)
-        high = subject is not None and subject < .5
-        # Below a high subject the block starts under the face (about .14 of the frame past its center), and the
-        # headline shrinks to fit what is left; it is then pushed down to the bottom of the safe area.
-        out, y = [], max(self.inset + 130, round((subject + .14) * self.DH)) if high else self.inset + 130
-        tag_height = 72 + 34 if self.reel.tag_text else 0
-        reserve, sticker = 0, None
-        if scene.detail_text:  # the sticker claims the bottom first; the headline gets what is left
-            face, d0, d1 = self.type['detail']
-            _, _, dl, ds, block = self._fit('', scene.detail_text, self.text_w - 52, 400, detail_type=(face, d0, d1), det_pitch=1.32, lead=False)
-            pad, widest = px(26), max(text_width(line, ds, face) for line in dl)
-            fill = self._fill('detail', accent)
-            sticker = self._box((round(widest) + 2 * pad, block + 2 * px(22)), fill, px(18))
-            for k, line in enumerate(dl):
-                tile, base = self._text(line, ds, self._ink('detail', self._ink_on(fill[:3])), face, shadow=False)
-                sticker.alpha_composite(tile, (pad - px(8), px(22) + k * round(ds * 1.32) + round(ds) - base))
-            reserve = sticker.height / self.s + 52
-        try:
-            hl, hs, _, _, block = self._fit(scene.headline, '', self.text_w, self.limit - y - tag_height - reserve)
-        except ValueError:
-            if not high:
-                raise
-            # Too little room under the subject: use the full height, still pushed to the bottom below.
-            y = self.inset + 130
-            hl, hs, _, _, block = self._fit(scene.headline, '', self.text_w, self.limit - y - tag_height - reserve)
-        if self.reel.tag_text:
-            pill = self._tag(self.reel.tag_text, px(42), self._ink_on(self.accent), accent, 14, 72, 24)
-            out.append(Element(pill, px(LEFT), px(y), 0, .5, 'pop', role='label'))
-            if self._source:
-                tile, base = self._text(self._source.upper(), px(32), WHITE, self._face('label', 'condensed-semi'), spacing=px(2))
-                out.append(Element(tile, px(LEFT) + pill.width + px(16), px(y) + (px(72) + round(px(32) * .7)) // 2 - base, .3, .5, 'fade', role='label'))
-            y += tag_height
-        bottom = px(y)
-        if block:
-            # Hot News text fades in where it stands; it does not slide up.
-            lines, bottom = self._headline(hl, hs, WHITE, px(LEFT), px(y), .15, anim='fade', stroke=max(2, px(5)), shadow=False)
-            out += lines
-        if hl:
-            widest = max(text_width(line, hs, self.type['head'][0]) for line in hl)
-            out.append(Element(self._box((min(px(self.text_w), round(widest * .6) + px(40)), px(14)), accent, px(7)),
-                               px(LEFT), bottom + px(10), .15 + len(hl) * .12, .5, 'wipe', role='headline'))
-            bottom += px(52)
-        if sticker:
-            out.append(Element(sticker, px(LEFT), bottom, .6, .5, 'fade', role='detail'))
-        if out and high:
-            shift = px(self.limit) - max(e.y + e.tile.height for e in out)
-            for element in out:
-                element.y += max(0, shift)
-        return out
-
-    def _subject_y(self, scene):
-        """Where the photo's subject (its faces) lands, as a fraction of the frame height; None when none was found."""
-        path = self.images.get(scene.image_id) if scene.image_id else None
-        if not path or (scene.focal_x, scene.focal_y) == NO_SUBJECT:
-            return None
-        if scene.fit == 'blur':                    # the whole photo, centered high: see _blur_fill
-            return .36
-        with Image.open(path) as photo:
-            width, height = photo.size
-        shown = height * max(self.W / width, self.H / height) * scene.zoom   # the photo's height once it covers the frame
-        top = clamp(scene.focal_y * shown - self.H / 2, 0, max(0, shown - self.H))
-        return (scene.focal_y * shown - top) / self.H
-
     def _chosen_split(self, scene, smallest, largest):
         """Where the scene's own photo size puts the line between photo and text, in design px; None = the look decides."""
         if scene.photo_size is None or self._bare(scene):
             return None
         return round(smallest + scene.photo_size * (largest - smallest))
 
+    @staticmethod
+    def _credit_line(scene):
+        """The only line drawn under a headline: a quote's speaker. Every look is headline only."""
+        return '— ' + scene.attribution if scene.kind == 'quote' and scene.attribution else ''
+
     def _politics(self, scene):
-        """Photo on top, a solid text panel below: label, headline, detail. The photo takes what the text leaves."""
-        px, accent = self.px, self.accent + (255,)
-        label = '  |  '.join(filter(None, [self.reel.tag_text, self._source.upper()]))
-        header = 104 if label else 56
-        low, high = round(self.DH * .40), round(self.DH * .58)
+        """Photo on top, a solid text panel below: the BREAKING NEWS tag and the headline, as large as the room allows.
+        No detail line: the headline is the scene (a quote keeps its credit). The photo takes what the text leaves."""
+        px = self.px
+        header = 48 + (CARD_TAG_H + CARD_TAG_GAP if self._has_tag else 0)  # the panel's top margin and the tag
+        low, high = round(self.DH * .30), round(self.DH * .66)  # a long headline may take most of the frame
         chosen = self._chosen_split(scene, low, high)
-        hl, hs, dl, ds, block = self._fit(scene.headline, scene.detail_text, self.text_w, self.limit - (chosen or low) - header - (24 if chosen else 0),
-                                          det_pitch=1.4, gap=24)
+        limit = self.limit - 16  # large letters reach below their line pitch
+        hl, hs, dl, ds, block = self._fit(scene.headline, self._credit_line(scene), self.text_w,
+                                          limit - (chosen or low) - header - (24 if chosen else 0), det_pitch=1.4, gap=24, max_head_lines=16)
         if not block:
             return []
         if self._bare(scene):  # no photo: the panel is the whole frame and the text sits in the middle of it
-            split = max(self.inset + 100, round((self.inset + 100 + self.limit - header - block / self.s) / 2))
+            split = max(self.inset + 100, round((self.inset + 100 + limit - header - block / self.s) / 2))
             self._scene_rect = (0, 0, self.W, 0, 0)
         else:
-            split = chosen or max(low, min(high, round(self.limit - header - block / self.s - 24)))
+            split = chosen or max(low, min(high, round(limit - header - block / self.s - 24)))
             self._scene_rect = (0, 0, self.W, px(split), 0)
             self._photo_size = (split - low) / (high - low)
         top = split + header
-        out = []
-        if label:
-            out.append(Element(self._box((px(72), px(5)), accent), px(LEFT + 8), px(split + 44), 0, .9, 'wipe', role='label'))
-            tile, base = self._text(label, px(32), self._ink('label', accent), self.type['label'], spacing=px(4), shadow=False)
-            out.append(Element(tile, px(LEFT), px(split + 86) - base, .1, .9, 'fade', role='label'))
+        out = [self._breaking_tag(px(LEFT), px(split + 48))] if self._has_tag else []
         lines, y = self._headline(hl, hs, WHITE, px(LEFT), px(top), .3, step=.2, shadow=False)
         out += lines
         if dl:
             details, y = self._details(dl, ds, (226, 230, 236, 255), px(LEFT), y + px(24), .5 + len(hl) * .2, step=.15, pitch=1.4)
             out += details
+        self._add_inset(scene, out, self._below_identity, split - 30)  # on the photo, above the panel
         return out
 
-    def _clean(self, scene):
-        """A light news page: photo card, a kicker with the label and date, then the headline and detail in dark type.
-
-        The card grows when the text is short; a scene with no photo has no card and its text sits mid-page.
-        """
+    def _breaking_card(self, scene):
+        """Photo on top fading into black; below it a red tag, a red rule beside the text, and a long caps headline with
+        red key words, as large as the room allows. No detail line: the headline is the card (a quote keeps its credit).
+        An inset photo (circle or square) sits over the main one. The photo takes what the text leaves."""
         px, accent = self.px, self.accent + (255,)
-        card_top = self.inset + 140
-        source = self._source
-        below = 76 + (60 if source else 0)
-        low, high = round(self.DH * .30), round(self.DH * .50)
+        right = 44
+        width = DESIGN_W - CARD_LEFT - right
+        header = CARD_TAG_H + CARD_TAG_GAP if self._has_tag else 0
+        low, high = round(self.DH * .32), round(self.DH * .64)  # a long headline may take most of the card
         chosen = self._chosen_split(scene, low, high)
-        hl, hs, dl, ds, block = self._fit(scene.headline, scene.detail_text, self.text_w,
-                                          self.limit - card_top - (chosen or low) - below)
+        limit = self.limit - 24  # large caps reach below their line pitch; keep the last line's tails inside the safe area
+        hl, hs, dl, ds, block = self._fit(scene.headline.upper(), self._credit_line(scene), width,
+                                          limit - (chosen or low) + CARD_OVERLAP - header, det_pitch=1.36, gap=22, max_head_lines=16)
         if not block:
             return []
-        bare = self._bare(scene)
-        card_h = chosen or max(low, min(high, round(self.limit - card_top - below - block / self.s)))
-        if not bare:
-            self._photo_size = (card_h - low) / (high - low)
-        self._scene_rect = (px(48), px(card_top), px(984), 0 if bare else px(card_h), px(12))
-        card_end = card_top + (round((self.limit - card_top - below - block / self.s) / 2) if bare else card_h)
+        if self._bare(scene):  # no photo: black from top to bottom, the text in the middle of what is free
+            top = max(self.inset + 140, round((self.inset + 140 + limit - header - block / self.s) / 2))
+            split = top + CARD_OVERLAP
+            self._scene_rect = (0, 0, self.W, 0, 0)
+        else:
+            split = chosen or max(low, min(high, round(limit - header - block / self.s + CARD_OVERLAP)))
+            self._scene_rect = (0, 0, self.W, px(split), 0)
+            self._photo_size = (split - low) / (high - low)
+            top = split - CARD_OVERLAP
         out = []
-        chip_w = 0
-        if self.reel.tag_text:
-            chip = self._tag(self.reel.tag_text, px(30), self._ink_on(self.accent), accent, 6, 58, 20)
-            out.append(Element(chip, px(LEFT), px(card_end - 29), .2, .5, 'pop', role='label'))
-            chip_w = chip.width / self.s + 18
-        if self.reel.dateline:  # beside the chip, on the page just under the card
-            tile, base = self._text(self.reel.dateline.upper(), px(28), self._ink('label', MUTED + (255,)), self._face('label', 'condensed-semi'),
-                                    shadow=False, spacing=px(2))
-            out.append(Element(tile, px(LEFT + chip_w - 8), px(card_end + (10 if bare else 24)) - base, .3, .5, 'fade', role='label'))
-        lines, y = self._headline(hl, hs, INK + (255,), px(LEFT), px(card_end + 66), .3, shadow=False)
+        y = px(top)
+        if header:
+            out.append(self._breaking_tag(px(CARD_LEFT), y))
+            y += px(header)
+        lines, y = self._headline(hl, hs, WHITE, px(CARD_LEFT), y, .25, step=.18, shadow=False)
+        follows = {}
+        for element in lines:
+            if element.role == 'headline' and element.source:
+                self._set_motion(element, 'words', follows)  # the card builds word by word as it is read
         out += lines
         if dl:
-            details, y = self._details(dl, ds, MUTED + (255,), px(LEFT), y + px(14), .3 + len(hl) * .12 + .1, pitch=1.4)
+            details, y = self._details(dl, ds, (214, 218, 224, 255), px(CARD_LEFT), y + px(22), follows.get('headline', .5), pitch=1.36)
             out += details
-        if source:
-            tile, base = self._text(source.upper(), px(28), self._ink('label', accent), self._face('label', 'condensed-semi'), shadow=False, spacing=px(2))
-            out.append(Element(tile, px(LEFT - 8), y + px(20), .8, .5, 'fade', role='label'))
+        bottom = max(e.y + e.tile.height - px(10) for e in out)
+        out.insert(0, Element(self._box((px(CARD_RULE_W), bottom - px(top)), accent), px(CARD_RULE_X), px(top), 0, .45, 'wipe', rule=True))
+        self._add_inset(scene, out, self._below_identity, top - 30)  # above the tag
         return out
+
+    @property
+    def _below_identity(self):
+        """The first free line under the logo and brand row, in design px."""
+        identity = bool(self.reel.brand) or (self.logo_path and not self._hidden('logo'))
+        return self.inset + (104 + 34 if identity else 10)
+
+    def _add_inset(self, scene, out, upper, lower, left=44, right=DESIGN_W - 44):
+        """Every look: the scene's inset photo over its main photo, between `upper` and `lower` and `left` and `right` design px."""
+        if scene.inset and not self._hidden('inset') and (self.look in ('breaking_card', 'poster') or not self._bare(scene)):
+            inset = self._inset(scene.inset, upper, lower, left, right)
+            if inset:
+                out.append(inset)
+
+    def _inset(self, inset, upper, lower, left=44, right=DESIGN_W - 44):
+        """The inset photo, ringed in white, at its corner of the main photo; None when its file is gone."""
+        path = self.images.get(inset.image_id)
+        if not path:
+            return None
+        px = self.px
+        size = min(INSET[inset.shape], max(200, lower - upper))
+        y = lower - size if inset.position.startswith('bottom') and lower - size >= upper else upper
+        x = left if inset.position.endswith('left') else right - size
+        side, ring = px(size), max(2, px(INSET_RING))
+        with Image.open(path) as source:
+            photo = ImageOps.fit(source.convert('RGB'), (side - 2 * ring, side - 2 * ring), Image.Resampling.LANCZOS,
+                                 centering=(inset.focal_x, inset.focal_y))
+        pad = px(18)  # room for the shadow
+        tile = Image.new('RGBA', (side + 2 * pad, side + 2 * pad))
+        k = 4  # shapes are drawn large and scaled down, so the round edge is smooth
+        shape = Image.new('L', (side * k, side * k), 0)
+        draw = ImageDraw.Draw(shape)
+        inner = Image.new('L', (side * k, side * k), 0)
+        if inset.shape == 'circle':
+            draw.ellipse((0, 0, side * k - 1, side * k - 1), fill=255)
+            ImageDraw.Draw(inner).ellipse((ring * k, ring * k, (side - ring) * k - 1, (side - ring) * k - 1), fill=255)
+        else:
+            draw.rectangle((0, 0, side * k - 1, side * k - 1), fill=255)
+            ImageDraw.Draw(inner).rectangle((ring * k, ring * k, (side - ring) * k - 1, (side - ring) * k - 1), fill=255)
+        shape = shape.resize((side, side), Image.Resampling.LANCZOS)
+        inner = inner.resize((side, side), Image.Resampling.LANCZOS).crop((ring, ring, side - ring, side - ring))
+        shadow = Image.new('L', tile.size, 0)
+        shadow.paste(shape.point(lambda v: v * 150 // 255), (pad, pad + px(6)))
+        tile.putalpha(shadow.filter(ImageFilter.GaussianBlur(px(10))))
+        ringed = Image.new('RGBA', (side, side), (255, 255, 255, 255))
+        ringed.putalpha(shape)
+        tile.alpha_composite(ringed, (pad, pad))
+        face = photo.convert('RGBA')
+        face.putalpha(inner)
+        tile.alpha_composite(face, (pad + ring, pad + ring))
+        return Element(tile, px(x) - pad, px(y) - pad, .15, .5, 'pop', role='inset')
 
     def _one_line(self, text, width, pref, floor, face=True):
         """One line at the largest size that fits `width` design px; shortened with an ellipsis if even the smallest cannot."""
@@ -1213,217 +1114,326 @@ class Plan:
             shown = shown[:-1]
         return shown.rstrip() + '…', size
 
-    def _wire(self, scene):
-        """Wire-service report: a rule, a kicker line with source and date, then a plain headline."""
-        px, accent = self.px, self.accent + (255,)
-        hl, hs, dl, ds, block = self._fit(scene.headline, scene.detail_text, self.text_w,
-                                          self.limit - (self.inset + 150) - 100, gap=18)
-        if not block:
-            return []
-        top = px(self.limit) - (px(26 + 62) + block)
-        out = [Element(self._box((px(self.text_w), px(6)), accent, px(3)), px(LEFT), top, .05, .6, 'wipe')]
-        if self.reel.tag_text:
-            tag, base = self._text(self.reel.tag_text, px(42), self._ink('label', accent), self._face('label', 'condensed'), spacing=px(3))
-            out.append(Element(tag, px(LEFT - 8), top + px(26 + 34) - base, .15, .5, 'fade', role='label'))
-        credit = '  |  '.join(filter(None, [self._source.upper(), self.reel.dateline.upper()]))
-        if credit:
-            tile, base = self._text(credit, px(34), self._ink('label', (255, 255, 255, 230)), self.type['label'], spacing=px(1))
-            out.append(Element(tile, px(DESIGN_W - self.right + 8) - tile.width, top + px(26 + 34) - base, .25, .5, 'fade', role='label'))
-        lines, y = self._headline(hl, hs, WHITE, px(LEFT), top + px(26 + 62), .25)
-        out += lines
-        if dl:
-            details, y = self._details(dl, ds, (232, 236, 242, 255), px(LEFT), y + px(18), .35 + len(hl) * .12)
-            out += details
-        return out
-
     def _editorial(self, scene):
-        """Magazine page: red tab and kicker, headline, a hairline and an italic serif deck; the photo fills the rest."""
-        px, accent = self.px, self.accent + (255,)
-        top = self.inset + 130
-        kicker = '  |  '.join(filter(None, [self.reel.tag_text, self.reel.dateline.upper()]))
-        text_top = top + 80
-        low, high = round(self.DH * .42), round(self.DH * .66)
+        """Magazine page: the BREAKING NEWS tag and the headline on top, as large as the room allows (a quote keeps its
+        credit under a hairline); the photo fills the rest."""
+        px = self.px
+        logo = self.logo_path and not self._hidden('logo')
+        brand = self.reel.brand and not self._hidden('brand')
+        top = self.inset + (104 + 28 if logo else 44 + 28 if brand else 0)  # just below the logo and brand row
+        text_top = top + (CARD_TAG_H + CARD_TAG_GAP + 4 if self._has_tag else 0)
+        low, high = round(self.DH * .42), round(self.DH * .74)  # a long headline may push the photo down to a strip
         chosen = self._chosen_split(scene, high, low)        # the photo is below the text: a bigger photo starts higher
-        hl, hs, dl, ds, block = self._fit(scene.headline, scene.detail_text, self.text_w, (chosen or high) - 56 - text_top,
-                                          det_pitch=1.4, gap=46)
+        room = self.limit - 16 - text_top if self._bare(scene) else (chosen or high) - 56 - text_top
+        hl, hs, dl, ds, block = self._fit(scene.headline, self._credit_line(scene), self.text_w, room,
+                                          det_pitch=1.4, gap=46, max_head_lines=16)
         if not block:
             return []
-        if self._bare(scene):  # no photo: the page alone, the text block moved to the middle of it
+        bare = self._bare(scene)
+        if bare:  # no photo: the page alone, the text block moved to the middle of it
             shift = max(0, round((self.limit - text_top - block / self.s) / 2) - 40)
             top, text_top, photo_top = top + shift, text_top + shift, self.DH
         else:
             photo_top = chosen or max(low, min(high, round(text_top + block / self.s + 56)))
             self._photo_size = (high - photo_top) / (high - low)
-        self._scene_rect = (0, px(photo_top), self.W, self.H - px(photo_top), 0)
-        out = [Element(self._box((px(56), px(34)), self._fill('label', accent)), px(LEFT), px(top), 0, .4, 'wipe', fades_out=False, role='label')]
-        if kicker:
-            tile, base = self._text(kicker, px(32), self._ink('label', accent), self.type['label'], spacing=px(4), shadow=False)
-            out.append(Element(tile, px(LEFT + 56 + 10), px(top + 30) - base, .1, .5, 'fade', fades_out=False, role='label'))
+        # A bare page has no photo strip at all; rounding must not leave a sliver for the camera to crop.
+        self._scene_rect = (0, px(photo_top), self.W, 0 if bare else self.H - px(photo_top), 0)
+        out = [self._breaking_tag(px(LEFT), px(top))] if self._has_tag else []
         lines, y = self._headline(hl, hs, INK + (255,), px(LEFT), px(text_top), .2, shadow=False)
         out += lines
         if dl:
             out.append(Element(self._box((px(self.text_w), px(2)), (17, 24, 39, 70)), px(LEFT), y + px(16), .3 + len(hl) * .1, .5, 'wipe', role='detail'))
             details, y = self._details(dl, ds, MUTED + (255,), px(LEFT), y + px(36), .4 + len(hl) * .1, pitch=1.4)
             out += details
+        if not bare:  # on the photo below the text, above what Reels covers when the strip is tall enough
+            self._add_inset(scene, out, photo_top + 30, min(self.DH - 20, max(self.limit, photo_top + 260)))
         return out
 
-    def _centred_block(self, scene, gap=18, room=0):
-        """Fit the scene's text into the safe area below the identity row; returns the fit and the top of the block."""
-        top_room = self.inset + 150 + room
-        fitted = self._fit(scene.headline, scene.detail_text, self.text_w, self.limit - top_room - 40, gap=gap)
-        block = fitted[-1]
-        return fitted, self.px(top_room) + max(0, (self.px(self.limit - top_room) - block) // 2)
+    # ---- poster ---------------------------------------------------------
+    def _poster_card(self):
+        """The card, in design px: (x, y, w, h). Centred, below the logo and brand row, clear of what Reels covers."""
+        top = self._below_identity
+        bottom = self.DH - (190 if self.reel.ratio == '9:16' else 50)
+        return (DESIGN_W - POSTER_W) // 2, top, POSTER_W, bottom - top
 
-    def _block_text(self, fitted, top, ink, detail_ink, start=.25, shadow=True):
-        hl, hs, dl, ds, _ = fitted
-        out, y = self._headline(hl, hs, ink, self.px(LEFT), top, start, shadow=shadow)
-        if dl:
-            details, y = self._details(dl, ds, detail_ink, self.px(LEFT), y + self.px(16), start + .1 + len(hl) * .12)
-            out += details
-        return out, y
+    @staticmethod
+    def _poster_tiers(headline):
+        """The big first sentence and the smaller rest; one tier when the text has one sentence or a short opening."""
+        match = re.match(r'(.+?[.!?][”"’]?)\s+(\S.*)$', headline.strip(), re.S)
+        if not match or len(match.group(1)) < 12 or len(match.group(1)) > .7 * len(headline):
+            return headline.strip(), ''
+        return match.group(1), match.group(2)
 
-    def _big_number(self, scene):
-        """One figure, as large as the frame allows, over a darkened photo; what it counts below it."""
-        px, accent, tag = self.px, self.accent + (255,), self.reel.tag_text
-        fitted, top = self._centred_block(scene, room=86 if tag else 0)
-        if not fitted[-1]:
-            return []
+    def _poster(self, scene):
+        """A poster card over a moving backdrop: a red banner with yellow BREAKING NEWS, the photo filling the card, and the
+        headline in big yellow caps, centred, outlined in black: its first sentence large, the rest smaller under a red line.
+        A quote wears its quotation marks and keeps its credit. The text sits low, keeping the photo above it; a lower photo
+        fills the card under it. No inset: the poster is two photos at most."""
+        px = self.px
+        cx, cy, cw, ch = self._poster_card()
+        banner = POSTER_BANNER if not self._hidden('label') else 0
+        width = cw - 2 * POSTER_PAD
+        lower = self.images.get(scene.lower_image_id) if scene.lower_image_id else None
+        upper = cy + banner + 36
+        # With a lower photo the card under the banner is split into two photos of the same height, and the text sits
+        # centred on the line between them; without one, the photo fills the card and the text sits low.
+        mid = cy + banner + (ch - banner) // 2
+        bottom = min(cy + ch - (60 if lower else round(ch * POSTER_FOOT)), self.limit - 16)
+        photo_h = mid - cy if lower else ch
+        self._scene_rect = (px(cx), px(cy), px(cw), px(photo_h), 0)
+        big, small = self._poster_tiers(scene.headline.upper())
+        if scene.kind == 'quote':  # the marks are part of the poster's quote; no big mark above it
+            big, small = ('“' + big, small + '”') if small else ('“' + big + '”', '')
+        credit = '— ' + scene.attribution.upper() if scene.kind == 'quote' and scene.attribution else ''
+        room = bottom - upper - (70 if credit else 0)
+        # The headline's Size (advanced mode) scales both tiers; enlarged text may use the whole card under the banner.
+        style = self._style('headline')
+        scale = style.scale if style and style.scale else 1
+        face, d0, d1 = self.look_type['detail']
+        fit = dict(det_pitch=1.1, gap=54, lead=scene.kind in ('stat', 'end'), max_head_lines=10, max_detail_lines=16,
+                   detail_type=(face, max(d1, round(d0 * scale)), d1))
+        try:  # keep the top of the photo (the faces) clear; only a very long or enlarged headline may climb into it
+            if scale > 1:
+                raise ValueError
+            # With two photos the text keeps to a middle band, so as much of each photo shows above it as below it.
+            band = round((ch - banner) * POSTER_BAND) - (70 if credit else 0) if lower else room - round(ch * POSTER_PHOTO)
+            hl, hs, dl, ds, block = self._fit(big, small, width, min(room, band), **fit)
+        except ValueError:
+            hl, hs, dl, ds, block = self._fit(big, small, width, room, **fit)
         out = []
-        if tag:
-            chip = self._tag(tag, px(34), self._ink_on(self.accent), accent, 8, 62, 22)
-            out.append(Element(chip, px(LEFT), top - px(86), .05, .45, 'pop', role='label'))
-        lines, _ = self._block_text(fitted, top, WHITE, (225, 229, 236, 255))
-        return out + lines
-
-    def _quote_card(self, scene):
-        """Someone's words in a large serif on a dark frame, an accent rule beside them, the speaker underneath."""
-        px, accent = self.px, self.accent + (255,)
-        fitted, top = self._centred_block(scene, gap=26)
-        if not fitted[-1]:
-            return []
-        lines, bottom = self._block_text(fitted, top, WHITE, accent, start=.3)
-        rule = Element(self._box((px(10), max(1, bottom - top)), accent, px(5)), px(LEFT - 34), top, .1, .6, 'wipe')
-        return [rule] + lines
-
-    def _centered_card(self, scene):
-        """The text on a rounded dark card in the middle of a full photo."""
-        px = self.px
-        fitted, top = self._centred_block(scene, room=40)
-        if not fitted[-1]:
-            return []
-        lines, bottom = self._block_text(fitted, top, WHITE, (225, 229, 236, 255), shadow=False)
-        card = self._box((px(self.text_w + 64), bottom - top + px(72)), self._fill('detail', (10, 12, 18, 214)), px(32))
-        return [Element(card, px(LEFT - 32), top - px(36), .05, .5, 'fade')] + lines
-
-    def _open_photo(self, scene):
-        """The photo fills the frame; the text block sits low on it, with no card. A recipe's line boxes, fonts and
-        colours give it its character."""
-        px = self.px
-        if self._bare(scene):
-            fitted, top = self._centred_block(scene)
-            return self._block_text(fitted, top, WHITE, (228, 232, 240, 255))[0] if fitted[-1] else []
-        fitted = self._fit(scene.headline, scene.detail_text, self.text_w, self.limit - (self.inset + 150) - 40, gap=18)
-        if not fitted[-1]:
-            return []
-        top = px(self.limit - 30) - fitted[-1]  # the block ends just above the safe line; _place moves it off a face
-        return self._block_text(fitted, top, WHITE, (228, 232, 240, 255))[0]
-
-    def _paper(self, scene):
-        """Print on a paper page: the photo across the top, a thin rule and a small accent tag, then a serif headline."""
-        px, accent = self.px, self.accent + (255,)
-        tag = self.reel.tag_text
-        if self._bare(scene):
-            self._scene_rect = (0, 0, 0, 0, 0)
-            top_room = self.inset + 150
-        else:
-            top_room = round(self.inset + 120 + self.DH * .37) + 50  # below the photo
-        head_room = 74 if tag else 30
-        fitted = self._fit(scene.headline, scene.detail_text, self.text_w, self.limit - top_room - head_room - 20, gap=16)
-        if not fitted[-1]:
-            return []
-        top = px(top_room)
-        out = [Element(self._box((px(self.text_w), max(2, px(3))), INK + (255,)), px(LEFT), top, .05, .5, 'wipe')]
-        if tag:
-            chip = self._tag(tag, px(30), self._ink_on(self.accent), accent, 4, 52, 16)
-            out.append(Element(chip, px(LEFT), top + px(18), .1, .45, 'fade', role='label'))
-        lines, _ = self._block_text(fitted, top + px(head_room), INK + (255,), MUTED + (255,), shadow=False)
-        return out + lines
-
-    def _ruled_photo(self, scene):
-        """The photo fills the frame; the text sits low with a bright accent bar beside it, like a wire lower third."""
-        out = self._open_photo(scene)
-        if not out or self._bare(scene):
-            return out
-        top = min(e.y for e in out)
-        bottom = max(e.y + e.tile.height for e in out)
-        bar = self._box((self.px(10), bottom - top - self.px(16)), self.accent + (255,), self.px(5))
-        return [Element(bar, self.px(LEFT - 30), top + self.px(8), .1, .6, 'wipe', rule=True)] + out
-
-    def _split(self, scene):
-        """Photo on the top half, a bold headline on an accent panel below it."""
-        px = self.px
-        panel_top = round(self.DH * .5) if not self._bare(scene) else self.inset + 150
-        hl, hs, dl, ds, block = self._fit(scene.headline, scene.detail_text, self.text_w, self.limit - panel_top - 70, gap=16)
+        if banner:
+            out.append(self._poster_banner(px(cx), px(cy), px(cw)))
         if not block:
-            return []
-        if self._bare(scene):
-            self._scene_rect = (0, 0, 0, 0, 0)
-        ink = self._ink_on(self.accent)
-        room = px(self.limit - panel_top - 40) - block  # the text sits in the middle of the panel's safe part
-        return self._block_text((hl, hs, dl, ds, block), px(panel_top + 20) + max(0, room // 2), ink, ink, shadow=False)[0]
-
-    def _pop_art(self, scene):
-        """Photo or cutout on top; an accent seam carrying the label; a centered uppercase headline on a black panel."""
-        px, accent = self.px, self.accent + (255,)
-        tag = self.reel.tag_text
-        room = 40 + (40 if tag else 0)                     # above the text: the seam, and the label sticker riding it
-        low, high = round(self.DH * .43), round(self.DH * .62)
-        chosen = self._chosen_split(scene, low, high)
-        hl, hs, dl, ds, block = self._fit(scene.headline.upper(), scene.detail_text, self.text_w,
-                                          self.limit - (chosen or low) - room - (32 if chosen else 16), gap=24, max_head_lines=6)
-        split = chosen or max(low, min(high, round(self.limit - block / self.s - room - 32)))
-        self._scene_rect = (0, 0, self.W, px(split), 0)
-        self._photo_size = (split - low) / (high - low)
-        out = [Element(self._box((self.W, px(10)), accent), 0, px(split) - px(5), 0, .4, 'wipe')]
-        if tag:
-            sticker = self._tag(tag, px(40), self._ink_on(self.accent), accent, 8, 72, 28)
-            out.append(Element(sticker, (px(DESIGN_W - self.right + LEFT) - sticker.width) // 2, px(split) - px(36), .1, .45, 'pop', role='label'))
-        y = px(split + room)
+            if lower:
+                out.insert(0, self._poster_lower(lower, px(cx), px(mid), px(cw), px(cy + ch) - px(mid), px(0)))
+            return out
+        height = round(block / self.s) + (70 if credit else 0)
+        # Text position (its own setting, so a photo size saved under another look cannot move it): 0 top, 1 lowest.
+        span = max(0, bottom - height - upper)
+        if lower:
+            top = max(upper, min(round(mid - height / 2), bottom - height))
+        else:
+            top = bottom - height
+        if scene.text_y is not None:
+            top = upper + round(scene.text_y * span)
+        self._text_y = (top - upper) / span if span else None
+        if lower:
+            # Both photos darken the same way toward the line between them: the top one from above the text, the lower one
+            # until below it. The text reads, no seam shows, and each photo shows as much of itself.
+            reach = min(max(mid - top, top + height - mid, 60) + 40, mid - cy - banner, cy + ch - mid)
+            self._bands[self._index] = None  # shaded below by an exact mirror of the lower photo's fade, not on the photo itself
+            out.insert(0, self._poster_lower(lower, px(cx), px(mid), px(cw), px(cy + ch) - px(mid), px(reach)))
+            out.insert(1, self._poster_fade(px(cx), px(mid) - px(reach), px(cw), px(reach)))
+        else:
+            self._bands[self._index] = ((top - 40 - cy) / photo_h, (top + height + 30 - cy) / photo_h)
+        stroke = max(2, px(6))
         if self._lead_plan:
-            element, height = self._lead(0, y, .1, centered=True, shadow=False)
+            element, height = self._lead(px(LEFT), px(top), 0, centered=True, stroke=stroke)
             out.append(element)
-            y += height + px(LEAD_GAP)
-        marks = self._highlights(hl)
-        middle = px(DESIGN_W - self.right + LEFT)
-        for role, lines, size, face, pitch, start, step, anim in (
-                ('headline', hl, hs, self.type['head'][0], self.type['head_pitch'], .2, .12, 'rise'),
-                ('detail', dl, ds, self.type['detail'][0], 1.38, .5, .1, 'fade')):
-            if lines and role == 'detail':
-                y += px(24)
-            color, box = self._ink(role, WHITE), self._fill(role)
-            for index, line in enumerate(lines):
-                tile, base = self._text(line, size, color, face, shadow=False, box=box,
-                                        mark=marks[index] if role == 'headline' else None)
-                out.append(Element(tile, (middle - tile.width) // 2, y + size - base, start + index * step, .45, anim, role=role))
-                y += round(size * pitch)
+            top += round(height / self.s) + LEAD_GAP
+        follows = {}
+        lines, y = self._stack(hl, hs, YELLOW, px(cx + POSTER_PAD), px(top), .25, step=.18, face=self.type['head'][0],
+                               pitch=self.type['head_pitch'], marks=self._poster_marks(hl, scene), role='headline', stroke=stroke, shadow=True)
+        if dl:
+            rule_w = round(width * .72)
+            out.append(Element(self._box((px(rule_w), max(2, px(6))), BREAKING_RED), px(cx + (cw - rule_w) // 2), y + px(18), .2, .45, 'wipe'))
+            more, y = self._stack(dl, ds, YELLOW, px(cx + POSTER_PAD), y + px(54), .5, step=.18, face=self.type['detail'][0],
+                                  pitch=1.1, marks=self._poster_marks(dl, scene), role='headline', stroke=stroke, shadow=True)
+            lines += more
+        center = px(cx + cw / 2)
+        for element in lines:
+            element.x = center - element.tile.width // 2
+            if element.source:
+                self._set_motion(element, 'words', follows)  # the poster builds word by word as it is read
+        out += lines
+        if credit:
+            text, size = self._one_line(credit, width, 52, 34, 'condensed')
+            tile, base = self._text(text, size, self._ink('detail', WHITE), 'condensed', stroke=max(1, px(3)), shadow=False)
+            out.append(Element(tile, center - tile.width // 2, y + px(16), follows.get('headline', .5), .45, 'fade', role='detail'))
         return out
+
+    def _poster_lower(self, path, x, y, width, height, reach):
+        """The poster's lower photo: cropped to its half of the card and darkened for `reach` px below the line between the
+        photos, mirroring how the top photo darkens above it."""
+        with Image.open(path) as source:
+            photo = ImageOps.fit(source.convert('RGB'), (max(1, width), max(1, height)), Image.Resampling.LANCZOS, centering=(.5, .45))
+        alpha = Image.new('L', (1, height))
+        alpha.putdata([round(255 * (1 - self._seam_dark(k, reach))) for k in range(height)])
+        tile = Image.composite(photo, Image.new('RGB', photo.size, (0, 0, 0)), alpha.resize((width, height))).convert('RGBA')
+        return Element(tile, x, y, 0, .4, 'fade', fades_out=False)
+
+    def _poster_marks(self, lines, scene):
+        """Highlighted phrases on each line of one tier, wherever they fall."""
+        spans = highlight_spans(' '.join(lines), scene.highlight)
+        marks, offset = [], 0
+        for line in lines:
+            here = [(max(a, offset) - offset, min(b, offset + len(line)) - offset) for a, b in spans]
+            marks.append([(a, b) for a, b in here if a < b] or None)
+            offset += len(line) + 1
+        return marks
+
+    def _poster_banner(self, x, y, width):
+        """The red banner across the card's top, gold-edged, with BREAKING NEWS in yellow."""
+        px, height = self.px, self.px(POSTER_BANNER)
+        fill = self._fill('label', BREAKING_RED)
+        tile = Image.new('RGBA', (width, height))
+        column = Image.new('RGBA', (1, height))
+        r, g, b, _ = fill
+        column.putdata([(min(255, round(r * (1.12 - .45 * k / height))), round(g * (1.12 - .45 * k / height)),
+                         round(b * (1.12 - .45 * k / height)), 255) for k in range(height)])
+        tile.alpha_composite(column.resize((width, height)))
+        edge = max(2, px(5))
+        draw = ImageDraw.Draw(tile)
+        draw.rectangle((0, 0, width, max(1, px(4))), fill=GOLD)
+        draw.rectangle((0, height - edge, width, height), fill=GOLD)
+        glow = Image.new('RGBA', (width, height))  # the gold edge glows into the red
+        ImageDraw.Draw(glow).rectangle((0, height - edge - px(10), width, height), fill=GOLD[:3] + (120,))
+        tile.alpha_composite(glow.filter(ImageFilter.GaussianBlur(px(8))))
+        face = self._face('label', 'display')
+        text, size = self._one_line(BREAKING, POSTER_W - 70, 130, 40, face)
+        words, base = self._text(text, size, self._ink('label', YELLOW), face, stroke=max(1, px(4)), shadow=True)
+        tile.alpha_composite(words, ((width - words.width) // 2, (height - edge + round(size * .72)) // 2 - base))
+        return Element(tile, x, y, 0, .4, 'fade', fades_out=False, role='label')
+
+    def _poster_fade(self, x, y, width, height):
+        """Black over the bottom of the top photo, darkest at the line between the photos: the lower photo's fade, mirrored."""
+        alpha = Image.new('L', (1, height))
+        alpha.putdata([round(255 * self._seam_dark(height - k, height)) for k in range(height)])
+        tile = Image.new('RGBA', (width, height), (0, 0, 0, 255))
+        tile.putalpha(alpha.resize((width, height)))
+        return Element(tile, x, y, 0, .4, 'fade', fades_out=False)
+
+    def _seam_dark(self, distance, reach):
+        """How dark a poster photo is `distance` px from the line between the two photos: darkest at the line, easing to the
+        text's shade, then clearing over the last part of `reach`."""
+        fade = max(1, round(reach * .35))
+        if distance >= reach:
+            return 0
+        if distance > reach - fade:
+            return .62 * (reach - distance) / fade
+        return .62 + .36 * clamp(1 - distance / max(1, reach - fade)) ** 2
+
+    def _poster_shade(self, base, index, shade):
+        """The photo darkens behind the text band and a little below it, so yellow type reads anywhere."""
+        band = self._bands.get(index, (.45, .84))
+        if not shade or band is None:
+            return base
+        top, bottom = band
+        height = base.height
+        ramp = []
+        for k in range(height):
+            f = k / height
+            if f < top - .12:
+                v = 0
+            elif f < top:
+                v = .62 * (f - top + .12) / .12
+            elif f < bottom:
+                v = .62 + (.3 * clamp((f - top) / max(.01, 1 - top)) if bottom > 1 else 0)  # darkest at a seam below
+            else:
+                v = .62 - .3 * clamp((f - bottom) / .15)
+            ramp.append(round(255 * min(1, v * shade)))
+        mask = Image.new('L', (1, height))
+        mask.putdata(ramp)
+        return Image.composite(Image.new('RGB', base.size, (0, 0, 0)), base, mask.resize(base.size))
+
+    def _poster_page(self, index, local):
+        """The moving backdrop behind the card: the scene's photo, blurred and tinted blue, drifting under a slow light sweep."""
+        if index not in self._backdrops:
+            scene, size = self.reel.scenes[index], (round(self.W * 1.3), round(self.H * 1.3))
+            path = self.images.get(scene.image_id) if scene.image_id else None
+            if path:
+                with Image.open(path) as source:
+                    small = ImageOps.fit(source.convert('RGB'), (max(1, size[0] // 12), max(1, size[1] // 12)), Image.Resampling.BILINEAR)
+            else:
+                small = self._plain_background((max(1, size[0] // 12), max(1, size[1] // 12)))
+            small = small.filter(ImageFilter.GaussianBlur(2))
+            tinted = Image.blend(ImageOps.grayscale(small).convert('RGB'), Image.new('RGB', small.size, NEWS_BLUE), .55)
+            tinted = ImageChops.screen(tinted, Image.new('RGB', small.size, (10, 30, 90)))
+            if len(self._backdrops) >= 2:
+                self._backdrops.pop(next(iter(self._backdrops)))
+            self._backdrops[index] = tinted.resize(size, Image.Resampling.BICUBIC)
+        back = self._backdrops[index]
+        p = clamp(local / self.lengths[index])
+        spare_x, spare_y = back.width - self.W, back.height - self.H
+        zoom = 1 - .08 * p                                   # a slow push, drifting sideways and up
+        view_w, view_h = self.W * zoom, self.H * zoom
+        x0 = spare_x * (.15 + .7 * p) + (self.W - view_w) / 2
+        y0 = spare_y * (.6 - .3 * p) + (self.H - view_h) / 2
+        canvas = back.resize((self.W, self.H), Image.Resampling.BILINEAR, box=(x0, y0, x0 + view_w, y0 + view_h))
+        sweep = Image.new('L', (self.W, self.H), 0)          # a soft band of light crossing the backdrop
+        band_x = round((-.4 + 1.8 * ((local / 4.0) % 1)) * self.W)
+        ImageDraw.Draw(sweep).polygon([(band_x, 0), (band_x + self.W * .18, 0), (band_x - self.W * .12, self.H),
+                                        (band_x - self.W * .3, self.H)], fill=70)
+        sweep = sweep.filter(ImageFilter.GaussianBlur(self.px(40)))
+        canvas = Image.composite(Image.new('RGB', canvas.size, (200, 220, 255)), canvas, sweep)
+        x, y, w, h = (self.px(v) for v in self._poster_card())
+        if (x, y, w, h) not in self._card_shadow:
+            shadow = Image.new('L', (self.W, self.H), 0)
+            ImageDraw.Draw(shadow).rectangle((x - self.px(6), y, x + w + self.px(6), y + h + self.px(22)), fill=170)
+            self._card_shadow[(x, y, w, h)] = shadow.filter(ImageFilter.GaussianBlur(self.px(24)))
+        return Image.composite(Image.new('RGB', canvas.size, (0, 0, 0)), canvas, self._card_shadow[(x, y, w, h)])
+
+    # ---- image reel -----------------------------------------------------
+    def _image(self, scene):
+        """A finished image filling the whole frame, edge to edge, with no text. Pick the reel's ratio to match the image so
+        nothing is cropped (the app does this when a reel is made from images)."""
+        self._scene_rect = (0, 0, self.W, self.H, 0) if scene.image_id and self.images.get(scene.image_id) else (0, 0, 0, 0, 0)
+        return []
+
+    def _image_background(self, index, local):
+        """The scene's finished image, whole: it fills the frame and is never cut, because such images carry their own
+        text to the edges. When its shape differs from the frame, its edge rows or columns are stretched into the gap
+        so it still fills with no backdrop. Pushes in very slowly inside a small margin; dark without an image."""
+        scene = self.reel.scenes[index]
+        path = self.images.get(scene.image_id) if scene.image_id else None
+        if not path:
+            return Image.new('RGB', (self.W, self.H), rgb(scene.backdrop) if scene.backdrop else (10, 12, 18))
+        if index not in self._bases:
+            with Image.open(path) as source:
+                self._bases[index] = self._image_page(ImageOps.exif_transpose(source).convert('RGB'), scene)
+            if len(self._bases) > 3:
+                self._bases.pop(next(iter(self._bases)))
+        base = self._bases[index]
+        motion = scene.motion or self.reel.motion
+        p = ease_out(clamp(local / self.lengths[index]))
+        zoom = 1.0 if motion == 'none' else 1.012 - .012 * p if motion == 'zoom_out' or (motion == 'auto' and index % 2) else 1 + .012 * p
+        view_w, view_h = base.width / zoom, base.height / zoom
+        x0, y0 = (base.width - view_w) / 2, (base.height - view_h) / 2
+        return base.resize((self.W, self.H), Image.Resampling.BILINEAR, box=(x0, y0, x0 + view_w, y0 + view_h))
+
+    IMAGE_MARGIN = .012  # the push-in reaches into this border, so the image itself stays whole
+
+    def _image_page(self, image, scene):
+        """The frame-shaped page for an image reel: the image inside a thin border the push-in uses, cut by at most a
+        sliver when its shape is close to the frame's, otherwise shown whole with its edge rows or columns stretched."""
+        W, H = self.W, self.H
+        inner = round(W / (1 + 2 * self.IMAGE_MARGIN)), round(H / (1 + 2 * self.IMAGE_MARGIN))
+        scale = max(inner[0] / image.width, inner[1] / image.height)
+        if image.width * scale > inner[0] * 1.03 or image.height * scale > inner[1] * 1.03:
+            scale = min(inner[0] / image.width, inner[1] / image.height)  # covering would cut text: show it whole
+        size = max(1, round(image.width * scale)), max(1, round(image.height * scale))
+        photo = image.resize(size, Image.Resampling.LANCZOS)
+        if size[1] > H:  # taller than the page: keep the focal part
+            top = round((size[1] - H) * scene.focal_y)
+            photo, size = photo.crop((0, top, size[0], top + H)), (size[0], H)
+        page = Image.new('RGB', (W, H))
+        x, y = (W - size[0]) // 2, (H - size[1]) // 2
+        page.paste(photo, (x, y))
+        def smear(edge, size):  # an edge row or column, softened along its length so details do not streak
+            soft = edge.resize((max(1, edge.width // 24), 1) if edge.height == 1 else (1, max(1, edge.height // 24)), Image.Resampling.BOX)
+            return soft.resize(size, Image.Resampling.BILINEAR)
+        if y > 0:  # stretch the edge rows into the bands above and below
+            page.paste(smear(photo.crop((0, 0, size[0], 1)), (size[0], y)), (x, 0))
+            page.paste(smear(photo.crop((0, size[1] - 1, size[0], size[1])), (size[0], H - y - size[1])), (x, y + size[1]))
+        if x > 0:
+            page.paste(smear(page.crop((x, 0, x + 1, H)), (x, H)), (0, 0))
+            page.paste(smear(page.crop((x + size[0] - 1, 0, x + size[0], H)), (W - x - size[0], H)), (x + size[0], 0))
+        return page
 
     def _identity(self):
-        """Logo, brand name and (for Breaking) the live badge and ticker: present for the whole reel."""
+        """Logo and brand name: present for the whole reel."""
         px, out, x = self.px, [], 56
-        if self.look == 'pop_art':  # the brand on a dark pill, centered over the photo
-            if self.reel.brand:
-                face = self._face('brand', 'bold')
-                text, size = self._one_line(self.reel.brand, self.text_w - 60, 56, 30, face)
-                tile = self._label(text, size, self._ink('brand', WHITE), (0, 0, 0, 190), 28, size / self.s + 34, 36, face=face)
-                out.append(Element(tile, (self.W - tile.width) // 2, px(self.inset),
-                                   0, .5, 'fade', fades_out=False, role='brand'))
-            return out
         right = DESIGN_W - 56
-        badge = None
-        if self.look == 'breaking' and self.reel.live:
-            badge = self._label('LIVE', px(36), WHITE, self.accent + (255,), 10, 56, 46, face='condensed')
-            right -= badge.width / self.s + 24            # the brand must never run under the badge
         if self.logo_path and not self._hidden('logo'):
             with Image.open(self.logo_path) as raw:
                 logo = ImageOps.contain(raw.convert('RGBA'), (px(104), px(104)), Image.Resampling.LANCZOS)
@@ -1435,25 +1445,4 @@ class Plan:
             tile, base = self._text(text, size, self._ink('brand', self.ink), face, shadow=self.look not in LIGHT_PAGE)
             middle = px(self.inset) + (px(104) if self.logo_path and not self._hidden('logo') else px(44)) // 2
             out.append(Element(tile, px(x - 8), middle + round(size * .36) - base, .15, .5, 'rise', fades_out=False, role='brand'))
-        if self.look == 'clean':  # a masthead rule under the brand row, like a news site's header
-            below = self.inset + (104 if self.logo_path and not self._hidden('logo') else 64) + 14
-            out.append(Element(self._box((px(DESIGN_W - 112), px(5)), self.accent + (255,)), px(56), px(below), .1, .6, 'wipe', fades_out=False))
-        if badge:
-            bx, by = self.W - px(56) - badge.width, px(self.inset + 24)
-            out.append(Element(badge, bx, by, .3, .4, 'pop', fades_out=False))
-            out.append(Element(self._box((px(16), px(16)), WHITE, px(8)), bx + px(17), by + px(20), .7, .3, 'blink', fades_out=False))
-        if self.look == 'breaking':
-            out.append(self._ticker())
         return out
-
-    def _ticker(self):
-        """A bar along the bottom edge of the text zone with the source and label scrolling past."""
-        px, size = self.px, self.px(36)
-        words = ' | '.join(filter(None, [self._source.upper(), self.reel.dateline.upper(), self.reel.brand.upper(), self.reel.tag_text])) or 'NEWS'
-        unit = words + '        '
-        period = math.ceil(text_width(unit, size, 'condensed-semi'))
-        bar = self._box((self.W + period, px(80)), self._fill('ticker', self.accent + (255,)))
-        draw = ImageDraw.Draw(bar)
-        for k in range(math.ceil((self.W + period) / period)):
-            draw_line(draw, (k * period + px(30), px(80) // 2 + round(size * .36)), unit, size, self._ink('ticker', WHITE), 'condensed-semi')
-        return Element(bar, 0, px(self.limit - 80), 0, .5, 'marquee', fades_out=False, period=period, role='ticker')
