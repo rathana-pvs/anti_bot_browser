@@ -196,7 +196,11 @@ export interface DirectorResult {
   model: string;
 }
 
-export interface ArticleText { url: string; title: string; text: string; publisher: string; published_date: string; characters: number }
+export interface ArticleText {
+  url: string; title: string; text: string; publisher: string; published_date: string; characters: number;
+  /** The article's lead photo, already imported as an image; null when the page has none or it could not be fetched. */
+  image_url?: string; image?: ReelAsset | null;
+}
 export interface PhotoImport { assets: ReelAsset[]; errors: string[] }
 
 /** A scene made into a still for a photo post, saved in shared media. */

@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, SecretStr
 
 from backend.services.website_service import Article
-from backend.services.reel_creator.articles import extract_article
+from backend.services.reel_creator.articles import download_image, extract_article
 from backend.services.reel_creator.audio_presets import preset_path
 from backend.services.ai import AIConfig
 from backend.services.ai.key_pool import MAX_KEYS, POOL
@@ -87,9 +87,24 @@ class ArticleInput(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
 
 
+def _article_with_image(url):
+    """The article's text, and its lead photo imported as an image asset when one can be fetched.
+    A missing or broken photo never fails the article: the reel is written without it."""
+    found = extract_article(url)
+    found['image'] = None
+    if found.get('image_url'):
+        try:
+            data, final = download_image(found['image_url'])
+            name = final.rsplit('/', 1)[-1].split('?')[0] or 'article-photo'
+            found['image'] = get_service().import_asset(data, name, 'image')
+        except ValueError:
+            pass
+    return found
+
+
 @router.post('/article')
 def article(value: ArticleInput):
-    return checked(extract_article, value.url)
+    return checked(_article_with_image, value.url)
 
 
 @router.post('/write')

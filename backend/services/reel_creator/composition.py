@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, field_val
 
 from .audio_presets import known_preset
 from .components import DEFAULT_LAYOUT, DEFAULT_RECIPE, RETIRED_LAYOUTS, RETIRED_RECIPES, AnimationId, CameraId, EmphasisId, ExitId, LayoutId, LOOK_LAYOUT, Pacing, RECIPE_BY_ID, TextStyleId, TransitionId, layout_look
-from .reel import DEFAULT_LOOK, HEADLINE_MAX, HIGHLIGHT_MAX, LOOKS, MAX_SCENES, Inset, MAX_SECONDS, RATIOS, DraftInput, ElementStyle, Ratio, Reel, RenderInput, Role, Scene, SceneKind, hex_color
+from .reel import DEFAULT_LOOK, fit_lengths, HEADLINE_MAX, HIGHLIGHT_MAX, LOOKS, MAX_SCENES, Inset, MAX_SECONDS, RATIOS, DraftInput, ElementStyle, Ratio, Reel, RenderInput, Role, Scene, SceneKind, hex_color
 
 TRANSITION_VALUE = {'crossfade': None, 'cut': 'cut', 'slide': 'slide'}    # what a Reel scene can store
 CAMERA_VALUE = {'zoom_in': 'zoom_in', 'zoom_out': 'zoom_out', 'still': 'none'}
@@ -191,7 +191,7 @@ class Composition(BaseModel):
     version: Literal[5] = 5
     recipe: str | None = None
     pacing: Pacing = 'normal'
-    ratio: Ratio = '9:16'
+    ratio: Ratio = '2:3'
     theme: Theme = Field(default_factory=Theme)
     scenes: list[CScene] = Field(default_factory=lambda: [CScene()], min_length=1, max_length=MAX_SCENES)
     styles: Styles = Field(default_factory=dict)  # every scene, unless a scene sets its own
@@ -264,9 +264,15 @@ class Composition(BaseModel):
             return STING_GAP + sting.seconds + END_FADE
         return None
 
+    def scene_lengths(self):
+        """Each scene's seconds, as a Reel's: scenes timed by reading share the reel's 10–15 s; a narrated scene or one
+        given its own length keeps its time."""
+        return fit_lengths([s.to_scene(None, self.voice_lead(i), self.voice_tail(i)) for i, s in enumerate(self.scenes)])
+
     def scene_for(self, index, camera=None):
         """Scene `index` as the renderer's Scene, timed around its narration and the intro sound."""
-        return self.scenes[index].to_scene(camera, self.voice_lead(index), self.voice_tail(index))
+        scene = self.scenes[index].to_scene(camera, self.voice_lead(index), self.voice_tail(index))
+        return scene.model_copy(update={'seconds': self.scene_lengths()[index]})
 
     def sting_tracks(self):
         """(asset id, start in seconds) of each time the intro sound plays."""

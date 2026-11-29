@@ -10,11 +10,12 @@ your saved key). Photos, rendering and previews stay on the computer and never p
    Photos can also be pasted: copy an image in a browser (**Copy image**) and press **Ctrl+V** in Reel
    Studio; nothing needs saving first. In the editor, a pasted photo fills the selected scene when it has
    none, and is otherwise added like chosen photos.
-2. **Create reel.** One scene is written per photo (the AI decides if there are none). The AI returns
-   a hook headline plus two alternatives, and scene headlines and details. Every
+2. **Create reel.** A new reel is one scene: a single headline that tells the whole story, with no end
+   card. The first photo is its photo and a second becomes its inset (a Poster's lower photo). The AI
+   returns that headline plus two alternatives. Every
    scene must be backed by a verbatim passage of the article; drafts that invent numbers or links are
    rejected and retried once.
-3. **Edit** in place: pick **9:16** or **4:5**, swap the hook, edit scene text, reorder or delete
+3. **Edit** in place: pick **2:3** (the default), **9:16** or **4:5**, swap the hook, edit scene text, reorder or delete
    scenes, change a scene's photo, set a brand name, logo and source line, choose music, and switch
    the progress line. Adding photos or **+ Scene** later writes text for the new scenes from the same
    article, continuing the story rather than repeating it. The phone preview shows the selected scene

@@ -10,7 +10,7 @@ import type { CreatedReelMedia, DirectorResult, DirectorTurn, HouseStyle, Reel, 
 
 interface Doc { reel: Reel; caption: string; goal: ReelGoal; comment: string; hooks: string[]; sourceText: string; sourceUrl: string; sourceTitle: string; sourcePublisher: string }
 /** An article as read once: pasted text, or the text extracted from a link. */
-interface Article { text: string; url: string; title: string; publisher: string; published: string }
+interface Article { text: string; url: string; title: string; publisher: string; published: string; image?: ReelAsset | null }
 type Busy = null | 'write' | 'hooks' | 'caption' | 'photos' | 'scene' | 'rewrite' | 'logo' | 'music' | 'render' | 'photo' | 'direct';
 /** What the reel is used as: a still of one scene for a photo post, the Reel video, or the video for Live. */
 export type ReelOutput = 'photo' | 'reel' | 'live';
@@ -158,7 +158,7 @@ export function useReelStudio(active: boolean, onUseReel: (media: CreatedReelMed
   const readArticle = async (input: string): Promise<Article> => {
     if (sourceKind(input) !== 'url') return { text: input.trim(), url: '', title: '', publisher: '', published: '' };
     const article = await reelApi.article(input.trim());
-    return { text: article.text, url: article.url, title: article.title, publisher: article.publisher, published: article.published_date };
+    return { text: article.text, url: article.url, title: article.title, publisher: article.publisher, published: article.published_date, image: article.image };
   };
 
   /** One call to the AI writer; `source` is an article already read, or a pasted article or web address. */
@@ -179,11 +179,13 @@ export function useReelStudio(active: boolean, onUseReel: (media: CreatedReelMed
   /** Write a reel from an article. With a house style, its look is the one written for and the style is applied. */
   const create = (source: string, look: WriteRequest['look'], photos: ReelAsset[], goal: ReelGoal, house?: HouseStyle) => attempt('write', async () => {
     const chosen = house?.look ?? look;
-    const { written, article } = await requestWriting(source, chosen, { scenes: photos.length ? Math.min(photos.length, MAX_SCENES) : undefined }, goal);
+    const { written, article } = await requestWriting(source, chosen, { scenes: 1 }, goal);
+    // With no photo chosen, the article's own lead photo is used.
+    if (!photos.length && article.image) photos = [article.image];
     setDoc(d => {
-      let reel = fillPhotos(applyWriting(d.reel, written, chosen !== 'auto'), photos);
-      // A card is one scene: a second photo becomes the card's inset (or a poster's lower photo) rather than going unused.
-      if (reel.look === 'breaking_card' && photos[1] && !reel.scenes[0]?.inset) reel = setInset(reel, 0, photos[1]);
+      let reel = fillPhotos(applyWriting(d.reel, written, chosen !== 'auto'), photos.slice(0, 1));
+      // A new reel is one scene: a second photo becomes its inset (or a poster's lower photo) rather than going unused.
+      if (reel.look !== 'poster' && photos[1] && !reel.scenes[0]?.inset) reel = setInset(reel, 0, photos[1]);
       if (reel.look === 'poster' && photos[1] && !reel.scenes[0]?.lower_image_id) reel = setLower(reel, 0, photos[1]);
       return { ...d, goal, comment: '', reel: { ...(house ? applyHouseStyle(reel, house) : reel), dateline: d.reel.dateline || datelineFor(article.published) },
       hooks: written.hooks.slice(0, 4), sourceText: article.text, sourceUrl: article.url, sourceTitle: article.title, sourcePublisher: article.publisher };

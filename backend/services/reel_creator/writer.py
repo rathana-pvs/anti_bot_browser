@@ -18,7 +18,7 @@ event as happening now. No emoji or special symbols in video text. Write in Engl
 SYSTEM = f'''You are a news editor turning supplied article text into a short Facebook news reel.
 {GROUNDING}
 Return JSON:
-- scenes: exactly scene_count scenes (3 if scene_count is missing). Every scene is headline only: there is no
+- scenes: exactly scene_count scenes (1 if scene_count is missing). Every scene is headline only: there is no
   detail line, so the headline carries everything the scene says. Scene 1 is the HOOK: a headline of 10-25 words
   that makes people stop scrolling without exaggerating. Following scenes each tell one key fact fully, with its
   who, what and why, in a headline of 15-35 words (one or two short sentences). If existing_headlines is given, you are adding scenes to a reel that
@@ -37,20 +37,21 @@ Return JSON:
     gives them. Reported speech ("she said the bridge would stay closed") is not a quotation: never make it a quote.
   highlight: up to 3 short phrases (1-3 consecutive words each) copied exactly from that scene's headline that carry
   the news (a number, a name, the key action), separated by " | ". Never the whole headline; empty if nothing stands out.
-- end_card: always give one unless existing_headlines is given; then null. A closing card in the goal's spirit:
+- end_card: null for a ONE-card reel (below) or when existing_headlines is given; otherwise always give one. A closing card in the goal's spirit:
   headline of 8-25 words, detail empty, and a highlight as above.
 - hook_alternatives: exactly 2 other hook headlines for scene 1 in different styles (question, number,
   consequence), each fully supported by the article. Empty when existing_headlines is given.
 - look: politics (political news, hard news and analysis) or editorial (explainers, features and calm updates).
   Choose breaking_card or poster only when operator_look asks for it.
-- When operator_look is breaking_card the reel is ONE card that must work as a still photo post: write exactly one
+- A new reel (no existing_headlines and no rewrite_kind) with scene_count 1, and always when operator_look is
+  breaking_card or poster, is ONE card that must work as a still photo post, whatever the look: write exactly one
   scene (kind story) whose headline is the whole card: 40-80 words in several short sentences that tell the story
   as fully as the article allows (what happened, who said what, the stakes), ending with a neutral open question when
   the goal is engage. Every claim keeps its attribution as the article gives
   it; never put words in a named person's mouth that the article does not quote them saying, and never present a
   disputed claim or an opinion as fact. highlight is up to 3 short phrases (1-3 words each) copied exactly from the
   headline, separated by " | ". detail is empty, end_card is null and hook_alternatives are 2 other full card headlines.
-- When operator_look is poster the reel is ONE poster card, written like the breaking_card above (one story or quote
+- When operator_look is poster the reel is ONE poster card, written like the ONE card above (one story or quote
   scene, the same attribution rules, highlight, detail, end_card and hook_alternatives) except for its shape, which
   must fit the poster exactly: the headline is EXACTLY TWO sentences. The first is the big line: 3-8 words, at most 40
   characters, punchy, carrying the news on its own and ending with . ! or ?. The second is the smaller line under it:
@@ -194,8 +195,11 @@ class WriteRequest(NewsRequest):
 
     @property
     def card(self):
-        """A breaking card: one long headline that is the whole reel, not a story told over scenes."""
-        return self.look in ('breaking_card', 'poster') and not self.rewrite and not self.existing and not self.part
+        """One card: a single long headline that is the whole reel, not a story told over scenes. Every new reel is one
+        unless more scenes are asked for (a story update keeps the reel's count); a card look always is."""
+        if self.rewrite or self.existing or self.part:
+            return False
+        return self.look in ('breaking_card', 'poster') or (self.scenes or 1) == 1
 
     def provider_context(self):
         if self.part:
@@ -204,7 +208,7 @@ class WriteRequest(NewsRequest):
         context = dict(text=self.text, source_url=self.source_url, source_title=self.source_title,
                        publisher=self.publisher, language=self.language,
                        operator_look=None if self.look == 'auto' else self.look,
-                       scene_count=1 if self.card else self.scenes or (None if self.existing else 3),
+                       scene_count=1 if self.card else self.scenes,
                        existing_headlines=self.existing or None, write_caption=self.caption, goal=self.goal)
         if self.rewrite:
             context.update(scene_count=1, rewrite_kind=self.rewrite, rewrite_position=self.position, replacing=self.replacing or None)

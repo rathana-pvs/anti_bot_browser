@@ -37,7 +37,7 @@ def creator(tmp_path):
 @pytest.fixture
 def reel(creator):
     asset = creator.import_asset(image_bytes(), '../news.png', 'image')
-    return Reel(look='politics', brand='LOCAL NEWS', source='City Wire', scenes=[
+    return Reel(look='politics', brand='LOCAL NEWS', source='City Wire', ratio='9:16', scenes=[
         Scene(headline='Flood relief plan approved for three provinces', detail='Payments begin next week.',
               image_id=asset['id'], seconds=3),
         Scene(headline='Council vote was 7 to 2', seconds=2)])
@@ -169,7 +169,7 @@ def copy(**changes):
 
 
 def test_writer_returns_hooks_scenes_and_caption_with_source():
-    result = write_reel(request(caption=True), provider=lambda r: copy())
+    result = write_reel(request(caption=True, scenes=2), provider=lambda r: copy())
     assert result['hooks'][0] == 'Council backs flood relief plan' and len(result['hooks']) == 3
     assert result['scenes'][1]['headline'] == 'Payments start next week'
     assert 'http' not in result['caption'] and '#Flood' in result['caption']      # links never ride in the caption
@@ -475,13 +475,13 @@ def test_display_face_hands_missing_characters_to_noto():
 
 
 @pytest.mark.parametrize('look', ['politics', 'editorial'])
-def test_photo_takes_the_room_short_text_leaves(look):
+def test_photo_keeps_its_usual_share_whatever_the_text(look):
     value = Reel(look=look, scenes=[Scene(headline='Vote passes', backdrop='#334455'),   # a color keeps the photo frame
                                    Scene(headline='Council approves a flood relief plan for three provinces after a long debate',
                                          detail='Payments begin next week after the cabinet signs the order, officials said.', backdrop='#334455')])
     plan = Plan(value, 1080, {}, None)
     short, long = plan.rects
-    assert short[3] > long[3]                                # a bigger photo for the short scene
+    assert short[3] == long[3] == pytest.approx(plan.H * .55, abs=2)  # 55% of the frame; the text fits the rest
     assert plan.rect == short                                # the opening card's frame
 
 
@@ -568,9 +568,20 @@ def test_writer_writes_one_scene_per_photo():
                             for i in range(5)])
     assert len(write_reel(request(scenes=4), provider=provider)['scenes']) == 4
     assert len(write_reel(request(scenes=1), provider=provider)['scenes']) == 1
-    assert len(write_reel(request(), provider=lambda r: copy())['scenes']) == 2     # no photos: the AI decides
+    assert len(write_reel(request(), provider=lambda r: copy())['scenes']) == 1     # a new reel is one card
     with pytest.raises(ValueError, match='grounded'):
         write_reel(request(scenes=6), provider=provider)                           # model returned too few
+
+
+
+def test_a_new_reel_is_one_card_with_no_end_card():
+    seen = []
+
+    def provider(r):
+        seen.append(r.provider_context())
+        return copy(end_card=dict(headline='What do you think?'))
+    result = write_reel(request(look='politics'), provider=provider)
+    assert len(result['scenes']) == 1 and result['end'] is None and seen[0]['scene_count'] == 1
 
 
 def test_writer_adds_scenes_that_continue_an_existing_reel():
@@ -720,7 +731,7 @@ def test_writer_keeps_grounded_stats_quotes_and_end_card():
               dict(kind='quote', headline='“Families cannot wait another month for help”', attribution='Mayor Lina Chhay',
                    source_quote='Families cannot wait another month for help', highlight='another month')]
     end = dict(headline='Should relief come before repairs?', highlight='before repairs')
-    result = write_reel(quoted_request(), provider=lambda r: copy(scenes=scenes, end_card=end))
+    result = write_reel(quoted_request(scenes=3), provider=lambda r: copy(scenes=scenes, end_card=end))
     kinds = [(s['kind'], s['stat'], s['attribution']) for s in result['scenes']]
     assert kinds == [('story', '', ''), ('stat', '7 to 2', ''), ('quote', '', 'Mayor Lina Chhay')]
     assert result['scenes'][2]['headline'] == 'Families cannot wait another month for help'   # marks stripped, words verbatim
@@ -735,7 +746,7 @@ def test_writer_turns_unsupported_stats_and_quotes_into_stories():
                    source_quote='voted 7 to 2 on Tuesday'),
               dict(kind='stat', stat='many', headline='Many provinces covered', source_quote='covering three provinces',
                    highlight='nowhere in headline')]
-    result = write_reel(quoted_request(), provider=lambda r: copy(scenes=scenes))
+    result = write_reel(quoted_request(scenes=4), provider=lambda r: copy(scenes=scenes))
     assert [s['kind'] for s in result['scenes']] == ['story'] * 4         # hook, paraphrase, unnamed speaker, no figure
     assert all(not s['stat'] and not s['attribution'] for s in result['scenes'])
     assert result['scenes'][3]['highlight'] == '' and result['end'] is None
@@ -748,9 +759,9 @@ def test_writer_rejects_invented_figures_and_links_in_new_fields():
     stat = [dict(headline='Council backs plan', source_quote='voted 7 to 2 on Tuesday'),
             dict(kind='stat', stat='99%', headline='Support for the plan', source_quote='voted 7 to 2 on Tuesday')]
     with pytest.raises(ValueError, match='grounded'):
-        write_reel(request(), provider=lambda r: copy(scenes=stat))
+        write_reel(request(scenes=2), provider=lambda r: copy(scenes=stat))
     with pytest.raises(ValueError, match='grounded'):
-        write_reel(request(), provider=lambda r: copy(end_card=dict(headline='See www.example.com for more')))
+        write_reel(request(scenes=2), provider=lambda r: copy(end_card=dict(headline='See www.example.com for more')))
 
 
 def test_writer_adds_no_end_card_when_extending_a_reel():
@@ -903,7 +914,7 @@ def test_hidden_roles_are_not_drawn_and_give_their_room_back(creator, reel):
     assert not {'detail', 'label'} & {e.role for e in hidden.scene_elements[0]}
     assert 'brand' not in {e.role for e in hidden.global_elements}
     size = lambda p: max(e.source[1] for e in p.scene_elements[0] if e.role == 'headline')
-    assert size(hidden) >= size(plain) and hidden.rects[0][3] > plain.rects[0][3]  # the photo grows into the label's room
+    assert size(hidden) > size(plain) and hidden.rects[0][3] == plain.rects[0][3]  # the photo keeps 55%; the headline grows
 
 
 def test_scene_shows_what_the_reel_hides(creator, reel):
@@ -1084,7 +1095,7 @@ def test_a_scene_without_a_photo_is_the_page_with_its_text_mid_frame(look):
     with_color = Plan(Reel(look=look, scenes=[Scene(headline='Government approves aid', detail='The money goes to housing.', backdrop='#334455')]), 360, {}, None)
     bare = Plan(Reel(look=look, scenes=[Scene(headline='Government approves aid', detail='The money goes to housing.')]), 360, {}, None)
     assert bare.rects[0][3] == 0 and with_color.rects[0][3] > 0
-    assert bare.background(0, 1).getpixel((180, 600)) == bare.page
+    assert bare.background(0, 1).getpixel((180, bare.H * 5 // 8)) == bare.page
     top = min(e.y for e in bare.scene_elements[0] if e.role == 'headline')
     assert bare.px(bare.inset + 200) < top < bare.px(bare.limit) * .6
 
@@ -1384,7 +1395,9 @@ def test_breaking_card_is_all_headline_and_fits_a_long_one():
                 assert bottom <= plan.px(plan.limit) + plan.px(10), (look, ratio, photo)  # clear of the Reels buttons
         short = Plan(Reel(look=look, ratio='9:16', scenes=[Scene(headline='Should the courts step in?', image_id='a' * 32)]), 360, {}, None)
         big = Plan(Reel(look=look, ratio='9:16', scenes=[Scene(headline=long, image_id='a' * 32)]), 360, {}, None)
-        assert short.photo_sizes[0] > big.photo_sizes[0], look  # a long headline takes room from the photo
+        # The photo keeps 55% of the frame; only a headline too long for the rest even at its smallest size takes room from it.
+        assert short.rects[0][3] == pytest.approx(short.H * .55, abs=2), look
+        assert big.rects[0][3] <= short.rects[0][3], look
     short = Plan(Reel(look='breaking_card', ratio='2:3', scenes=[Scene(headline='Should the courts step in?')]), 360, {}, None)
     big = Plan(Reel(look='breaking_card', ratio='2:3', scenes=[Scene(headline=long)]), 360, {}, None)
     size = lambda p: max(e.source[1] for e in p.scene_elements[0] if e.role == 'headline')
@@ -1452,3 +1465,32 @@ def test_an_image_reel_needs_an_image_not_a_headline(creator, reel):
     assert creator.validate_assets(ready)[0] == {photo: images[photo]}
     with pytest.raises(ValueError, match='Add an image'):
         creator.validate_assets(Reel(look='image', scenes=[Scene(seconds=4)]))
+
+
+def test_new_reels_default_to_two_by_three():
+    from backend.services.reel_creator.composition import Composition
+    from backend.services.reel_creator.reel import HouseStyle
+    assert Reel().ratio == '2:3' and Composition().ratio == '2:3'
+    assert HouseStyle(id='a' * 32, name='House').ratio == '2:3'
+    assert Plan(Reel(scenes=[Scene(headline='Default frame')]), 360, {}, None).H == 540
+
+
+def test_auto_timed_reels_last_ten_to_fifteen_seconds():
+    one = Reel(scenes=[Scene(headline='Short headline')])
+    assert one.duration == 10 and one.scene_lengths() == [10]
+    many = Reel(scenes=[Scene(headline=' '.join(['word'] * 20)) for _ in range(4)])  # 8 s each when read alone
+    assert many.duration == 15 and all(length >= 3.5 for length in many.scene_lengths())
+    crowded = Reel(scenes=[Scene(headline='Short') for _ in range(6)])  # never faster than a readable 3.5 s a scene
+    assert crowded.scene_lengths() == [3.5] * 6
+    fixed = Reel(scenes=[Scene(headline='Set by hand', seconds=4), Scene(headline='Auto timed')])
+    assert fixed.scene_lengths() == [4, 6]
+    assert Reel(scenes=[Scene(headline='Both set', seconds=3), Scene(headline='by hand', seconds=2)]).duration == 5
+    assert Plan(one, 360, {}, None).duration == 10
+
+
+def test_breaking_card_photo_falls_back_to_the_text_when_the_headline_cannot_fit_below_it():
+    huge = ' '.join(['Officials said payments will begin next week once the cabinet signs the order.'] * 7)  # 552 characters
+    plan = Plan(Reel(look='breaking_card', ratio='9:16', scenes=[Scene(headline=huge, image_id='a' * 32)]), 360, {}, None)
+    assert plan.rects[0][3] < round(plan.H * .55)  # smaller photo, so the whole headline still fits
+    chosen = Plan(Reel(look='breaking_card', scenes=[Scene(headline='Short', image_id='a' * 32, photo_size=0)]), 360, {}, None)
+    assert chosen.rects[0][3] == round(chosen.H * .32)  # a photo size set by hand still wins

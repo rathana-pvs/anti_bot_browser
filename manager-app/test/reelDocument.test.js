@@ -15,7 +15,15 @@ test('scene timing matches the renderer: reading time within 3.5 to 8 seconds', 
   assert.equal(doc.sceneSeconds({ ...doc.emptyScene(), headline: 'word '.repeat(20), detail: 'word '.repeat(25) }), 8);
   assert.equal(doc.sceneSeconds({ ...doc.emptyScene(), headline: 'one two three four five six seven eight' }), 5);
   assert.equal(doc.sceneSeconds({ ...doc.emptyScene(), headline: 'x', seconds: 6 }), 6);
-  assert.equal(doc.reelSeconds(reel('a', 'b')), 7);
+  assert.equal(doc.reelSeconds(reel('a', 'b')), 10); // two 3.5 s scenes stretched to the 10 s minimum
+});
+
+test('auto-timed reels last 10 to 15 seconds, as the renderer times them', () => {
+  const long = { ...doc.emptyScene(), headline: 'word '.repeat(20) }; // 8 s read alone
+  assert.deepEqual(doc.sceneLengths({ ...doc.emptyReel(), scenes: [{ ...doc.emptyScene(), headline: 'Short' }] }), [10]);
+  assert.equal(doc.reelSeconds({ ...doc.emptyReel(), scenes: [long, long, long, long] }), 15);
+  assert.deepEqual(doc.sceneLengths({ ...doc.emptyReel(), scenes: Array(6).fill({ ...doc.emptyScene(), headline: 'Short' }) }), Array(6).fill(3.5));
+  assert.deepEqual(doc.sceneLengths({ ...doc.emptyReel(), scenes: [{ ...doc.emptyScene(), headline: 'Set', seconds: 4 }, { ...doc.emptyScene(), headline: 'Auto' }] }), [4, 6]);
 });
 
 test('photos fill empty scenes in order and never overwrite a chosen photo', () => {
@@ -98,9 +106,9 @@ test('writing into new scenes leaves everything else untouched', () => {
   assert.deepEqual(doc.headlines(next), ['keep', 'x', 'y']);
 });
 
-test('a new reel is a 9:16 reel with the look\'s own music', () => {
+test('a new reel is a 2:3 reel with the look\'s own music', () => {
   const value = doc.emptyReel();
-  assert.equal(value.ratio, '9:16');
+  assert.equal(value.ratio, '2:3');
   assert.equal(value.music, 'auto');
   assert.equal(value.music_id, null);
 });

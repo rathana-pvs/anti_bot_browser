@@ -132,6 +132,7 @@ export function useAIReelStudio(active: boolean, onUseReel: (media: CreatedReelM
     if (sourceKind(source) === 'url') {
       const read = await reelApi.article(source.trim());
       article = { text: read.text, url: read.url, title: read.title, publisher: read.publisher };
+      if (!photos.length && read.image) photos = [read.image]; // the article's own lead photo when none was chosen
     }
     if (article.text.length < 80) throw new Error('Paste the full article text, or a link to it.');
     const result = await compositionApi.compose({ ...ai, text: article.text, source_url: article.url, source_title: article.title, publisher: article.publisher,

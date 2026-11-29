@@ -8,7 +8,7 @@ export const emptyScene = (): ReelScene => ({ headline: '', detail: '', image_id
 export const emptyReel = (brand?: ReelBrand | null): Reel => ({
   version: 4, look: 'editorial', tag: null, accent: null, scenes: [emptyScene()],
   brand: brand?.brand ?? '', logo_id: brand?.logo_id ?? null, source: brand?.source ?? '', dateline: '',
-  ratio: '9:16', motion: 'auto', show_progress: true, music: 'auto', music_id: null,
+  ratio: '2:3', motion: 'auto', show_progress: true, music: 'auto', music_id: null,
 });
 
 /** Mirrors the renderer's timing: enough time to read, within a comfortable range. */
@@ -19,7 +19,31 @@ export function sceneSeconds(scene: ReelScene): number {
   return Math.round(Math.min(8, Math.max(3.5, 2.6 + .3 * words)) * 10) / 10;
 }
 
-export const reelSeconds = (reel: Reel): number => Math.round(reel.scenes.reduce((sum, scene) => sum + sceneSeconds(scene), 0) * 10) / 10;
+/** What a reel of auto-timed scenes lasts; mirrors REEL_SECONDS in the renderer. */
+export const REEL_SECONDS: [number, number] = [10, 15];
+const MIN_SCENE_SECONDS = 3.5;
+
+/** Mirrors the renderer: auto-timed scenes are stretched or shortened together so the reel lasts 10–15 seconds;
+ *  scenes given their own length keep it, and none drops below a readable 3.5 seconds. */
+export function sceneLengths(reel: Reel): number[] {
+  const lengths = reel.scenes.map(sceneSeconds);
+  const auto = reel.scenes.flatMap((scene, i) => scene.seconds == null ? [i] : []);
+  if (!auto.length) return lengths;
+  const reading = auto.reduce((sum, i) => sum + lengths[i], 0);
+  const fixed = lengths.reduce((sum, value) => sum + value, 0) - reading;
+  const target = Math.min(Math.max(fixed + reading, REEL_SECONDS[0]), REEL_SECONDS[1]) - fixed;
+  if (target <= 0 || Math.abs(target - reading) < .05) return lengths;
+  const scale = target / reading;
+  for (const i of auto) lengths[i] = Math.round(Math.min(20, Math.max(MIN_SCENE_SECONDS, lengths[i] * scale)) * 10) / 10;
+  // Rounding each scene can leave the total a tenth off; the last auto scene takes the difference.
+  const last = auto[auto.length - 1];
+  const drift = Math.round((fixed + target - lengths.reduce((sum, value) => sum + value, 0)) * 10) / 10;
+  if (drift && auto.every(i => lengths[i] > MIN_SCENE_SECONDS) && lengths[last] + drift >= MIN_SCENE_SECONDS && lengths[last] + drift <= 20)
+    lengths[last] = Math.round((lengths[last] + drift) * 10) / 10;
+  return lengths;
+}
+
+export const reelSeconds = (reel: Reel): number => Math.round(sceneLengths(reel).reduce((sum, value) => sum + value, 0) * 10) / 10;
 
 /** Photos from the picker, in order, fill scenes that have none; extra scenes are never invented. */
 export function fillPhotos(reel: Reel, assets: ReelAsset[]): Reel {
