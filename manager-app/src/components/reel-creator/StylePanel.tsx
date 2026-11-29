@@ -30,16 +30,18 @@ const unset = (value: string) => value === LOOK ? null : value;
 /** What each role can change; the renderer ignores anything else. */
 const roles: { id: StyleRole; name: string; fields: Field[] }[] = [
   { id: 'headline', name: 'Headline', fields: ['font', 'scale', 'color', 'background', 'animation', 'hidden'] },
-  { id: 'detail', name: 'Detail', fields: ['font', 'scale', 'color', 'background', 'animation', 'hidden'] },
+  { id: 'detail', name: 'Quote credit', fields: ['font', 'scale', 'color', 'background', 'animation', 'hidden'] },
   { id: 'lead', name: 'Figure / mark', fields: ['color', 'animation', 'hidden'] },
-  { id: 'label', name: 'Label', fields: ['font', 'color', 'background', 'animation', 'hidden'] },
+  { id: 'label', name: 'BREAKING NEWS tag', fields: ['font', 'color', 'background', 'animation', 'hidden'] },
   { id: 'credit', name: 'Photo credit', fields: ['color', 'hidden'] },
   { id: 'brand', name: 'Brand', fields: ['font', 'color', 'animation', 'hidden'] },
   { id: 'logo', name: 'Logo', fields: ['animation', 'hidden'] },
-  { id: 'ticker', name: 'Ticker', fields: ['color', 'background', 'hidden'] },
+  { id: 'inset', name: 'Inset photo', fields: ['animation', 'hidden'] },
 ];
-/** The brand row and the ticker are drawn once for the whole reel. */
-export const reelOnly: StyleRole[] = ['brand', 'logo', 'ticker'];
+/** Roles only some looks draw. */
+const drawnBy: Partial<Record<StyleRole, ReelLook[]>> = { inset: ['politics', 'editorial', 'breaking_card'] };
+/** The brand row is drawn once for the whole reel. */
+export const reelOnly: StyleRole[] = ['brand', 'logo'];
 export const roleName = (role: StyleRole) => roles.find(r => r.id === role)?.name ?? role;
 const fonts = [
   { value: LOOK, label: 'Look font' }, { value: 'bold', label: 'Sans bold' }, { value: 'regular', label: 'Sans' },
@@ -52,15 +54,14 @@ const animations = [
 ];
 const motions = [{ value: LOOK, label: 'Reel motion' }, { value: 'zoom_in', label: 'Zoom in' }, { value: 'zoom_out', label: 'Zoom out' }, { value: 'none', label: 'Still' }];
 const transitions = [{ value: LOOK, label: 'Crossfade' }, { value: 'slide', label: 'Slide' }, { value: 'cut', label: 'Cut' }];
-/** Looks whose label is plain text, with no strap, pill, chip or tab to fill. */
-const unfilledLabel: ReelLook[] = ['politics', 'wire'];
 /** Looks that darken the photo behind their text. */
-const shaded: ReelLook[] = ['breaking', 'hot', 'wire', 'politics'];
+const shaded: ReelLook[] = ['politics', 'breaking_card', 'poster'];
 
 /** Advanced mode: per-element font, color, background and entrance, for the whole reel or one scene. */
 export function StylePanel(p: Props) {
   const current = p.reel.scenes[p.scene];
-  const visible = roles.filter(r => r.id !== 'ticker' || p.reel.look === 'breaking');
+  // An image reel draws no text of its own: only the logo, brand and photo credit can be styled.
+  const visible = roles.filter(r => (p.reel.look !== 'image' || ['brand', 'logo', 'credit'].includes(r.id)) && (drawnBy[r.id]?.includes(p.reel.look) ?? true));
   const role = visible.find(r => r.id === p.role) ?? visible[0];
   const scope = reelOnly.includes(role.id) ? 'reel' : p.scope;
   const inherited = p.reel.style?.[role.id] ?? {};
@@ -68,7 +69,7 @@ export function StylePanel(p: Props) {
   const shown = scope === 'reel' ? inherited : effectiveStyle(p.reel, current, role.id);
   const set = (patch: Partial<Record<keyof ElementStyle, unknown>>) => p.onStyle(role.id, patch);
   const look = p.looks.find(l => l.id === p.reel.look);
-  const has = (field: Field) => role.fields.includes(field) && !(field === 'background' && role.id === 'label' && unfilledLabel.includes(p.reel.look));
+  const has = (field: Field) => role.fields.includes(field);
   const styledRoles = (id: StyleRole) => !!(p.reel.style?.[id] || (scope === 'scene' && current?.style?.[id]));
 
   return <section id="reel-style" aria-label="Style" className="scroll-mt-4 space-y-4 rounded-xl border border-zinc-800 p-4">
@@ -122,18 +123,7 @@ export function StylePanel(p: Props) {
 }
 
 function SceneBackdrop({ reel, scene, index, onScene, layout }: { reel: Reel; scene: ReelScene; index: number; onScene: (patch: Partial<ReelScene>) => void; layout: SceneLayout | null }) {
-  const position = scene.text_position ?? layout?.position;
   return <div className="grid gap-3 border-t border-zinc-800 pt-4 sm:grid-cols-2">
-    {layout?.position != null && position != null && <Row label="Text position" note={scene.text_position == null ? 'Look' : `${Math.round(position * 100)}% down`}>
-      <div className="flex items-center gap-3">
-        <span className="text-[11px] text-zinc-500">Higher</span>
-        <input type="range" min={0} max={100} step={1} value={Math.round(position * 100)} aria-label="Text position"
-          onChange={event => onScene({ text_position: Number(event.target.value) / 100 })} className="w-full accent-violet-500" />
-        <span className="text-[11px] text-zinc-500">Lower</span>
-        {scene.text_position != null && <button type="button" aria-label="Put the text back where the look puts it" title="Back to the look's place"
-          onClick={() => onScene({ text_position: null })} className="text-zinc-500 hover:text-zinc-200"><RotateCcw className="h-3 w-3" /></button>}
-      </div>
-    </Row>}
     {layout?.photo_size != null && <Row label="Photo size" note={scene.photo_size == null ? 'Look' : `${Math.round(scene.photo_size * 100)}%`}>
       <div className="flex items-center gap-3">
         <span className="text-[11px] text-zinc-500">Smaller</span>
@@ -142,6 +132,16 @@ function SceneBackdrop({ reel, scene, index, onScene, layout }: { reel: Reel; sc
         <span className="text-[11px] text-zinc-500">Larger</span>
         {scene.photo_size != null && <button type="button" aria-label="Size the photo to the text again" title="Back to the look's size"
           onClick={() => onScene({ photo_size: null })} className="text-zinc-500 hover:text-zinc-200"><RotateCcw className="h-3 w-3" /></button>}
+      </div>
+    </Row>}
+    {layout?.text_y != null && <Row label="Text position" note={scene.text_y == null ? 'Look' : `${Math.round(scene.text_y * 100)}%`}>
+      <div className="flex items-center gap-3">
+        <span className="text-[11px] text-zinc-500">Higher</span>
+        <input type="range" min={0} max={100} step={1} value={Math.round((scene.text_y ?? layout.text_y) * 100)} aria-label="Text position"
+          onChange={event => onScene({ text_y: Number(event.target.value) / 100 })} className="w-full accent-violet-500" />
+        <span className="text-[11px] text-zinc-500">Lower</span>
+        {scene.text_y != null && <button type="button" aria-label="Put the text back where the look sets it" title="Back to the look's position"
+          onClick={() => onScene({ text_y: null })} className="text-zinc-500 hover:text-zinc-200"><RotateCcw className="h-3 w-3" /></button>}
       </div>
     </Row>}
     {layout?.photo && <Row label="Photo zoom" note={`${Math.round((scene.zoom ?? 1) * 100)}%`}>

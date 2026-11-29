@@ -9,9 +9,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, field_validator, model_validator
 
-from .audio_presets import PRESETS
-from .components import AnimationId, CameraId, EmphasisId, ExitId, LayoutId, LOOK_LAYOUT, Pacing, RECIPE_BY_ID, TextStyleId, TransitionId, layout_look
-from .reel import LOOKS, MAX_SCENES, MAX_SECONDS, RATIOS, DraftInput, ElementStyle, Ratio, Reel, RenderInput, Role, Scene, SceneKind, hex_color
+from .audio_presets import known_preset
+from .components import DEFAULT_LAYOUT, DEFAULT_RECIPE, RETIRED_LAYOUTS, RETIRED_RECIPES, AnimationId, CameraId, EmphasisId, ExitId, LayoutId, LOOK_LAYOUT, Pacing, RECIPE_BY_ID, TextStyleId, TransitionId, layout_look
+from .reel import DEFAULT_LOOK, HEADLINE_MAX, HIGHLIGHT_MAX, LOOKS, MAX_SCENES, Inset, MAX_SECONDS, RATIOS, DraftInput, ElementStyle, Ratio, Reel, RenderInput, Role, Scene, SceneKind, hex_color
 
 TRANSITION_VALUE = {'crossfade': None, 'cut': 'cut', 'slide': 'slide'}    # what a Reel scene can store
 CAMERA_VALUE = {'zoom_in': 'zoom_in', 'zoom_out': 'zoom_out', 'still': 'none'}
@@ -104,27 +104,45 @@ class VoiceClip(BaseModel):
 
 class CScene(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    layout: LayoutId = 'light_card'
+    layout: LayoutId = DEFAULT_LAYOUT
     kind: SceneKind = 'story'
-    headline: str = Field(default='', max_length=120)
+    headline: str = Field(default='', max_length=HEADLINE_MAX)
     detail: str = Field(default='', max_length=160)
     stat: str = Field(default='', max_length=24)
     attribution: str = Field(default='', max_length=60)
-    highlight: str = Field(default='', max_length=40)
+    highlight: str = Field(default='', max_length=HIGHLIGHT_MAX)
     credit: str = Field(default='', max_length=60)
     background: Background = Field(default_factory=Background)
+    inset: Inset | None = None              # a second, smaller photo over the main one
+    lower_image_id: str | None = None       # the poster layout's photo under the text
     camera: CameraId | None = None          # None: the recipe's turn of cameras
     transition: TransitionId | None = None  # how this scene replaces the one before; None = crossfade
     emphasis: EmphasisId | None = None      # what the text does once it is in
     exit: ExitId | None = None              # how the text leaves; None = it fades with the scene
     styles: Styles = Field(default_factory=dict)
     seconds: float | None = Field(default=None, ge=2, le=20, allow_inf_nan=False)
-    text_position: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     photo_size: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    text_y: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     locked: bool | None = None
     voice: VoiceClip | None = None
     hide_detail: bool | None = None  # the detail stays off the screen; the voice still reads it
     say: str = Field(default='', max_length=SAY_LIMIT)  # what the voice says instead of the screen text; '' reads the screen text
+
+    @field_validator('lower_image_id')
+    @classmethod
+    def lower_asset(cls, value):
+        return Scene.asset_id(value)
+
+    @model_validator(mode='before')
+    @classmethod
+    def retired_parts(cls, value):
+        """A scene saved with a layout that was removed opens in the default one; the text position went with them."""
+        if not isinstance(value, dict):
+            return value
+        value = {k: v for k, v in value.items() if k != 'text_position'}
+        if value.get('layout') in RETIRED_LAYOUTS:
+            value['layout'] = DEFAULT_LAYOUT
+        return value
 
     @property
     def image_id(self):
@@ -149,14 +167,18 @@ class CScene(BaseModel):
                      motion=CAMERA_VALUE.get(camera or self.camera) if (camera or self.camera) else None,
                      transition=TRANSITION_VALUE.get(self.transition) if self.transition else None,
                      style={role: s.element_style() for role, s in self.styles.items()}, seconds=self.timed_seconds(lead, tail),
-                     text_position=self.text_position, photo_size=self.photo_size)
+                     photo_size=self.photo_size, text_y=self.text_y, inset=self.inset, lower_image_id=self.lower_image_id)
 
 
 class Theme(BaseModel):
     model_config = ConfigDict(extra='forbid')
     accent: str | None = None
     tag: str | None = Field(default=None, max_length=24)
-    live: bool = False
+
+    @model_validator(mode='before')
+    @classmethod
+    def retired_fields(cls, value):
+        return {k: v for k, v in value.items() if k != 'live'} if isinstance(value, dict) else value  # the Breaking LIVE badge
 
     @field_validator('accent')
     @classmethod
@@ -189,9 +211,12 @@ class Composition(BaseModel):
     text_drift: bool = True    # every scene's text floats slowly once it is in, under its emphasis
     animate_opening: bool = True  # the first scene's text arrives like the others' (Reel Studio opens on the finished card)
 
-    @field_validator('recipe')
+    @field_validator('recipe', mode='before')
     @classmethod
     def known_recipe(cls, value):
+        """A reel saved with a recipe that was removed opens with the default one."""
+        if value in RETIRED_RECIPES:
+            return DEFAULT_RECIPE
         if value is not None and value not in RECIPE_BY_ID:
             raise ValueError('Choose one of the available recipes.')
         return value
@@ -199,9 +224,7 @@ class Composition(BaseModel):
     @field_validator('music')
     @classmethod
     def known_music(cls, value):
-        if value not in ('auto', 'off', 'custom', *PRESETS):
-            raise ValueError('Choose one of the available music options.')
-        return value
+        return known_preset(value)
 
     @field_validator('logo_id', 'music_id')
     @classmethod
@@ -223,7 +246,7 @@ class Composition(BaseModel):
         if self.recipe:
             return RECIPE_BY_ID[self.recipe].look
         look = layout_look(self.scenes[0].layout)
-        return look if look in LOOKS else 'clean'
+        return look if look in LOOKS else DEFAULT_LOOK
 
     @property
     def duration(self):
@@ -272,7 +295,8 @@ class Composition(BaseModel):
         return None if self.music in ('off', 'custom') else self.music
 
     def image_ids(self):
-        return [s.image_id for s in self.scenes if s.image_id]
+        return ([s.image_id for s in self.scenes if s.image_id] + [s.inset.image_id for s in self.scenes if s.inset]
+                + [s.lower_image_id for s in self.scenes if s.lower_image_id])
 
     def size(self, width):
         """Pixel size at this width, as a Reel's: H.264 needs an even height."""
@@ -347,7 +371,7 @@ class Composition(BaseModel):
         # AI Studio draws no section label (POLITICS, NEWS…) unless the reel came from Reel Studio with one.
         recipe = RECIPE_BY_ID.get(self.recipe or '')
         return Reel(look=self.look, tag=self.theme.tag or '', accent=self.theme.accent or (recipe and recipe.accent),
-                    live=self.theme.live, scenes=scenes,
+                    scenes=scenes,
                     brand=self.brand, logo_id=self.logo_id, source=self.source, dateline=self.dateline, ratio=self.ratio,
                     motion='auto', show_progress=self.show_progress, music=self.music, music_id=self.music_id,
                     style={role: s.element_style() for role, s in self.reel_styles().items()})
@@ -355,7 +379,7 @@ class Composition(BaseModel):
 
 def from_reel(reel: Reel) -> Composition:
     """A Reel Studio reel as a composition: every scene in the layout of its look, nothing else changed."""
-    layout = LOOK_LAYOUT[reel.look]
+    layout = LOOK_LAYOUT.get(reel.look, DEFAULT_LAYOUT)
 
     def styles(values):
         return {role: PartStyle(text_style=s.font, animation=s.animation, scale=s.scale, color=s.color, background=s.background,
@@ -371,9 +395,9 @@ def from_reel(reel: Reel) -> Composition:
                                                    color=s.backdrop, shade=s.shade),
                              camera=camera_of[s.motion] if s.motion else reel_camera or auto,
                              transition={None: None, 'fade': None, 'cut': 'cut', 'slide': 'slide'}[s.transition],
-                             styles=styles(s.style), seconds=s.seconds, text_position=s.text_position, photo_size=s.photo_size,
-                             locked=s.locked))
-    return Composition(recipe=reel.look, ratio=reel.ratio, theme=Theme(accent=reel.accent, tag=reel.tag_text, live=reel.live), scenes=scenes,
+                             styles=styles(s.style), seconds=s.seconds, photo_size=s.photo_size, text_y=s.text_y,
+                             locked=s.locked, inset=s.inset, lower_image_id=s.lower_image_id))
+    return Composition(recipe=reel.look, ratio=reel.ratio, theme=Theme(accent=reel.accent, tag=reel.tag_text), scenes=scenes,
                        styles=styles(reel.style), brand=reel.brand, logo_id=reel.logo_id, source=reel.source, dateline=reel.dateline,
                        show_progress=reel.show_progress, music=reel.music, music_id=reel.music_id, camera_waits=False,
                        text_drift=False, animate_opening=False)

@@ -109,7 +109,7 @@ def test_a_hidden_detail_is_spoken_but_not_shown():
     scene = CScene(headline='Line 4 approved', detail='Work starts in March', hide_detail=True)
     assert scene.to_scene().detail == '' and narration(scene) == 'Line 4 approved. Work starts in March.'
     shown, hidden = (CompositionPlan(Composition(scenes=[scene.model_copy(update={'hide_detail': h})]), 360, {}) for h in (None, True))
-    assert 'detail' in {b['role'] for b in shown.layout(0)['boxes']} and 'detail' not in {b['role'] for b in hidden.layout(0)['boxes']}
+    assert not {'detail'} & {b['role'] for p in (shown, hidden) for b in p.layout(0)['boxes']}  # every layout is headline only
 
 
 def test_voice_mix_ducks_music_under_the_voice():
@@ -128,7 +128,7 @@ def creator(tmp_path):
 
 
 def composition():
-    return Composition(recipe='clean', scenes=[CScene(headline='Metro Line 4 gets the green light', detail='The council voted 7 to 2.'),
+    return Composition(recipe='editorial', scenes=[CScene(headline='Metro Line 4 gets the green light', detail='The council voted 7 to 2.'),
                                                CScene(kind='end', headline='Would you ride it?')])
 
 

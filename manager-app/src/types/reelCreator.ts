@@ -1,12 +1,12 @@
 import type { ReelArticleLink } from '../services/websites';
-export type ReelLook = 'breaking' | 'hot' | 'politics' | 'clean' | 'wire' | 'editorial' | 'pop_art';
+export type ReelLook = 'politics' | 'editorial' | 'breaking_card' | 'poster' | 'image';
 export type ReelMotion = 'auto' | 'zoom_in' | 'zoom_out' | 'none';
 /** engage: get people sharing their view. readmore: send them to the article, linked in the first comment. */
 export type ReelGoal = 'engage' | 'readmore';
-export type ReelRatio = '9:16' | '4:5';
+export type ReelRatio = '9:16' | '4:5' | '2:3';
 
 /** Advanced mode: the elements a look draws, by role. */
-export type StyleRole = 'headline' | 'detail' | 'lead' | 'label' | 'credit' | 'brand' | 'logo' | 'ticker';
+export type StyleRole = 'headline' | 'detail' | 'lead' | 'label' | 'credit' | 'brand' | 'logo' | 'inset';
 export type StyleFace = 'bold' | 'regular' | 'display' | 'condensed' | 'condensed-semi' | 'serif' | 'serif-italic';
 export type StyleAnimation = 'fade' | 'rise' | 'left' | 'pop' | 'wipe' | 'none';
 export type SceneTransition = 'fade' | 'cut' | 'slide';
@@ -16,12 +16,21 @@ export interface ElementStyle {
   /** Times the look's preferred size, 0.7–1.3; text still shrinks to fit. */
   scale?: number;
   color?: string;
-  /** A box behind each line, or the fill of a label or ticker. */
+  /** A box behind each line, or the fill of a label. */
   background?: string;
   animation?: StyleAnimation;
   hidden?: boolean;
 }
 export type ReelStyles = Partial<Record<StyleRole, ElementStyle>>;
+
+/** A second, smaller photo over the main one; the Breaking card look draws it. */
+export interface SceneInset {
+  image_id: string;
+  shape: 'circle' | 'square';
+  position: 'top_right' | 'top_left' | 'bottom_right' | 'bottom_left';
+  focal_x?: number;
+  focal_y?: number;
+}
 
 export interface ReelScene {
   headline: string;
@@ -38,7 +47,7 @@ export interface ReelScene {
   kind?: SceneKind;
   stat?: string;
   attribution?: string;
-  /** Words of the headline drawn in the accent color. */
+  /** Words of the headline drawn in the accent color; up to three phrases separated by |. */
   highlight?: string;
   /** Who took or supplied the photo, e.g. "Photo: AP"; drawn only with a photo. Absent in older drafts. */
   credit?: string;
@@ -51,23 +60,27 @@ export interface ReelScene {
   shade?: number | null;
   /** Color behind a scene with no photo. */
   backdrop?: string | null;
-  /** Text block height in the safe area, 0 highest to 1 lowest; absent = the look's place. Breaking and Wire only. */
-  text_position?: number | null;
   /** The photo's share against the text on split looks, 0 the look's smallest to 1 its largest; absent = sized to the text. */
   photo_size?: number | null;
+  /** Poster: where the text sits, 0 highest to 1 lowest; absent = centred between the photos. */
+  text_y?: number | null;
   /** The operator locked this scene: the AI director leaves it as it is. Never drawn. */
   locked?: boolean | null;
+  /** A second photo, round or square, over the main one. */
+  inset?: SceneInset | null;
+  /** Poster: the photo under the text; the scene's own photo is above it. */
+  lower_image_id?: string | null;
 }
 
 /** Where a scene preview draws each styled element, as fractions of the frame; smaller boxes come last. */
 export interface SceneLayout {
   boxes: { role: StyleRole; x: number; y: number; w: number; h: number }[];
-  /** Where the text block sits on the text_position scale, or null when this look cannot move it. */
-  position: number | null;
   /** Where the scene's photo shows, as fractions of the frame, when it is cropped and can be dragged. Absent from older backends. */
   photo?: { x: number; y: number; w: number; h: number } | null;
   /** Where the line between photo and text sits on the photo_size scale, or null when this look or scene has none. */
   photo_size?: number | null;
+  /** Poster: where the text sits on the text_y scale. */
+  text_y?: number | null;
 }
 
 export type SceneKind = 'story' | 'stat' | 'quote' | 'end';
@@ -86,8 +99,6 @@ export interface Reel {
   ratio: ReelRatio;
   motion: ReelMotion;
   show_progress: boolean;
-  /** Breaking only: show the LIVE badge. Absent in older drafts. */
-  live?: boolean;
   /** auto = the look's own track, off, a bundled track id, or custom (an uploaded file). */
   music: string;
   music_id: string | null;

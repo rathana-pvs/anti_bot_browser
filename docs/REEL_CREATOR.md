@@ -2,7 +2,7 @@
 
 Local news-reel maker in **Studio Center → Reel Creator**. It writes, lays out and
 renders on this machine. Only the AI writing step sends content to an online service (Gemini, with
-your saved key). Pop Art downloads model weights once; photos, rendering and previews stay on the computer and never publish.
+your saved key). Photos, rendering and previews stay on the computer and never publish.
 
 ## Simple mode
 
@@ -13,7 +13,7 @@ your saved key). Pop Art downloads model weights once; photos, rendering and pre
 2. **Create reel.** One scene is written per photo (the AI decides if there are none). The AI returns
    a hook headline plus two alternatives, and scene headlines and details. Every
    scene must be backed by a verbatim passage of the article; drafts that invent numbers or links are
-   rejected and retried once. Urgent labels (Breaking, Hot) are only used when you pick that look.
+   rejected and retried once.
 3. **Edit** in place: pick **9:16** or **4:5**, swap the hook, edit scene text, reorder or delete
    scenes, change a scene's photo, set a brand name, logo and source line, choose music, and switch
    the progress line. Adding photos or **+ Scene** later writes text for the new scenes from the same
@@ -27,8 +27,8 @@ your saved key). Pop Art downloads model weights once; photos, rendering and pre
    - **Reel**: **Create video** (final 1080 wide) or **Quick preview** (540 wide). A finished video stays
      on screen until you edit the reel. **Use for Reel** sends it to the Posts draft as a Reel for both
      9:16 and 4:5, with the caption and optional first comment. **Save video** exports the MP4.
-   - **Live**: the same reel rendered for a broadcast: no progress bar (a loop would show it restarting),
-     and Breaking shows its LIVE badge. It is its own render, so **Create Live video** first. **Use for
+   - **Live**: the same reel rendered for a broadcast, with no progress bar (a loop would show it restarting).
+     It is its own render, so **Create Live video** first. **Use for
      Live** opens Create → Live with the video, the headline as the Live title, the caption, and the
      read-more link as the pinned comment; choose accounts and playback there.
    Choose accounts and post now or schedule from the draft.
@@ -56,8 +56,7 @@ Drafts save automatically. Brand name, logo and source are remembered for new re
 
 A scene with a photo has a **Photo credit** field (for example "Photo: AP" or "Handout", up to 60 characters). It is
 drawn small on the photo, right-aligned to the text column so it never sits under the Reels buttons: just above
-the text on Breaking and Wire (it follows Text position), above the label on Pop Art, at the photo's bottom
-edge on Hot, Politics and Clean, and at its top edge on Editorial. Scenes without a photo show no credit. In
+at the photo's bottom edge on Politics, and at its top edge on Editorial. Scenes without a photo show no credit. In
 advanced mode **Photo credit** can be recolored or hidden.
 
 ## House styles
@@ -89,33 +88,30 @@ Advanced mode stays a news-reel tool, not a general video editor: it tunes the n
 offering a free canvas, timeline, keyframes or extra layers.
 
 Pick **All scenes** or the selected **Scene N**, then an element. You can also **click an element on the phone
-preview**: that switches to advanced mode and selects it (brand, logo and ticker for all scenes, the rest for the
+preview**: that switches to advanced mode and selects it (brand and logo for all scenes, the rest for the
 scene shown). The click targets come from `POST /api/reel-creator/layout?scene=N`, which returns each element's box
 as fractions of the frame.
 
 | Element | Font | Size | Color | Background | Entrance | Hide |
 | --- | --- | --- | --- | --- | --- | --- |
-| Headline, Detail | ✓ | 70–130 % of the look's size | ✓ | a box behind each line (Hot: the detail sticker) | ✓ | ✓ (its room goes to the photo or the other text) |
+| Headline, Quote credit | ✓ | 70–130 % of the look's size (on a Poster both lines) | ✓ | a box behind each line | ✓ | ✓ (its room goes to the photo or the other text) |
 | Figure / mark (the big figure, quote mark, end-card ? or →) | | | ✓ | | ✓ | ✓ |
-| Label (strap, pill, chip or kicker) | ✓ | | ✓ | fill of strap, pill or chip | ✓ | ✓ |
+| BREAKING NEWS tag | ✓ | | ✓ | fill of the tag or banner | ✓ | ✓ |
+| Inset photo (not on Poster) | | | | | ✓ | ✓ |
 | Brand, Logo | Brand | | Brand | | ✓ | ✓ |
-| Ticker (Breaking) | | | ✓ | bar | | ✓ |
 
 Entrance is the animation (fade, rise, slide from left, pop, wipe or appear); its timing stays the look's. The first
 scene opens fully drawn, so its entrances are not played. A scene's own setting wins over the reel's; **Use the reel style** removes it, and
-a scene can show an element the reel hides. Brand, logo and ticker are shown for the whole reel and are styled
+a scene can show an element the reel hides. Brand and logo are shown for the whole reel and are styled
 for all scenes. **Accent** (all scenes) recolors the look's accent.
 
 Per scene: photo motion (zoom in, zoom out or still, instead of the reel's), how it **comes in** (crossfade, slide
-or cut), **shade behind text** (0–200 % of the look's darkening, on Breaking, Hot, Wire and Politics), a background
-color when it has no photo, and its length (auto from reading time, or 2–20 s). On Breaking, Wire and Hot, **Text
-position** moves the scene's whole text block (label, strap, figure, headline and detail together) higher or lower,
-between the logo row and the area Reels covers (or the ticker). Looks that size the photo to the text, and Pop Art,
-keep their own placement. **Reset scene style** clears all
+or cut), **shade** (0–200 % of the look's darkening where the photo meets the panel, on Politics), a background
+color when it has no photo, and its length (auto from reading time, or 2–20 s). **Reset scene style** clears all
 of these for the scene.
 
 The document stores styles as `Reel.style` and `Scene.style` (role → overrides; unset fields are left out) and
-`Scene.motion`, `transition`, `shade`, `backdrop` and `text_position` (unset is `null`).
+`Scene.motion`, `transition`, `shade`, `backdrop` and `photo_size` (unset is `null`).
 
 ## Goal: engage or read more
 
@@ -134,62 +130,83 @@ first-comment field. The AI is told not to use engagement bait ("like if", "tag 
 
 ## Looks
 
-Seven looks, each its own composition, not a recolor. They borrow newsroom conventions (broadcast strap and ticker,
-wire kicker and dateline, magazine page and serif deck) without copying any outlet's branding. The same layout adapts to both ratios: text
-stays above the area Facebook covers on Reels (9:16) and uses the extra room on 4:5. On 9:16, text also keeps
-150 px (at 1080 wide) clear of the right edge, where Reels shows its like, comment and share buttons; background
-straps and photos may still run underneath.
+Three looks, each its own composition, not a recolor: **Politics**, **Editorial** and **Breaking card**. They borrow
+newsroom conventions (a photo over a text panel; a magazine page with a serif deck; a breaking-news card) without copying
+any outlet's branding. The same layout adapts to every ratio (9:16, 4:5 and 2:3): text stays above the area Facebook
+covers on Reels (9:16) and uses the extra room on 4:5 and 2:3. Text
+runs the full width with the same margin on both sides on every ratio, so on 9:16 the Reels like, comment and share
+buttons may sit over the right end of the lower lines.
 
-Each look has its own type: headlines start large (about 84–140 px at 1080 wide, depending on the face) and shrink
-together with the detail line until the scene fits; detail text never goes below 34 px.
+Every look draws the same red BREAKING NEWS tag above the headline and no other label (the tag can be
+restyled or hidden in Style as "BREAKING NEWS tag"; there is no label to type). Every look is headline only: no detail line is drawn (a quote keeps its "— speaker" credit), and the AI writes no
+detail. A headline may run to 600 characters. It starts large (about 108–132 px at 1080 wide, depending on the face),
+first takes room from the photo (down to about 30 % of the frame in Politics, 32 % in Breaking card, a strip at the
+bottom in Editorial) and only then shrinks, to as small as about 40 px.
 
 | Look | For | Layout | Type |
 | --- | --- | --- | --- |
-| Breaking | urgent, developing news | full-bleed photo, red label bar and dark headline strap, scrolling source ticker; a LIVE badge only when **LIVE badge** is ticked, for coverage that is live right now along the bottom, top progress line | Anton headline, Barlow Condensed labels and ticker |
-| Hot | trending stories | full-bleed photo darkened at the top, huge outlined headline with the label pill above and the detail on an accent sticker right under it, the photo clear below, segmented progress. When a face was found high in the photo, the block moves to the bottom instead (darkened there), sized to fit below the face | Anton headline, Noto Sans Bold sticker |
-| Politics | political news and analysis | photo on top fading into a solid text panel with label, headline and detail, segmented progress | Barlow Condensed headline, Noto Sans detail |
-| Wire | straight factual reports | full-bleed photo, orange rule over a kicker line (label left, source and date right), plain bold headline and detail; Reuters/AP-style wire copy | Noto Sans Bold headline, Barlow Condensed kicker and credit |
-| Editorial | explainers and analysis | cream page: red tab and kicker with date, headline, hairline and an italic serif deck on top; the photo fills the lower part; Economist-style magazine page | Source Serif Bold headline, Source Serif Italic deck |
-| Pop Art | trending and entertainment news | full-color cutout on an accent halo with a white outline, over a dark halftone page (an uncut photo fills the top instead); centered brand pill; accent seam carrying the label (TRENDING) above a centered uppercase headline on black; no author footer | Noto Sans Bold headline |
-| Clean | neutral updates | light news page: accent masthead rule under the brand, photo card, label chip with the date, dark headline and detail beneath, top progress line | Noto Sans throughout |
+| Politics | political news, hard news and analysis | photo on top fading into a solid text panel with the red BREAKING NEWS tag and the headline, segmented progress | Barlow Condensed headline |
+| Breaking card | one hard-hitting card, as a still photo post or a short video | photo on top fading into black; a red BREAKING NEWS tag, a red rule beside the text and a long caps headline with up to three red phrases; an optional round or square inset photo in any corner of the photo | Barlow Condensed headline and tag |
+| Poster | one poster card, as a short video or a still photo post | a card centred over a moving, blurred, blue-tinted copy of the photo with a light sweep; a red banner with yellow BREAKING NEWS; the photo above, an optional lower photo below, and between them a big yellow caps headline outlined in black: its first sentence large, the rest smaller under a red line | Anton headline and banner |
+| Editorial | explainers, features and calm updates (the default) | cream page: the red BREAKING NEWS tag and the headline on top; the photo fills the lower part; Economist-style magazine page | Source Serif Bold headline |
 
-Pop Art removes photo backgrounds automatically using the small U²-Net model through the existing
-OpenCV runtime. The first preview/export downloads about 4.4 MB of checksum-verified model weights
-from the rembg GitHub release; photos are processed locally and never uploaded. Later uses work
-offline. Derived PNGs are cached under the studio's `cutouts/` directory and reused by still previews,
-motion previews and final exports; original assets are preserved. Existing transparent PNGs bypass
-segmentation. Use a clear foreground portrait for best results; complex backgrounds and hair may
-need an already-prepared transparent PNG. A failed download or inference shows an error rather than
-silently keeping the background.
+**Poster** is also meant for a single scene. The card sits inside the Reels safe area over a backdrop that keeps
+moving (the scene's photo, blurred and tinted blue, drifting under a slow light sweep), so a one-card reel is never a
+frozen frame; its music defaults to Alert desk. The headline's first sentence is the big line and the rest is set
+smaller under a short red line; a quote scene wears its quotation marks and keeps its "— speaker" credit. Under the
+scene, **Lower photo** chooses or pastes a second photo for the part of the card under the text (a second photo given
+when writing becomes it); without one, the scene's photo fills the whole card. When Poster is chosen before writing, the
+AI writes one card: a punchy 4–12 word first sentence, then 15–45 words of context, with the same quotation and
+attribution rules as the Breaking card. The AI never chooses this look by itself.
 
-On Politics, Clean and Editorial a scene with no photo (and no background color) shows the page alone, its
-text moved toward the middle, instead of an empty photo frame. The source line is left out wherever it would
-repeat the brand name.
+**Image reels** (Studio → From my images) turn finished images into a reel with no article, no AI and no added text.
+Each image is one scene that fills the whole frame, edge to edge, exactly as it is, pushing in very gently (or Still);
+the reel takes the ratio closest to the first image's shape (9:16, 2:3 or 4:5) so nothing is cut off, starts without a
+progress bar and plays the look's music. Each scene's length is set in the scene list (4 seconds unless changed). The
+look picker hides the other looks for an image reel, and Style offers only the logo, brand and photo credit. Images are
+shown as supplied: the reel adds nothing to what they say, so check any claim in them before posting.
+
+**Breaking card** is meant for a single scene. When it is chosen before writing, the AI writes one card: a headline
+of 40–80 words in several short sentences, keeping every claim's attribution as the article gives it, never
+putting words in a named person's mouth that the article does not quote, and ending on a neutral open question for
+Engage. The card is all headline: there is no detail line (a quote keeps its "— speaker" credit) and no end card. The
+headline can run to 600 characters; it is set as large as the card allows, and a long one takes room from the photo
+(down to 32% of the height) before its type shrinks. A second photo given when writing becomes the card's **inset**; under the scene, the small
+round button picks or changes the inset, and its shape (circle or square) and corner can be changed or the inset
+removed; the clipboard button next to it pastes a copied photo as the inset. Politics and Editorial scenes with a photo
+get the same inset row: there the inset sits on the scene's photo (above the panel in Politics, on the lower photo in
+Editorial) and moves to the photo's top when a bottom corner has no room. Ctrl+V replaces the selected scene's main
+photo and never adds a scene. In a video the first scene
+opens finished, so a one-card reel is the still card with the photo slowly pushing in. The AI never chooses this look
+by itself. Other looks keep the usual short headlines.
+
+Drafts and house styles saved with a look that has been removed (Breaking, Hot, Clean, Wire, Pop Art) open as
+Editorial; their words, photos and settings are kept.
+
+On both looks a scene with no photo (and no background color) shows the page alone, its text moved toward the
+middle, instead of an empty photo frame. The source line is left out wherever it would repeat the brand name.
 
 All looks fade scenes into each other, push or pull the photo slowly, animate the logo in with a
 periodic shine. Text is English; characters the bundled font lacks are reported instead of drawn as boxes. Without a photo a scene gets a dark background
 tinted with the look's accent color. Text is sized to fit its layout; if it cannot, the preview says
-which scene is too long. On Politics, Clean and Editorial the photo grows when a scene's text is short and
-shrinks to make room when it is long. In advanced mode, **Photo size** moves the line between photo and text on
-Politics, Clean, Editorial and Pop Art, within the look's range (Politics 40–58% of the height, Clean 30–50%,
-Editorial 34–58%, Pop Art 43–62%); the text shrinks to the room left, and the preview says when even that is not
+which scene is too long. The photo grows when a scene's text is short and shrinks to make room when it is long.
+In advanced mode, **Photo size** moves the line between photo and text within the look's range (Politics 40–58% of
+the height, Editorial 34–58%); the text shrinks to the room left, and the preview says when even that is not
 enough.
 
-A photo that does not suit the frame (for example a wide photo in a full-bleed 9:16 look) loses its sides when
+A photo that does not suit the frame (for example a tall photo in the Politics photo panel) loses its top and bottom when
 cropped. The frame button on a scene shows the **whole photo** instead, over a blurred, darkened copy of itself.
 
 The crop starts on the faces the app found. **Move photo** under the preview lets you drag the photo (or use the
-arrow keys) to choose what stays in frame; **Reset** goes back to the app's framing. On Hot, a dragged point counts
-as the photo's subject, so the text moves below it when it sits high. In advanced mode, **Photo zoom** (100–250%)
+arrow keys) to choose what stays in frame; **Reset** goes back to the app's framing. In advanced mode, **Photo zoom** (100–250%)
 crops tighter around that point; the reel's zoom motion still plays on top. Neither applies to the whole-photo
-fit, where nothing is cropped, or to Pop Art, which cuts the subject out.
+fit, where nothing is cropped.
 
 Photos move slowly by default: zoom in on one scene, out on the next. Choose **Zoom in**, **Zoom out** or
 **Still** for the whole reel. The brand name at the top is one line across the full width; it shrinks to fit
-and ends with an ellipsis only if it still cannot (it never runs under the LIVE badge).
+and ends with an ellipsis only if it still cannot.
 
-The **Date** field (filled from the article's publish date, or today) appears in the Wire and Editorial kickers
-and the Breaking ticker. Any character a display face lacks (Greek or Cyrillic, for example) makes that line fall back
+Any character a display face lacks (Greek or Cyrillic, for example) makes that line fall back
 to Noto Sans of the same weight.
 
 ## Scene types and highlights
@@ -201,10 +218,11 @@ Each scene has a type, chosen under its text (the AI picks one when it writes th
 | Story | headline and detail | the AI always makes the first scene a story, so its hook can be swapped; a type you choose for it yourself stays |
 | Figure | one large number above a short label (the headline) | the figure must appear in the article, in digits or spelled out as the article writes it ("three", "half", "a dozen"); the AI uses at most one. You can type any figure yourself |
 | Quote | a large quotation mark, the quoted words, then "— speaker" | the AI only writes a quote when the article itself puts the words in quotation marks and names the speaker; reported speech ("she said the bridge would stay closed") never becomes a quote, and otherwise the scene becomes a story |
-| End card | a large ? (a question) or → (pointing at the comment button) above the headline | written from the goal: Engage ends on the open question, Read more says the full story is in the first comment. It stays last; new scenes and photos go before it, and it gets no photo unless you add one. On Politics, Clean and Editorial a photo-less end card is the plain page |
+| End card | a large ? (a question) or → (pointing at the comment button) above the headline | written from the goal: Engage ends on the open question, Read more says the full story is in the first comment. It stays last; new scenes and photos go before it, and it gets no photo unless you add one. A photo-less end card is the plain page |
 
-**Highlight words**: one to three words of a headline drawn in the look's accent color (Breaking, and light pages
-with a pale accent, put them on an accent block instead). The AI picks them from its own headline; you can change
+**Highlight words**: one to three words of a headline drawn in the look's accent color (up to three such phrases,
+separated by `|`, as in `paper straws | a whole forest`) (Editorial, when
+the accent is pale, puts them on an accent block instead). The AI picks them from its own headline; you can change
 them. Highlight words that are no longer in the headline are not drawn, and the field turns amber.
 
 The figure, quote credit and end card are checked like every other line: no numbers that are not in the article,
@@ -250,7 +268,7 @@ hear them), turn music off, or upload your own MP3, WAV, M4A, Ogg or FLAC file (
   stops and goes back to the queue, then starts again by itself once the machine is free
   (after ten such restarts it stops and can be retried). Scene previews keep working while
   a video renders. Unfinished renders are verified or marked interrupted after a restart.
-- Nine original soundtracks are bundled. See `backend/services/reel_creator/audio/README.md`.
+- Four news tracks are bundled (they loop under the reel). See `backend/services/reel_creator/audio/README.md`.
 
 ## Architecture
 

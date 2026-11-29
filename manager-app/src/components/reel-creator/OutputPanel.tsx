@@ -44,7 +44,7 @@ export function OutputPanel(p: Props) {
     {p.output === 'photo' ? <>
       <div role="radiogroup" aria-label="Photo ratio" className="flex items-center justify-center gap-1 text-xs">
         <span className="mr-1 text-zinc-500">Ratio</span>
-        {(['4:5', '9:16'] as const).map(ratio => <button key={ratio} type="button" role="radio" aria-checked={p.photoRatio === ratio} onClick={() => p.onPhotoRatio(ratio)}
+        {(['4:5', '2:3', '9:16'] as const).map(ratio => <button key={ratio} type="button" role="radio" aria-checked={p.photoRatio === ratio} onClick={() => p.onPhotoRatio(ratio)}
           className={`rounded-md px-2.5 py-1 transition-colors ${p.photoRatio === ratio ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-200'}`}>{ratio}</button>)}
       </div>
       <Button size="lg" loading={p.makingPhoto} disabled={p.busy} onClick={p.onSend}><Send className="h-4 w-4" />Use for photo post</Button>
@@ -59,7 +59,7 @@ export function OutputPanel(p: Props) {
         <Check className="h-4 w-4" />{p.output === 'live' ? 'Create Live video' : 'Create video'} · {p.seconds}s
       </Button>
       <Button variant="outline" disabled={p.rendering || p.busy} onClick={() => p.onCreate('preview')}><Play className="h-4 w-4" />Quick preview</Button>
-      {p.output === 'live' && <p className="text-center text-xs text-zinc-500">No progress bar, so a loop never shows it restarting. Breaking shows its LIVE badge.</p>}
+      {p.output === 'live' && <p className="text-center text-xs text-zinc-500">No progress bar, so a loop never shows it restarting.</p>}
     </>}
   </div>;
 }

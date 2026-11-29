@@ -63,17 +63,16 @@ def test_visual_fixes_pass_the_same_checks_and_never_touch_words():
     def ask(req, **kwargs):
         seen.append(kwargs)
         return dict(message='One fix.', issues=[dict(scene=1, problem='The text sits on the subject.')], operations=[
-            dict(op='set_layout', scene=1, layout='magazine'), dict(op='set_layout', scene=1, layout='big_number'),
-            dict(op='edit_text', scene=1, headline='Something else')])
+            dict(op='set_layout', scene=1, layout='photo_panel'), dict(op='edit_text', scene=1, headline='Something else')])
     result = check_with_ai(request(composition), provider=ask)
-    assert result['composition']['scenes'][0]['layout'] == 'magazine' and result['composition']['scenes'][0]['headline'].startswith('Metro')
-    assert any('does not suit' in r for r in result['refused']) and any('look can change' in r for r in result['refused'])
+    assert result['composition']['scenes'][0]['layout'] == 'photo_panel' and result['composition']['scenes'][0]['headline'].startswith('Metro')
+    assert any('look can change' in r for r in result['refused'])
     assert {n['rule'] for n in result['notes']} >= {'seen', 'changed'}
     image = seen[0]['images'][0]
     assert image[:8] == b'\x89PNG\r\n\x1a\n' and [s['scene'] for s in seen[0]['context']['scenes']] == [1, 2]
 
 
 def test_text_that_cannot_fit_stops_the_check_before_any_cost():
-    composition = Composition(scenes=[CScene(layout='big_number', kind='stat', stat='W' * 23, headline='Count')])
+    composition = Composition(scenes=[CScene(layout='photo_panel', kind='stat', stat='W' * 23, headline='Count')])
     with pytest.raises(ValueError, match='Scene 1'):
         check_with_ai(request(composition), provider=lambda *a, **k: pytest.fail('the AI must not be asked'))

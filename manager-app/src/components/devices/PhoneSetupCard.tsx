@@ -4,6 +4,7 @@ import { Profile } from '../../types/profile';
 import { SetupProgress } from '../../types/device';
 import { confirmAccountLogin, fetchAccountSetup, startAccountSetup, startFacebookReady } from '../../services/devices';
 import { Button } from '../ui/Button';
+import { setVisibleInterval } from '../../services/visibleInterval';
 import { cn } from '../ui/cn';
 
 const card = 'rounded-xl border border-zinc-800 bg-zinc-950/40 p-4';
@@ -17,7 +18,8 @@ const ICON = {
 };
 
 /** Sets a phone account up on its phone, step by step, and ends with the operator's Facebook login. */
-export function PhoneSetupCard({ profile, onOpenScreen, onChanged }: {
+export function PhoneSetupCard({ active = true, profile, onOpenScreen, onChanged }: {
+  active?: boolean;
   profile: Profile; onOpenScreen: () => void; onChanged: () => Promise<void> | void;
 }) {
   const [progress, setProgress] = useState<SetupProgress | null>(null);
@@ -33,14 +35,13 @@ export function PhoneSetupCard({ profile, onOpenScreen, onChanged }: {
     }
   }, [profile.id]);
 
-  useEffect(() => { void read(); }, [read]);
+  useEffect(() => { if (active) void read(); }, [active, read]);
   // "Get Facebook ready" runs after setup is done, so a running step counts too.
   const running = progress?.state === 'running' || !!progress?.steps.some(step => step.status === 'running');
   useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => void read(), POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [running, read]);
+    if (!active || !running) return;
+    return setVisibleInterval(() => void read(), POLL_MS);
+  }, [active, running, read]);
   // A finished run changed the account (network check, details); refresh it once.
   const finished = progress && !running;
   useEffect(() => { if (finished) void onChanged(); }, [finished]); // eslint-disable-line react-hooks/exhaustive-deps

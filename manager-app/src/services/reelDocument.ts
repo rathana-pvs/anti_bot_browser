@@ -1,4 +1,4 @@
-import type { ElementStyle, HouseStyle, Reel, ReelAsset, ReelBrand, ReelRatio, ReelScene, ReelStyles, SceneKind, StyleRole, WrittenReel, WrittenScene } from '../types/reelCreator';
+import type { ElementStyle, HouseStyle, Reel, ReelAsset, ReelBrand, ReelRatio, ReelScene, ReelStyles, SceneInset, SceneKind, StyleRole, WrittenReel, WrittenScene } from '../types/reelCreator';
 
 export const MAX_SCENES = 8;
 export const MAX_SECONDS = 90;
@@ -6,9 +6,9 @@ export const MAX_SECONDS = 90;
 export const emptyScene = (): ReelScene => ({ headline: '', detail: '', image_id: null, focal_x: .5, focal_y: .4, seconds: null, fit: 'cover', kind: 'story', stat: '', attribution: '', highlight: '', credit: '' });
 
 export const emptyReel = (brand?: ReelBrand | null): Reel => ({
-  version: 4, look: 'breaking', tag: null, accent: null, scenes: [emptyScene()],
+  version: 4, look: 'editorial', tag: null, accent: null, scenes: [emptyScene()],
   brand: brand?.brand ?? '', logo_id: brand?.logo_id ?? null, source: brand?.source ?? '', dateline: '',
-  ratio: '9:16', motion: 'auto', show_progress: true, live: false, music: 'auto', music_id: null,
+  ratio: '9:16', motion: 'auto', show_progress: true, music: 'auto', music_id: null,
 });
 
 /** Mirrors the renderer's timing: enough time to read, within a comfortable range. */
@@ -72,6 +72,24 @@ export function setPhoto(reel: Reel, index: number, asset: ReelAsset | null): Re
     : { ...scene, image_id: null }) };
 }
 
+/** A poster scene's lower photo, under the text; null removes it. */
+export function setLower(reel: Reel, index: number, asset: ReelAsset | null): Reel {
+  return { ...reel, scenes: reel.scenes.map((scene, i) => i !== index ? scene : { ...scene, lower_image_id: asset?.id ?? null }) };
+}
+
+/** A scene's inset photo: a new photo keeps the shape and corner already chosen; null removes it; a patch changes them. */
+export function setInset(reel: Reel, index: number, asset: ReelAsset | null, patch: Partial<SceneInset> = {}): Reel {
+  return { ...reel, scenes: reel.scenes.map((scene, i) => {
+    if (i !== index) return scene;
+    if (asset) return { ...scene, inset: { shape: 'circle', position: 'top_right', ...scene.inset, ...patch, image_id: asset.id, focal_x: asset.focus?.x ?? .5, focal_y: asset.focus?.y ?? .4 } };
+    if (!scene.inset || !Object.keys(patch).length) return { ...scene, inset: null };
+    return { ...scene, inset: { ...scene.inset, ...patch } };
+  }) };
+}
+
+/** The phrases of a highlight, which may hold up to three separated by |. */
+export const highlightPhrases = (highlight = ''): string[] => highlight.split('|').map(p => p.trim().replace(/\s+/g, ' ')).filter(Boolean);
+
 /** How much of the photo a cover crop shows across and down, as fractions of the photo, at the scene's zoom. */
 export function photoView(photo: { width: number; height: number }, box: { width: number; height: number }, zoom = 1): { x: number; y: number } {
   const wide = photo.width / photo.height > box.width / box.height;
@@ -127,14 +145,15 @@ export const hasContent = (reel: Reel): boolean => reel.scenes.some(scene => sce
 /** What a render depends on: a scene's lock is for the AI director only and never changes the video. */
 export const reelKey = (reel: Reel): string => JSON.stringify({ ...reel, scenes: reel.scenes.map(({ locked: _locked, ...scene }) => scene) });
 
-/** What a reel becomes on Live: no progress bar (a loop would restart it), and Breaking shows its LIVE badge. */
-export const liveVersion = (reel: Reel): Reel => ({ ...reel, show_progress: false, live: reel.look === 'breaking' ? true : reel.live });
+/** What a reel becomes on Live: no progress bar (a loop would restart it). */
+export const liveVersion = (reel: Reel): Reel => ({ ...reel, show_progress: false });
 
 /** What a photo post shows: the reel at the photo's own ratio, with no progress bar. The renderer makes the same change. */
 export const photoVersion = (reel: Reel, ratio: ReelRatio): Reel => ({ ...reel, ratio, show_progress: false });
 
 export function draftTitle(reel: Reel): string {
   const first = reel.scenes.find(scene => scene.headline.trim())?.headline.replace(/\s+/g, ' ').trim();
+  if (!first && reel.look === 'image') return `Image reel · ${reel.scenes.length} ${reel.scenes.length === 1 ? 'image' : 'images'}`;
   return first ? (first.length > 48 ? first.slice(0, 47) + '…' : first) : 'Untitled reel';
 }
 
@@ -167,10 +186,10 @@ export const effectiveStyle = (reel: Reel, scene: ReelScene | undefined, role: S
 
 /** Whether a scene sets anything of its own in advanced mode. */
 export const sceneIsStyled = (scene: ReelScene): boolean =>
-  !!(Object.keys(scene.style ?? {}).length || scene.motion || scene.transition || scene.shade != null || scene.backdrop || scene.text_position != null || scene.photo_size != null);
+  !!(Object.keys(scene.style ?? {}).length || scene.motion || scene.transition || scene.shade != null || scene.backdrop || scene.photo_size != null || scene.text_y != null);
 
 /** Advanced settings of a scene removed, leaving its words, photo and timing. */
-export const unstyledScene = ({ style: _style, motion: _motion, transition: _transition, shade: _shade, backdrop: _backdrop, text_position: _position, photo_size: _size, ...scene }: ReelScene): ReelScene => scene;
+export const unstyledScene = ({ style: _style, motion: _motion, transition: _transition, shade: _shade, backdrop: _backdrop, photo_size: _size, text_y: _position, ...scene }: ReelScene): ReelScene => scene;
 
 /** Key order and absent-versus-null do not change what a style means. */
 const stable = (value: unknown): string => JSON.stringify(value, (_key, v) =>
@@ -233,4 +252,26 @@ const NUMBER_WORDS = /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven
 /** Scene types the article can support: a Figure needs a number in it (digits or words), a Quote words it puts in quotation marks. */
 export function articleSupports(text: string): Record<SceneKind, boolean> {
   return { story: true, end: true, stat: /\p{Nd}/u.test(text) || NUMBER_WORDS.test(text), quote: /"[^"]{8,}"|“[^”]{8,}”|‘[^’]{8,}’/.test(text) };
+}
+
+/** Mirrors the Poster renderer: the big first sentence and the smaller rest, or [headline, ''] when it stays one block. */
+export function posterTiers(headline: string): [string, string] {
+  const text = headline.trim();
+  const match = /^(.+?[.!?][”"’]?)\s+(\S[\s\S]*)$/.exec(text);
+  if (!match || match[1].length < 12 || match[1].length > .7 * text.length) return [text, ''];
+  return [match[1], match[2]];
+}
+
+/** The ratio closest to a photo's shape, so a finished image fills the frame with the least cropped. */
+export function ratioFor(asset: Pick<ReelAsset, 'width' | 'height'> | undefined): ReelRatio {
+  if (!asset?.width || !asset.height) return '9:16';
+  const shape = asset.width / asset.height;
+  const options: [ReelRatio, number][] = [['9:16', 9 / 16], ['2:3', 2 / 3], ['4:5', 4 / 5]];
+  return options.reduce((best, next) => Math.abs(next[1] - shape) < Math.abs(best[1] - shape) ? next : best)[0];
+}
+
+/** A reel made from finished images as they are: one scene each, filling the frame, no text and no AI. */
+export function imageReel(photos: ReelAsset[], seconds = 4): Reel {
+  return { ...emptyReel(), look: 'image', ratio: ratioFor(photos[0]), show_progress: false,
+    scenes: photos.slice(0, MAX_SCENES).map(photo => ({ ...emptyScene(), image_id: photo.id, focal_x: .5, focal_y: .5, seconds })) };
 }

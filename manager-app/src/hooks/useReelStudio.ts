@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { reelApi, type WriteRequest } from '../services/reelCreator';
 import { configuredAI } from '../services/aiSettings';
-import { addScene, KIND_NAMES, rewrittenWords, sceneWords, updatedStory, applyHouseStyle, applyWriting, houseStyleOf, datelineFor, liveVersion, photoVersion, emptyReel, fillPhotos, fillScenes, hasContent, headlines, insertIndex, MAX_SCENES, moveScene, placePhotos, reelKey, removeScene, setPhoto, sourceKind, withHook } from '../services/reelDocument';
+import { readHostClipboardImage, readHostClipboardText } from '../services/clipboard';
+import { isDesktopApp } from '../services/desktopEnvironment';
+import { noPhotoMessage } from './usePastedImages';
+import { addScene, KIND_NAMES, rewrittenWords, sceneWords, updatedStory, applyHouseStyle, applyWriting, houseStyleOf, datelineFor, liveVersion, photoVersion, emptyReel, fillPhotos, imageReel, fillScenes, hasContent, headlines, insertIndex, MAX_SCENES, moveScene, placePhotos, reelKey, removeScene, setInset, setLower, setPhoto, sourceKind, withHook } from '../services/reelDocument';
 import type { ReelArticleLink } from '../services/websites';
-import type { CreatedReelMedia, DirectorResult, DirectorTurn, HouseStyle, Reel, ReelGoal, ReelAsset, ReelBrand, ReelCapabilities, ReelDraft, ReelJob, ReelRatio, ReelScene } from '../types/reelCreator';
+import type { CreatedReelMedia, DirectorResult, DirectorTurn, HouseStyle, Reel, ReelGoal, ReelAsset, ReelBrand, ReelCapabilities, ReelDraft, ReelJob, ReelRatio, ReelScene, SceneInset } from '../types/reelCreator';
 
 interface Doc { reel: Reel; caption: string; goal: ReelGoal; comment: string; hooks: string[]; sourceText: string; sourceUrl: string; sourceTitle: string; sourcePublisher: string }
 /** An article as read once: pasted text, or the text extracted from a link. */
@@ -167,12 +170,21 @@ export function useReelStudio(active: boolean, onUseReel: (media: CreatedReelMed
     return { written, article };
   };
 
+  /** A reel from finished images, as they are: no article, no AI, no text. */
+  const createFromImages = (photos: ReelAsset[]) => {
+    if (!photos.length) return;
+    setDoc(d => ({ ...d, comment: '', caption: '', reel: { ...imageReel(photos), brand: d.reel.brand, logo_id: d.reel.logo_id },
+      hooks: [], sourceText: '', sourceUrl: '', sourceTitle: '', sourcePublisher: '' }));
+  };
   /** Write a reel from an article. With a house style, its look is the one written for and the style is applied. */
   const create = (source: string, look: WriteRequest['look'], photos: ReelAsset[], goal: ReelGoal, house?: HouseStyle) => attempt('write', async () => {
     const chosen = house?.look ?? look;
     const { written, article } = await requestWriting(source, chosen, { scenes: photos.length ? Math.min(photos.length, MAX_SCENES) : undefined }, goal);
     setDoc(d => {
-      const reel = fillPhotos(applyWriting(d.reel, written, chosen !== 'auto'), photos);
+      let reel = fillPhotos(applyWriting(d.reel, written, chosen !== 'auto'), photos);
+      // A card is one scene: a second photo becomes the card's inset (or a poster's lower photo) rather than going unused.
+      if (reel.look === 'breaking_card' && photos[1] && !reel.scenes[0]?.inset) reel = setInset(reel, 0, photos[1]);
+      if (reel.look === 'poster' && photos[1] && !reel.scenes[0]?.lower_image_id) reel = setLower(reel, 0, photos[1]);
       return { ...d, goal, comment: '', reel: { ...(house ? applyHouseStyle(reel, house) : reel), dateline: d.reel.dateline || datelineFor(article.published) },
       hooks: written.hooks.slice(0, 4), sourceText: article.text, sourceUrl: article.url, sourceTitle: article.title, sourcePublisher: article.publisher };
     });
@@ -245,7 +257,8 @@ export function useReelStudio(active: boolean, onUseReel: (media: CreatedReelMed
     const existing = reel.scenes.filter((s, i) => i !== index && s.kind !== 'end').map(s => s.headline.trim()).filter(Boolean).slice(0, MAX_SCENES);
     setRewriting(index);
     try {
-      const { written } = await requestWriting(sourceInput(), 'auto', { rewrite: kind, position: Math.min(MAX_SCENES, index + 1), existing,
+      // The reel's own look, so the words are written for its template (a Poster's two lines, say).
+      const { written } = await requestWriting(sourceInput(), reel.look, { rewrite: kind, position: Math.min(MAX_SCENES, index + 1), existing,
         replacing: [scene.headline, scene.detail].filter(Boolean).join('. ').slice(0, 300) });
       const words = rewrittenWords(written, kind);
       if (!words) throw new Error('The AI wrote nothing for this scene. Try again.');
@@ -310,6 +323,34 @@ export function useReelStudio(active: boolean, onUseReel: (media: CreatedReelMed
     const [asset] = await importImages(1, files);
     if (asset) setReel(reel => setPhoto(reel, index, asset));
   });
+  /** The Breaking card's second, smaller photo. */
+  const changeInset = (index: number, files?: File[]) => attempt('photos', async () => {
+    const [asset] = await importImages(1, files);
+    if (asset) setReel(reel => setInset(reel, index, asset));
+  });
+  /** The photo on the clipboard, uploaded; null (with the reason shown) when the clipboard holds none. */
+  const pastedAsset = async () => {
+    const file = await clipboardImage();
+    if (!file) { setError(noPhotoMessage(await readHostClipboardText().catch(() => ''))); return null; }
+    const [asset] = await importImages(1, [file]);
+    return asset ?? null;
+  };
+  /** The inset's Paste button: the photo on the clipboard becomes the scene's inset. */
+  const pasteInset = (index: number) => attempt('photos', async () => {
+    const asset = await pastedAsset();
+    if (asset) setReel(reel => setInset(reel, index, asset));
+  });
+  /** The Poster's lower photo, under the text: chosen, pasted or removed. */
+  const changeLower = (index: number) => attempt('photos', async () => {
+    const [asset] = await importImages(1);
+    if (asset) setReel(reel => setLower(reel, index, asset));
+  });
+  const pasteLower = (index: number) => attempt('photos', async () => {
+    const asset = await pastedAsset();
+    if (asset) setReel(reel => setLower(reel, index, asset));
+  });
+  const removeLower = (index: number) => setReel(reel => setLower(reel, index, null));
+  const editInset = (index: number, patch: Partial<SceneInset> | null) => setReel(reel => setInset(reel, index, null, patch ?? {}));
 
   const setBrand = (patch: Partial<Pick<Reel, 'brand' | 'logo_id' | 'source'>>) => {
     setReel(reel => ({ ...reel, ...patch }));
@@ -403,12 +444,24 @@ export function useReelStudio(active: boolean, onUseReel: (media: CreatedReelMed
   return {
     capabilities, drafts, doc, draftId, articleLink, houseStyles, saveHouseStyle, deleteHouseStyle, pickHouseStyle, loaded, busy, error, notice, saveState, job, fresh,
     setError, setNotice, setReel, setDoc, open, discard,
-    create, updateStory, moreHooks, rewriteScene, undoRewrite, undo, rewriting, rewriteCaption, importImages,
+    create, createFromImages, updateStory, moreHooks, rewriteScene, undoRewrite, undo, rewriting, rewriteCaption, importImages,
     direct, directed, undoDirected, clearDirected: () => setDirected(null),
-    setGoal, addPhotos, changePhoto, setBrand, uploadLogo, pickMusic, setMusic, startRender, updateJob, send, saveFile, output, setOutput, photoRatio, setPhotoRatio, shown,
+    setGoal, addPhotos, changePhoto, changeInset, pasteInset, editInset, changeLower, pasteLower, removeLower, setBrand, uploadLogo, pickMusic, setMusic, startRender, updateJob, send, saveFile, output, setOutput, photoRatio, setPhotoRatio, shown,
     pickHook: (hook: string) => setReel(reel => withHook(reel, hook)),
     moveScene: (from: number, to: number) => setReel(reel => moveScene(reel, from, to)),
     removeScene: (index: number) => setReel(reel => removeScene(reel, index)),
     addScene: addSceneWithText,
   };
+}
+
+/** The image on the clipboard: read natively in the desktop app, through the browser's clipboard elsewhere. */
+async function clipboardImage(): Promise<File | null> {
+  if (isDesktopApp()) return readHostClipboardImage();
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find(t => t.startsWith('image/'));
+      if (type) return new File([await item.getType(type)], `pasted-${Date.now()}.${type.split('/')[1] || 'png'}`, { type });
+    }
+  } catch { /* no permission, or nothing readable */ }
+  return null;
 }

@@ -18,7 +18,7 @@ ARTICLE = ('The city council voted 7 to 2 on Tuesday to approve a new flood reli
 
 
 def reel(**scene_values):
-    return Reel(look='clean', scenes=[Scene(headline='Council approves flood relief plan', detail='Three provinces are covered'),
+    return Reel(look='editorial', scenes=[Scene(headline='Council approves flood relief plan', detail='Three provinces are covered'),
                                       Scene(headline='Payments begin next week', detail='After the cabinet signs', **scene_values),
                                       Scene(headline='What do you think of the plan?', kind='end')])
 
@@ -92,10 +92,9 @@ def test_locked_scenes_are_never_changed_or_shifted():
     assert result['reel']['scenes'][1]['headline'] == 'Payments begin next week' and len(result['refused']) == 3
 
 
-def test_urgency_looks_only_when_the_operator_names_them():
-    plan = {'message': 'x', 'operations': [{'op': 'set_reel', 'look': 'breaking'}]}
-    assert direct(request('Make it more exciting'), provider=provider(plan))['reel']['look'] == 'clean'
-    assert direct(request('Use the breaking look'), provider=provider(plan))['reel']['look'] == 'breaking'
+def test_the_director_switches_between_the_two_looks():
+    plan = {'message': 'x', 'operations': [{'op': 'set_reel', 'look': 'politics'}]}
+    assert direct(request('Make it look like politics'), provider=provider(plan))['reel']['look'] == 'politics'
     calm = {'message': 'x', 'operations': [{'op': 'set_reel', 'look': 'editorial', 'reel_motion': 'none'}]}
     assert direct(request('Calmer please'), provider=provider(calm))['reel']['look'] == 'editorial'
 
@@ -104,7 +103,7 @@ def test_added_scenes_go_before_the_end_card_and_respect_the_limit():
     plan = {'message': 'x', 'operations': [{'op': 'add_scene', 'after': 3, 'kind': 'stat', 'stat': '7 to 2', 'headline': 'Council vote'}]}
     scenes = direct(request(), provider=provider(plan))['reel']['scenes']
     assert [s['kind'] for s in scenes] == ['story', 'story', 'stat', 'end']
-    full = Reel(look='clean', scenes=[Scene(headline=f'Scene {n} of the flood plan') for n in range(1, 9)])
+    full = Reel(look='editorial', scenes=[Scene(headline=f'Scene {n} of the flood plan') for n in range(1, 9)])
     assert direct(request(reel=full), provider=provider(plan))['refused']
 
 
@@ -172,7 +171,7 @@ def test_the_plan_schema_sent_to_providers_is_plain():
         assert unsupported not in text, unsupported
     op = schema['properties']['operations']['items']
     assert op['properties']['scene'] == {'type': 'integer'} and op['required'] == ['op'] and op['additionalProperties'] is False
-    assert 'pop' in op['properties']['animation']['enum'] and op['properties']['headline']['maxLength'] == 120
+    assert 'pop' in op['properties']['animation']['enum'] and op['properties']['headline']['maxLength'] == 600
     import pytest
     from pydantic import ValidationError
     with pytest.raises(ValidationError):

@@ -1,8 +1,7 @@
 /** AI Reel Studio documents: scenes built from independent parts. Mirrors backend/services/reel_creator/composition.py. */
-import type { ReelGoal, ReelRatio, SceneKind, StyleRole } from './reelCreator';
+import type { ReelGoal, ReelRatio, SceneInset, SceneKind, StyleRole } from './reelCreator';
 
-export type LayoutId = 'news_strap' | 'big_headline' | 'photo_panel' | 'light_card' | 'wire_report' | 'magazine' | 'pop_collage'
-  | 'big_number' | 'quote_card' | 'centered_card' | 'split' | 'open_photo' | 'paper' | 'ruled_photo';
+export type LayoutId = 'photo_panel' | 'magazine' | 'breaking_card' | 'poster';
 export type CameraId = 'zoom_in' | 'zoom_out' | 'still' | 'pan_left' | 'pan_right' | 'pan_up' | 'push_face';
 export type TransitionId = 'crossfade' | 'cut' | 'slide' | 'wipe' | 'zoom_through';
 export type AnimationId = 'fade' | 'rise' | 'left' | 'pop' | 'wipe' | 'none' | 'words' | 'typewriter' | 'count_up' | 'punch_in';
@@ -23,6 +22,10 @@ export interface CompositionScene {
   highlight: string;
   credit: string;
   background: { image_id: string | null; fit: 'cover' | 'blur'; focal_x: number; focal_y: number; zoom: number; color: string | null; shade: number | null };
+  /** A second, smaller photo over the main one. */
+  inset?: SceneInset | null;
+  /** The poster layout's photo under the text. */
+  lower_image_id?: string | null;
   camera: CameraId | null;
   transition: TransitionId | null;
   /** What the text does once it is in, while the photo moves. */
@@ -31,8 +34,8 @@ export interface CompositionScene {
   exit?: ExitId | null;
   styles: Partial<Record<StyleRole, PartStyle>>;
   seconds: number | null;
-  text_position: number | null;
   photo_size: number | null;
+  text_y?: number | null;
   locked: boolean | null;
   /** The scene's narration and when each word is spoken (seconds from the narration's start). */
   voice?: { asset_id: string; text: string; seconds: number; words: [string, number, number][] } | null;
@@ -49,7 +52,7 @@ export interface Composition {
   recipe: string | null;
   pacing: Pacing;
   ratio: ReelRatio;
-  theme: { accent: string | null; tag: string | null; live: boolean };
+  theme: { accent: string | null; tag: string | null };
   scenes: CompositionScene[];
   styles: Partial<Record<StyleRole, PartStyle>>;
   brand: string;
@@ -76,9 +79,9 @@ export interface Composition {
   animate_opening?: boolean;
 }
 
-export interface Part { id: string; kind: PartKind; label: string; use_when: string; avoid_when: string; applies_to: SceneKind[]; mood: string[]; needs_photo: boolean; loud: boolean; look: string; text_moves?: boolean }
-/** studio 'ai' recipes are AI Studio's own; 'reel' ones are Reel Studio's looks. */
-export interface Recipe { id: string; label: string; use_when: string; urgent: boolean; pacing: Pacing; transition: TransitionId; look: string; studio?: 'ai' | 'reel' }
+export interface Part { id: string; kind: PartKind; label: string; use_when: string; avoid_when: string; applies_to: SceneKind[]; mood: string[]; needs_photo: boolean; loud: boolean; look: string }
+/** A starting combination: one of the two looks, Politics or Editorial. */
+export interface Recipe { id: string; label: string; use_when: string; pacing: Pacing; transition: TransitionId; look: string }
 export interface PartsCatalog { parts: Part[]; recipes: Recipe[] }
 
 export interface QualityNote { scene: number; rule: string; message: string }

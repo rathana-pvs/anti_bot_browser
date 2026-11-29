@@ -2,7 +2,7 @@
 
 1. The writer (writer.py) writes the scenes' words from the article, with all its grounding checks.
 2. One structured call picks the recipe, pacing and every scene's layout, camera, transition and entrances, from only
-   the parts that suit that scene (components.py). Urgent recipes need the operator to ask for them.
+   the parts that suit that scene (components.py).
 3. The quality rules (quality.py) fix or refuse anything unreadable.
 Chat edits to a composition reuse the director's checked operations, with composition parts.
 """
@@ -18,7 +18,7 @@ from .components import AnimationId, CameraId, EmphasisId, ExitId, LayoutId, Pac
 from .composition import Background, Composition, CScene, PartStyle
 from .director import Editor, Rejected, Turn, article_prefix, direct, plain_schema
 from .quality import review
-from .reel import MAX_SCENES, highlight_span
+from .reel import HEADLINE_MAX, HIGHLIGHT_MAX, MAX_SCENES, highlight_spans
 from .news_ai import numbers
 from .writer import GROUNDING, WriteRequest, write_reel
 
@@ -40,9 +40,8 @@ def describe_parts(kinds=None):
         extra = (' Avoid: ' + p.avoid_when if p.avoid_when else '') + (' (loud)' if p.loud else '') + (' (needs a photo)' if p.needs_photo else '')
         lines.append(f'- {p.id} ({p.label}): {p.use_when}{suits}{extra}')
     lines.append('recipes:')
-    for r in components.AI_RECIPES:
+    for r in components.RECIPES:
         lines.append(f'- {r.id} ({r.label}): {r.use_when}')
-    lines.append('Reel Studio looks, only when the operator names one: ' + ', '.join(r.id for r in components.RECIPES if r.studio == 'reel'))
     return '\n'.join(lines)
 
 
@@ -52,8 +51,7 @@ checked; you choose how each scene looks and moves, using only the parts listed 
 You get the scenario the operator typed (may be empty), the story's opening, and each scene: its kind, its words,
 whether it has a photo and whether that photo shows a face. Return:
 - mood: calm, serious, urgent, energetic or explainer; pacing: calm, normal or fast.
-- recipe: the closest of the recipes listed. pulse only when the scenario asks for breaking, urgent or live coverage;
-  a Reel Studio look only when the scenario names it.
+- recipe: the closest of the recipes listed.
 - scenes: one entry per scene, in order, with layout, camera, transition (how it replaces the scene before; scene 1's
   is ignored), entrances for headline, detail and lead (the big figure or quote mark), an emphasis (what the text does
   once it is in, while the camera moves the photo) and an exit (how the text leaves before the next scene). Leave a
@@ -64,10 +62,10 @@ two moments: at most one loud part while the text arrives (transition, entrances
 highlight, pulse on a stat's figure, underline otherwise; the text also drifts slowly on its own, so drift alone is
 the quietest choice. Use one or two exits across the reel, not a new one
 every scene. Do not use the same
-headline entrance on more than two scenes in a row. Stat scenes suit big_number with count_up on the lead; quote
-scenes suit quote_card with typewriter or wipe on the headline. Faces: prefer push_face or zoom_in, and layouts that
-keep text off the face. Sad, tragic or violent stories: calm parts only (fade, rise, wipe, crossfade, zoom_out, still).
-Vary layouts across scenes when it helps the story, but keep the reel coherent: two or three layouts at most.
+headline entrance on more than two scenes in a row. Stat scenes suit count_up on the lead; quote scenes suit
+typewriter or wipe on the headline. Faces: prefer push_face or zoom_in. Sad, tragic or violent stories: calm parts
+only (fade, rise, wipe, crossfade, zoom_out, still). Keep one layout for the whole reel unless the story clearly
+changes register.
 
 Parts:
 '''
@@ -99,7 +97,7 @@ class Picks(BaseModel):
     model_config = ConfigDict(extra='forbid')
     mood: Literal['calm', 'serious', 'urgent', 'energetic', 'explainer'] = 'calm'
     pacing: Pacing = 'normal'
-    recipe: str = 'clean'
+    recipe: str = components.DEFAULT_RECIPE
     scenes: list[ScenePick] = Field(default_factory=list, max_length=MAX_SCENES)
 
     @classmethod
@@ -114,29 +112,11 @@ class ComposeRequest(WriteRequest):
     recipe: str | None = None  # the operator's own choice wins over the AI's
 
 
-def names(text, recipe):
-    r = RECIPE_BY_ID[recipe]
-    return any(re.search(rf'\b{re.escape(n)}\b', text.replace('_', ' '), re.I) for n in (recipe.replace('_', ' '), r.label))
-
-
-URGENT = re.compile(r'\b(breaking|urgent|live|developing|just in)\b', re.I)
-
-
-def allowed(recipe, text):
-    """An AI Studio recipe the AI may choose; urgent ones and Reel Studio's looks only when the operator's words ask."""
-    r = RECIPE_BY_ID[recipe]
-    if r.studio == 'reel':
-        return names(text, recipe)
-    return not r.urgent or names(text, recipe) or bool(URGENT.search(text))
-
-
-def checked_recipe(asked, operator_recipe, scenario):
-    """The operator's recipe, else the AI's when it exists and is allowed, else AI Studio's calm default."""
+def checked_recipe(asked, operator_recipe, scenario=''):
+    """The operator's recipe, else the AI's when it exists, else the calm default."""
     if operator_recipe in RECIPE_BY_ID:
         return operator_recipe
-    if asked in RECIPE_BY_ID and allowed(asked, scenario):
-        return asked
-    return components.DEFAULT_RECIPE
+    return asked if asked in RECIPE_BY_ID else components.DEFAULT_RECIPE
 
 
 def apply_recipe(composition, recipe_id):
@@ -149,9 +129,6 @@ def apply_recipe(composition, recipe_id):
             continue
         scene.layout, scene.camera = recipe.layout_for(scene.kind), None
         scene.transition = recipe.transition if index else None
-        if recipe.studio == 'ai':
-            scene.emphasis = None if scene.kind == 'end' else recipe.emphasis.get(scene.kind)
-            scene.exit = recipe.exit
     return composition
 
 
@@ -190,7 +167,7 @@ def apply_picks(composition, picks, recipe):
         if pick.emphasis and scene.kind in components.part('emphasis', pick.emphasis).applies_to:
             scene.emphasis = pick.emphasis
         elif scene.kind != 'end' and not scene.emphasis:  # the text keeps moving while the photo does, whatever the AI left out
-            scene.emphasis = 'highlight_sweep' if highlight_span(scene.headline, scene.highlight) else 'underline'
+            scene.emphasis = 'highlight_sweep' if highlight_spans(scene.headline, scene.highlight) else 'underline'
         scene.exit = pick.exit or scene.exit
     return composition
 
@@ -243,13 +220,13 @@ Scenes are numbered from 1. Scene 1 is the hook and stays a story scene. An end 
 change, move or remove a scene marked locked. Change only what the instruction asks for. Prefer few operations.
 Operations (fields not listed for an operation must be left out):
 - edit_text: scene, and any of headline, detail, kind, stat, attribution, highlight (as the writer's rules: the
-  article's facts and figures only; highlight is 1-3 words copied from that scene's headline). At most 120
-  characters for a headline, 160 for a detail, 24 for a stat, 60 for an attribution.
+  article's facts and figures only; highlight is up to 3 phrases of 1-3 words copied from that scene's headline,
+  separated by " | "). Scenes are headline only: leave detail "". At most 600 characters for a headline, 24 for a stat,
+  60 for an attribution.
 - set_layout: scene, layout. set_camera: scene, camera. set_transition: scene, transition.
 - set_animation: scene, role (headline, detail or lead), animation.
 - set_emphasis: scene, emphasis (what the text does once it is in). set_exit: scene, exit (how the text leaves).
-- set_recipe: recipe (pulse only for breaking, urgent or live news the operator asks for; a Reel Studio look only when
-  named). set_pacing: pacing.
+- set_recipe: recipe (politics, editorial, breaking_card or poster). set_pacing: pacing.
 - add_scene: after (0 = before scene 1), kind (story, stat or quote), headline, detail, highlight.
 Use part ids exactly as listed below. At most 12 operations.
 - remove_scene: scene. move_scene: scene, to.
@@ -266,12 +243,12 @@ class CompOp(BaseModel):
     scene: int | None = Field(default=None, ge=1, le=MAX_SCENES)
     to: int | None = Field(default=None, ge=1, le=MAX_SCENES)
     after: int | None = Field(default=None, ge=0, le=MAX_SCENES)
-    headline: str | None = Field(default=None, max_length=120)
+    headline: str | None = Field(default=None, max_length=HEADLINE_MAX)
     detail: str | None = Field(default=None, max_length=160)
     kind: Literal['story', 'stat', 'quote', 'end'] | None = None
     stat: str | None = Field(default=None, max_length=24)
     attribution: str | None = Field(default=None, max_length=60)
-    highlight: str | None = Field(default=None, max_length=40)
+    highlight: str | None = Field(default=None, max_length=HIGHLIGHT_MAX)
     layout: LayoutId | None = None
     camera: CameraId | None = None
     transition: TransitionId | None = None
@@ -381,9 +358,6 @@ class CompositionEditor(Editor):
             return
         if op.recipe not in RECIPE_BY_ID:
             raise Rejected('There is no such recipe.')
-        recipe = RECIPE_BY_ID[op.recipe]
-        if not allowed(op.recipe, self.request.instruction):
-            raise Rejected(f'The {recipe.label} recipe is only used when you ask for it.')
         self.note(None, 'recipe', self.reel.recipe, op.recipe)
         apply_recipe(self.reel, op.recipe)
 
@@ -399,7 +373,7 @@ class CompositionEditor(Editor):
         if self.reel.scenes[-1].kind == 'end':
             after = min(after, len(self.reel.scenes) - 1)
         kind = op.kind if op.kind in ('story', 'stat', 'quote') else 'story'
-        recipe = RECIPE_BY_ID.get(self.reel.recipe or 'clean')
+        recipe = RECIPE_BY_ID.get(self.reel.recipe or components.DEFAULT_RECIPE)
         scene = CScene(layout=recipe.layout_for(kind), kind=kind, headline=' '.join((op.headline or '').split()),
                        detail=' '.join((op.detail or '').split()), stat=op.stat or '', attribution=op.attribution or '',
                        highlight=op.highlight or '', transition=recipe.transition)

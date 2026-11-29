@@ -27,7 +27,8 @@ const TABS: { value: AccountTab; label: string }[] = [
   { value: 'activity', label: 'Activity' },
 ];
 
-export function AccountPage({ profile, devices, tab: requestedTab, onTabChange, onBack, backLabel = 'Accounts', onOpenDevice, handlers, busy, executions, proxies, profiles, groups, onSave, onOpenQueue, onReload, poppedOut = false, onPopOut }: {
+export function AccountPage({ active = true, profile, devices, tab: requestedTab, onTabChange, onBack, backLabel = 'Accounts', onOpenDevice, handlers, busy, executions, proxies, profiles, groups, onSave, onOpenQueue, onReload, poppedOut = false, onPopOut }: {
+  active?: boolean;
   profile: Profile; devices: AndroidDevice[]; tab: AccountTab; onTabChange: (tab: AccountTab) => void; onBack: () => void;
   /** Opens the Devices page on this phone serial, or on This PC when null. */
   backLabel?: string; onOpenDevice?: (serial: string | null) => void;
@@ -114,7 +115,9 @@ export function AccountPage({ profile, devices, tab: requestedTab, onTabChange, 
       <span className="flex-1">Saved settings aren’t active yet. {profile.status === 'running' ? 'Stop and start' : 'Start'} this account to apply them.</span>
     </div>}
 
-    {tab === 'browser' && poppedOut
+    {tab === 'browser' && !active
+      ? <div className="min-h-0 flex-1" />
+      : tab === 'browser' && poppedOut
       ? <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
         <ExternalLink aria-hidden="true" className="h-6 w-6 text-zinc-500" />
         <p className="text-sm font-semibold text-zinc-200">This screen is open in its own window</p>
@@ -127,7 +130,7 @@ export function AccountPage({ profile, devices, tab: requestedTab, onTabChange, 
       : tab === 'browser'
       ? <div className="flex min-h-0 flex-1"><VncViewer profile={profile} onAction={(_id, action) => run(action)} embedded /></div>
       : <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        {tab === 'overview' && <AccountOverview profile={profile} proxies={proxies} profiles={profiles} devices={devices} activity={activity} onOpenQueue={onOpenQueue} onOpenTab={onTabChange} onToggleHold={() => handlers.toggleHold(profile)} onOpenDevice={onOpenDevice} onChanged={onReload} />}
+        {tab === 'overview' && <AccountOverview active={active} profile={profile} proxies={proxies} profiles={profiles} devices={devices} activity={activity} onOpenQueue={onOpenQueue} onOpenTab={onTabChange} onToggleHold={() => handlers.toggleHold(profile)} onOpenDevice={onOpenDevice} onChanged={onReload} />}
         {tab === 'settings' && <ProfileSettings profile={profile} onSave={onSave} proxies={proxies} groups={groups} profiles={profiles} />}
         {tab === 'activity' && <AccountActivityTab profile={profile} recent={activity.recent}
           onOpenImage={(url, label) => setLightbox({ url, type: 'photo', name: label })} onToast={showToast} />}

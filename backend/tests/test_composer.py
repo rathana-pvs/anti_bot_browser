@@ -9,7 +9,7 @@ from backend.services.reel_creator.composition import Background, Composition, C
 ARTICLE = ('The city council voted 7 to 2 on Tuesday to approve Metro Line 4, linking the airport to downtown. '
            '"This changes how our city moves," said Mayor Lina Chan. Officials said the trip will be 20 minutes shorter '
            'and construction starts in March.')
-WRITTEN = dict(look='clean', hooks=['Metro Line 4 approved'], caption='A caption.', comment='', source_label='City Wire',
+WRITTEN = dict(look='editorial', hooks=['Metro Line 4 approved'], caption='A caption.', comment='', source_label='City Wire',
                scenes=[dict(headline='Metro Line 4 gets the green light', detail='The council voted 7 to 2.', kind='story', stat='',
                             attribution='', highlight='Metro Line 4'),
                        dict(headline='Shorter trip to downtown', detail='', kind='stat', stat='20 minutes', attribution='', highlight=''),
@@ -40,44 +40,34 @@ def provider(answer):
 
 
 def test_parts_are_chosen_per_scene_and_checked():
-    answer = dict(mood='explainer', pacing='fast', recipe='clean', scenes=[
-        dict(layout='split', headline='words', camera='pan_left'),
-        dict(layout='big_number', lead='count_up'),
-        dict(layout='quote_card', headline='typewriter', transition='wipe'),
-        dict(layout='big_number', headline='punch_in')])  # a figure layout on the end card does not suit it
+    answer = dict(mood='explainer', pacing='fast', recipe='politics', scenes=[
+        dict(layout='magazine', headline='words', camera='pan_left'),
+        dict(layout='photo_panel', lead='count_up'),
+        dict(layout='split', headline='typewriter', transition='wipe'),    # a layout that no longer exists: the recipe's
+        dict(headline='punch_in')])
     ask = provider(answer)
     result = compose(request(scenario='calm explainer for commuters'), writer=lambda r: WRITTEN, provider=ask)
     scenes = result['composition']['scenes']
-    assert [s['layout'] for s in scenes] == ['split', 'big_number', 'quote_card', 'centered_card']  # clean's look is Reel Studio's; spotlight's end card
+    assert [s['layout'] for s in scenes] == ['magazine', 'photo_panel', 'photo_panel', 'photo_panel']
     assert scenes[0]['styles']['headline']['animation'] == 'words' and scenes[0]['camera'] == 'pan_left'
     assert scenes[1]['styles']['lead']['animation'] == 'count_up'
     assert scenes[2]['transition'] == 'wipe' and scenes[0]['transition'] is None
-    assert result['composition']['pacing'] == 'fast' and result['recipe'] == 'spotlight' and result['caption'] == 'A caption.'
+    assert result['composition']['pacing'] == 'fast' and result['recipe'] == 'politics' and result['caption'] == 'A caption.'
     assert result['usage'] == {'input': 900, 'output': 120}
     facts = ask.seen[0]['context']['scenes']
     assert [f['kind'] for f in facts] == ['story', 'stat', 'quote', 'end'] and ask.seen[0]['context']['scenario'].startswith('calm')
-    assert 'count_up' in ask.seen[0]['system'] and 'big_number' in ask.seen[0]['system']
+    assert 'count_up' in ask.seen[0]['system'] and 'photo_panel' in ask.seen[0]['system']
 
 
-def test_urgent_recipes_need_the_operator_to_ask():
-    loud = dict(recipe='breaking', scenes=[])
-    assert compose(request(scenario='make it exciting'), writer=lambda r: WRITTEN, provider=provider(loud))['recipe'] == 'spotlight'
-    assert compose(request(scenario='a breaking update'), writer=lambda r: WRITTEN, provider=provider(loud))['recipe'] == 'breaking'
-    assert compose(request(recipe='editorial'), writer=lambda r: WRITTEN, provider=provider(loud))['recipe'] == 'editorial'
-    pulse = dict(recipe='pulse', scenes=[])
-    assert compose(request(scenario='make it exciting'), writer=lambda r: WRITTEN, provider=provider(pulse))['recipe'] == 'spotlight'
-    assert compose(request(scenario='live coverage of the vote'), writer=lambda r: WRITTEN, provider=provider(pulse))['recipe'] == 'pulse'
-
-
-def test_the_ai_picks_ai_studio_recipes_not_reel_studio_looks():
-    ask = provider(dict(recipe='night_desk', scenes=[]))
-    result = compose(request(scenario='serious analysis'), writer=lambda r: WRITTEN, provider=ask)
-    assert result['recipe'] == 'night_desk' and result['composition']['pacing'] == 'calm'
-    scenes = result['composition']['scenes']
-    assert scenes[0]['layout'] == 'open_photo' and scenes[0]['exit'] == 'wipe_out' and scenes[1]['layout'] == 'big_number'
-    assert compose(request(), writer=lambda r: WRITTEN, provider=provider(dict(recipe='wire', scenes=[])))['recipe'] == 'spotlight'
+def test_only_politics_and_editorial_can_be_chosen():
+    assert compose(request(), writer=lambda r: WRITTEN, provider=provider(dict(recipe='politics', scenes=[])))['recipe'] == 'politics'
+    assert compose(request(recipe='editorial'), writer=lambda r: WRITTEN, provider=provider(dict(recipe='politics', scenes=[])))['recipe'] == 'editorial'
+    for gone in ('breaking', 'pulse', 'night_desk'):
+        assert compose(request(), writer=lambda r: WRITTEN, provider=provider(dict(recipe=gone, scenes=[])))['recipe'] == 'editorial'
+    ask = provider(dict(scenes=[]))
+    compose(request(), writer=lambda r: WRITTEN, provider=ask)
     system = ask.seen[0]['system']
-    assert '- night_desk (Night desk)' in system and '- wire (' not in system and 'only when the operator names one: breaking' in system
+    assert '- politics (Politics)' in system and '- editorial (Editorial)' in system and 'night_desk' not in system
 
 
 def test_photos_go_to_scenes_in_order_with_their_face_focus():
@@ -91,8 +81,8 @@ def test_photos_go_to_scenes_in_order_with_their_face_focus():
 
 def test_an_unusable_choice_keeps_the_recipe_look():
     result = compose(request(), writer=lambda r: WRITTEN, provider=provider({'scenes': 'nonsense'}))
-    assert result['recipe'] == 'spotlight'
-    assert [s['layout'] for s in result['composition']['scenes']] == ['centered_card', 'big_number', 'quote_card', 'centered_card']
+    assert result['recipe'] == 'editorial'
+    assert [s['layout'] for s in result['composition']['scenes']] == ['magazine'] * 4
 
 
 def test_the_writer_is_asked_for_one_scene_per_photo():
@@ -102,7 +92,7 @@ def test_the_writer_is_asked_for_one_scene_per_photo():
 
 
 def composition():
-    return Composition(recipe='clean', scenes=[CScene(headline='Metro Line 4 gets the green light', background=Background(image_id='a' * 32)),
+    return Composition(recipe='editorial', scenes=[CScene(headline='Metro Line 4 gets the green light', background=Background(image_id='a' * 32)),
                                                CScene(kind='stat', stat='20 minutes', headline='Shorter trip to downtown'),
                                                CScene(kind='end', headline='Would you ride it?')])
 
@@ -117,13 +107,13 @@ def plan(*operations, message='Done.'):
 
 
 def test_chat_edits_change_parts_with_the_same_checks():
-    result = direct_composition(direct_request('make the figure count up on a big number'), plan(
-        dict(op='set_layout', scene=2, layout='big_number'), dict(op='set_animation', scene=2, role='lead', animation='count_up'),
-        dict(op='set_camera', scene=1, camera='pan_right'), dict(op='set_layout', scene=1, layout='big_number')))
+    result = direct_composition(direct_request('make the figure count up on the panel'), plan(
+        dict(op='set_layout', scene=2, layout='photo_panel'), dict(op='set_animation', scene=2, role='lead', animation='count_up'),
+        dict(op='set_camera', scene=1, camera='pan_right'), dict(op='set_animation', scene=1, role='lead', animation='count_up')))
     scenes = result['reel']['scenes']
-    assert scenes[1]['layout'] == 'big_number' and scenes[1]['styles']['lead']['animation'] == 'count_up'
-    assert scenes[0]['camera'] == 'pan_right' and scenes[0]['layout'] == 'light_card'
-    assert any('does not suit' in r for r in result['refused'])
+    assert scenes[1]['layout'] == 'photo_panel' and scenes[1]['styles']['lead']['animation'] == 'count_up'
+    assert scenes[0]['camera'] == 'pan_right' and scenes[0]['layout'] == 'magazine'
+    assert result['refused'] or any(c['field'] == 'quality' for c in result['changes'])   # count up on a story is not kept
 
 
 def test_chat_edits_keep_grounding_locks_and_recipe_rules():
@@ -132,10 +122,10 @@ def test_chat_edits_keep_grounding_locks_and_recipe_rules():
     locked = composition()
     locked.scenes[0].locked = True
     assert direct_composition(direct_request('pan', locked), plan(dict(op='set_camera', scene=1, camera='pan_left')))['refused']
-    recipe = plan(dict(op='set_recipe', recipe='breaking'))
-    assert direct_composition(direct_request('more exciting'), recipe)['reel']['recipe'] == 'clean'
-    broken = direct_composition(direct_request('use the breaking recipe'), recipe)['reel']
-    assert broken['recipe'] == 'breaking' and broken['scenes'][0]['layout'] == 'news_strap'
+    gone = direct_composition(direct_request('use the breaking recipe'), plan(dict(op='set_recipe', recipe='breaking')))
+    assert gone['refused'] and gone['reel']['recipe'] == 'editorial'
+    politics = direct_composition(direct_request('make it politics'), plan(dict(op='set_recipe', recipe='politics')))['reel']
+    assert politics['recipe'] == 'politics' and politics['scenes'][0]['layout'] == 'photo_panel'
 
 
 def test_quality_fixes_are_reported_as_changes():
@@ -147,7 +137,7 @@ def test_quality_fixes_are_reported_as_changes():
 
 def test_parts_description_lists_only_what_suits():
     text = describe_parts(['quote'])
-    assert 'quote_card' in text and 'big_number' not in text and 'recipes:' in text
+    assert 'typewriter' in text and 'count_up' not in text and 'recipes:' in text
 
 
 def test_text_gets_an_emphasis_and_exit_once_it_is_in():
@@ -170,20 +160,17 @@ def test_chat_edits_set_emphasis_and_exit():
     assert any('does not suit' in r for r in result['refused'])
 
 
-
-def test_a_recipe_brings_its_own_type_colour_and_music_but_no_label():
+def test_a_recipe_brings_its_look_colour_and_music_but_no_label():
     from backend.services.reel_creator.composer import apply_recipe
-    reel = apply_recipe(composition(), 'boxed')
-    styles = reel.reel_styles()
-    assert styles['headline'].background == '#ffffff' and styles['headline'].animation == 'left'
+    from backend.services.reel_creator.reel import LOOKS
+    reel = apply_recipe(composition(), 'politics')
     drawn = reel.reel_for()
-    assert drawn.accent_color == '#e11d48' and drawn.tag_text == '' and reel.music_preset == 'live_update'
-    mine = reel.model_copy(update={'styles': {'headline': PartStyle(animation='rise')}})
-    assert mine.reel_styles()['headline'].animation == 'rise' and mine.reel_styles()['headline'].background == '#ffffff'  # yours wins, field by field
+    assert drawn.look == 'politics' and drawn.accent_color == LOOKS['politics']['accent'] and drawn.tag_text == ''
+    assert reel.music_preset == LOOKS['politics']['music'] and {s.layout for s in reel.scenes} == {'photo_panel'}
 
 
-@pytest.mark.parametrize('recipe', [r.id for r in __import__('backend.services.reel_creator.components', fromlist=['AI_RECIPES']).AI_RECIPES])
-def test_every_ai_studio_recipe_draws_every_kind_of_scene(recipe):
+@pytest.mark.parametrize('recipe', ['politics', 'editorial'])
+def test_every_recipe_draws_every_kind_of_scene(recipe):
     from backend.services.reel_creator.composer import apply_recipe
     from backend.services.reel_creator.composition import CompositionPlan
     from backend.services.reel_creator.quality import review
@@ -198,10 +185,11 @@ def test_every_ai_studio_recipe_draws_every_kind_of_scene(recipe):
     assert len(frames) == 4
 
 
-def test_ai_studio_has_its_own_recipes_beside_reel_studio_looks():
-    from backend.services.reel_creator.components import AI_RECIPES, LOOK_LAYOUT, RECIPES
-    assert {r.id for r in AI_RECIPES} >= {'spotlight', 'boxed', 'night_desk', 'explainer', 'pulse', 'broadsheet', 'captioned', 'dispatch', 'gentle'}
-    assert set(LOOK_LAYOUT) == {r.look for r in RECIPES if r.studio == 'reel'} and LOOK_LAYOUT['clean'] == 'light_card'
+def test_only_the_four_looks_remain_as_recipes_and_layouts():
+    from backend.services.reel_creator.components import LOOK_LAYOUT, PARTS, RECIPES
+    assert [r.id for r in RECIPES] == ['politics', 'editorial', 'breaking_card', 'poster']
+    assert LOOK_LAYOUT == {'politics': 'photo_panel', 'editorial': 'magazine', 'breaking_card': 'breaking_card', 'poster': 'poster'}
+    assert {p.id for p in PARTS if p.kind == 'layout'} == {'photo_panel', 'magazine', 'breaking_card', 'poster'}
 
 
 def test_changing_recipe_restyles_unlocked_scenes():
@@ -211,10 +199,10 @@ def test_changing_recipe_restyles_unlocked_scenes():
     app = FastAPI(); app.include_router(router)
     reel = composition()
     reel.scenes[0].locked, reel.scenes[0].background = True, Background()  # no photo to look up
-    answer = TestClient(app).post('/api/reel-creator/compositions/recipe', json=dict(composition=reel.model_dump(), recipe='dispatch'))
+    answer = TestClient(app).post('/api/reel-creator/compositions/recipe', json=dict(composition=reel.model_dump(), recipe='politics'))
     assert answer.status_code == 200, answer.text
     scenes = answer.json()['composition']['scenes']
-    assert scenes[0]['layout'] == 'light_card' and scenes[1]['layout'] == 'big_number' and scenes[1]['exit'] == 'wipe_out'
+    assert scenes[0]['layout'] == 'magazine' and scenes[1]['layout'] == 'photo_panel'      # the locked scene keeps its layout
     assert TestClient(app).post('/api/reel-creator/compositions/recipe', json=dict(composition=reel.model_dump(), recipe='nope')).status_code == 400
 
 
@@ -225,7 +213,7 @@ def test_the_ai_is_sent_a_light_form_and_its_answers_are_still_checked():
     from backend.services.reel_creator.vision_check import VisionPlan, usable
     for schema in (CompPlan, Picks, VisionPlan):
         text = json.dumps(schema.model_json_schema())
-        assert 'maxLength' not in text and 'maxItems' not in text and '"news_strap"' not in text
+        assert 'maxLength' not in text and 'maxItems' not in text and '"photo_panel"' not in text
     assert ScenePick.model_validate(dict(layout='made_up', camera='zoom_in')).model_dump(exclude_none=True) == dict(camera='zoom_in')
     answer, dropped = usable(dict(operations=[dict(op='set_layout', scene=1, layout='made_up'), dict(op='set_camera', scene=1, camera='still')]))
     assert dropped == 1 and answer['operations'] == [dict(op='set_camera', scene=1, camera='still')]

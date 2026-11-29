@@ -13,11 +13,10 @@ from backend.services.ai import AIConfig, generate_json
 
 from . import catalog
 from .news_ai import normalized, numbers
-from .reel import MAX_SCENES, Anim, ElementStyle, Look, Reel, Scene, Transition
+from .reel import HEADLINE_MAX, HIGHLIGHT_MAX, MAX_SCENES, Anim, ElementStyle, Reel, TextLook, Scene, Transition
 from .writer import GROUNDING, checked_highlight, figure_in, quotations
 
 OPS = ('edit_text', 'style', 'set_reel', 'add_scene', 'remove_scene', 'move_scene')
-URGENT_LOOKS = ('breaking', 'hot', 'pop_art')  # labels of urgency or celebrity are the operator's call
 TEXT_FIELDS = ('headline', 'detail', 'stat', 'attribution', 'highlight')
 
 SYSTEM = f'''You are the director of a short Facebook news reel. The operator tells you what to change; you answer
@@ -29,12 +28,15 @@ story scene. An end scene can only be the last one. Never change, move or remove
 what the instruction asks for; keep everything else as it is. Prefer few operations.
 
 Operations (fields not listed for an operation must be left out or null):
-- edit_text: scene, and any of headline, detail, kind, stat, attribution, highlight. Headlines 3-12 words, detail up to
-  18 words. A stat is one figure exactly as the article gives it; a quote headline is words the article quotes, with
-  attribution naming the speaker. highlight is 1-3 consecutive words copied from that scene's headline, or "".
+- edit_text: scene, and any of headline, detail, kind, stat, attribution, highlight. Every look is headline only:
+  detail is "" (no detail line is drawn). A hook headline runs 10-25 words, other scenes 15-35 words, a breaking_card
+  reel is one scene whose headline runs 40-80 words, and a poster reel is one scene whose first sentence (4-12 words) is
+  its big line, followed by 15-45 words. A stat is one figure exactly as the article gives it; a quote headline is words the article quotes, with
+  attribution naming the speaker. highlight is up to 3 short phrases (1-3 consecutive words each) copied from that scene's headline,
+  separated by " | ", or "".
 - style: scene, and any of entrance_role (headline, detail or lead: the big figure or quote mark) with animation,
   motion, transition, fit.
-- set_reel: look and/or reel_motion. Use the looks breaking, hot or pop_art only when the operator names them.
+- set_reel: look (politics, editorial, breaking_card or poster) and/or reel_motion.
 - add_scene: after (0 = before scene 1), kind (story, stat or quote), headline, detail, highlight. At most {MAX_SCENES} scenes.
 - remove_scene: scene.
 - move_scene: scene, to.
@@ -53,18 +55,18 @@ class Op(BaseModel):
     scene: int | None = Field(default=None, ge=1, le=MAX_SCENES)
     to: int | None = Field(default=None, ge=1, le=MAX_SCENES)
     after: int | None = Field(default=None, ge=0, le=MAX_SCENES)
-    headline: str | None = Field(default=None, max_length=120)
+    headline: str | None = Field(default=None, max_length=HEADLINE_MAX)
     detail: str | None = Field(default=None, max_length=160)
     kind: Literal['story', 'stat', 'quote', 'end'] | None = None
     stat: str | None = Field(default=None, max_length=24)
     attribution: str | None = Field(default=None, max_length=60)
-    highlight: str | None = Field(default=None, max_length=40)
+    highlight: str | None = Field(default=None, max_length=HIGHLIGHT_MAX)
     entrance_role: Literal['headline', 'detail', 'lead'] | None = None
     animation: Anim | None = None
     motion: Literal['zoom_in', 'zoom_out', 'none'] | None = None
     transition: Transition | None = None
     fit: Literal['cover', 'blur'] | None = None
-    look: Look | None = None
+    look: TextLook | None = None
     reel_motion: Literal['auto', 'zoom_in', 'zoom_out', 'none'] | None = None
 
 
@@ -231,9 +233,6 @@ class Editor:
 
     def set_reel(self, op):
         if op.look and op.look != self.reel.look:
-            names = (op.look, catalog.BY_ID[op.look].label)
-            if op.look in URGENT_LOOKS and not any(re.search(rf'\b{re.escape(n.replace("_", " "))}\b', self.request.instruction.replace('_', ' '), re.I) for n in names):
-                raise Rejected(f'The {catalog.BY_ID[op.look].label} look is only used when you ask for it.')
             self.note(None, 'look', self.reel.look, op.look)
             self.reel.look = op.look
         if op.reel_motion and op.reel_motion != self.reel.motion:

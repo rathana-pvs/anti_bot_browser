@@ -3,12 +3,14 @@ import { Profile } from '../types/profile';
 import { BatchPostCreator, CampaignKind } from './BatchPostCreator';
 import type { CreatedReelMedia } from '../types/reelCreator';
 import { PostingQueuePanel } from './PostingQueuePanel';
+import { RetainedPage } from './RetainedPage';
 import { cn } from './ui/cn';
 import { Flame, Radio, Send } from 'lucide-react';
 
 export type PostingSection = 'post' | 'queue';
 
 interface CampaignsPanelProps {
+  active?: boolean;
   /** Post makes new work; Queue shows it running. Each has its own place in the left bar. */
   section: PostingSection;
   onSectionChange: (section: PostingSection) => void;
@@ -31,6 +33,7 @@ const KINDS: { value: CampaignKind; label: string; description: string; icon: Re
 
 export const CampaignsPanel: React.FC<CampaignsPanelProps> = ({
   section,
+  active = true,
   onSectionChange,
   profiles,
   onSelectProfile,
@@ -61,33 +64,37 @@ export const CampaignsPanel: React.FC<CampaignsPanelProps> = ({
   return (
     <div className="flex-1 flex flex-col h-full bg-background overflow-hidden">
       <div className={`min-h-0 flex-1 overflow-hidden p-6 ${section === 'queue' ? '' : 'hidden'}`}>
-        <PostingQueuePanel profiles={profiles} onAttentionChange={setAttention}
-          onWatchProfile={onSelectProfile} onOpenAccount={onOpenAccount} onCreate={() => onSectionChange('post')}
-          focusAccount={queueRequest?.profileId ? { profileId: queueRequest.profileId, executionId: queueRequest.executionId, key: queueRequest.key } : null} />
+        <RetainedPage active={active && section === 'queue'} eager>
+          <PostingQueuePanel active={active && section === 'queue'} profiles={profiles} onAttentionChange={setAttention}
+            onWatchProfile={onSelectProfile} onOpenAccount={onOpenAccount} onCreate={() => onSectionChange('post')}
+            focusAccount={queueRequest?.profileId ? { profileId: queueRequest.profileId, executionId: queueRequest.executionId, key: queueRequest.key } : null} />
+        </RetainedPage>
       </div>
 
       <div className={`flex-1 overflow-y-auto p-6 ${section === 'post' ? '' : 'hidden'}`}>
-        <div className="mx-auto mb-4 max-w-7xl">
-          <div role="radiogroup" aria-label="What to run" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {KINDS.map(option => <button key={option.value} type="button" role="radio" aria-checked={kind === option.value}
-              onClick={() => chooseKind(option.value)}
-              className={cn('flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors',
-                kind === option.value ? 'border-blue-600 bg-blue-950/30 text-white' : 'border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200')}>
-              <span className={kind === option.value ? 'text-blue-300' : 'text-zinc-500'}>{option.icon}</span>
-              <span><span className="block text-xs font-semibold">{option.label}</span><span className="block text-[11px] text-zinc-500">{option.description}</span></span>
-            </button>)}
+        <RetainedPage active={active && section === 'post'}>
+          <div className="mx-auto mb-4 max-w-7xl">
+            <div role="radiogroup" aria-label="What to run" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {KINDS.map(option => <button key={option.value} type="button" role="radio" aria-checked={kind === option.value}
+                onClick={() => chooseKind(option.value)}
+                className={cn('flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors',
+                  kind === option.value ? 'border-blue-600 bg-blue-950/30 text-white' : 'border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200')}>
+                <span className={kind === option.value ? 'text-blue-300' : 'text-zinc-500'}>{option.icon}</span>
+                <span><span className="block text-xs font-semibold">{option.label}</span><span className="block text-[11px] text-zinc-500">{option.description}</span></span>
+              </button>)}
+            </div>
+            <button type="button" onClick={() => chooseKind(kind === 'warmup' ? 'posts' : 'warmup')} aria-pressed={kind === 'warmup'}
+              className={cn('mt-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors',
+                kind === 'warmup' ? 'bg-amber-950/40 text-amber-200 hover:text-amber-100' : 'text-zinc-500 hover:text-zinc-300')}>
+              <Flame className="h-3.5 w-3.5" />
+              {kind === 'warmup' ? 'Warming up without posting · back to posts' : 'Warm up accounts without posting'}
+            </button>
           </div>
-          <button type="button" onClick={() => chooseKind(kind === 'warmup' ? 'posts' : 'warmup')} aria-pressed={kind === 'warmup'}
-            className={cn('mt-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors',
-              kind === 'warmup' ? 'bg-amber-950/40 text-amber-200 hover:text-amber-100' : 'text-zinc-500 hover:text-zinc-300')}>
-            <Flame className="h-3.5 w-3.5" />
-            {kind === 'warmup' ? 'Warming up without posting · back to posts' : 'Warm up accounts without posting'}
-          </button>
-        </div>
-        {/* Each kind keeps its own saved draft and settings, so remount on change. */}
-        <BatchPostCreator key={kind} mode={kind} profiles={profiles} onEditProfile={onEditProfile}
-          onBatchCreated={() => onSectionChange('queue')}
-          incomingReel={kind === (incomingReel?.postType === 'live' ? 'live' : 'posts') ? incomingReel : null} onIncomingReelConsumed={consumeIncomingReel} />
+          {/* Each kind keeps its own saved draft and settings, so remount on change. */}
+          <BatchPostCreator active={active && section === 'post'} key={kind} mode={kind} profiles={profiles} onEditProfile={onEditProfile}
+            onBatchCreated={() => onSectionChange('queue')}
+            incomingReel={kind === (incomingReel?.postType === 'live' ? 'live' : 'posts') ? incomingReel : null} onIncomingReelConsumed={consumeIncomingReel} />
+        </RetainedPage>
       </div>
     </div>
   );

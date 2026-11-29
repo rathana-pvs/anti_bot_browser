@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from .reel import highlight_span
+from .reel import HEADLINE_MAX, HIGHLIGHT_MAX, highlight_phrases, highlight_span
 from backend.services.ai import generate_json
 
 from .news_ai import NewsRequest, SHORT_COPY_SOURCE_CHARS, normalize_hashtags, normalized, numbers, source_fingerprint
@@ -18,30 +18,46 @@ event as happening now. No emoji or special symbols in video text. Write in Engl
 SYSTEM = f'''You are a news editor turning supplied article text into a short Facebook news reel.
 {GROUNDING}
 Return JSON:
-- scenes: exactly scene_count scenes (3 if scene_count is missing). Scene 1 is the HOOK: a punchy headline
-  of 4-10 words that makes people stop scrolling without exaggerating. Following scenes each add one key
-  fact in a headline of 5-12 words. If existing_headlines is given, you are adding scenes to a reel that
+- scenes: exactly scene_count scenes (3 if scene_count is missing). Every scene is headline only: there is no
+  detail line, so the headline carries everything the scene says. Scene 1 is the HOOK: a headline of 10-25 words
+  that makes people stop scrolling without exaggerating. Following scenes each tell one key fact fully, with its
+  who, what and why, in a headline of 15-35 words (one or two short sentences). If existing_headlines is given, you are adding scenes to a reel that
   already has those: write NO hook, continue the story, and never repeat a fact they already cover.
-  detail is an optional supporting line of up to 18 words. Every scene needs source_quote: a verbatim
+  detail is always empty. Every scene needs source_quote: a verbatim
   passage from the article (12+ characters) that supports it.
   Each scene has a kind. Scene 1 is always story. Use at most one stat and one quote per reel, and only when
   the article supports them; when it has a clear key figure or a strong direct quotation, use it for one of
   scenes 2 onward rather than writing another story scene:
-  - story: headline and detail as above.
+  - story: a headline as above.
   - stat: the scene's point is one specific figure. stat is that figure exactly as the article gives it (up to
     12 characters), in digits ("7-2", "$1.2bn", "300,000") or in words when the article writes it that way ("three",
-    "half", "a dozen", "one in five"); headline is a short label of 3-8 words saying what it counts.
+    "half", "a dozen", "one in five"); headline of 8-25 words says what it counts and why it matters.
   - quote: the article contains a direct quotation worth hearing, inside quotation marks. headline is the quoted words
-    copied exactly (no quotation marks, up to 110 characters); attribution is the speaker's name and role as the article
+    copied exactly (no quotation marks, up to 300 characters); attribution is the speaker's name and role as the article
     gives them. Reported speech ("she said the bridge would stay closed") is not a quotation: never make it a quote.
-  highlight: 1-3 consecutive words copied exactly from that scene's headline that carry the news (a number, a
-  name, the key action). Never the whole headline; empty if nothing stands out.
+  highlight: up to 3 short phrases (1-3 consecutive words each) copied exactly from that scene's headline that carry
+  the news (a number, a name, the key action), separated by " | ". Never the whole headline; empty if nothing stands out.
 - end_card: always give one unless existing_headlines is given; then null. A closing card in the goal's spirit:
-  headline of at most 12 words, optional detail of at most 14 words, and a highlight as above.
+  headline of 8-25 words, detail empty, and a highlight as above.
 - hook_alternatives: exactly 2 other hook headlines for scene 1 in different styles (question, number,
   consequence), each fully supported by the article. Empty when existing_headlines is given.
-- look: breaking (urgent developing news), hot (trending or viral), politics (political news and analysis), wire (straight factual report), editorial
-  (explainer or analysis), pop_art (trending or entertainment news about one clear person) or clean (neutral update). Use clean, politics, wire or editorial unless the operator requested another look.
+- look: politics (political news, hard news and analysis) or editorial (explainers, features and calm updates).
+  Choose breaking_card or poster only when operator_look asks for it.
+- When operator_look is breaking_card the reel is ONE card that must work as a still photo post: write exactly one
+  scene (kind story) whose headline is the whole card: 40-80 words in several short sentences that tell the story
+  as fully as the article allows (what happened, who said what, the stakes), ending with a neutral open question when
+  the goal is engage. Every claim keeps its attribution as the article gives
+  it; never put words in a named person's mouth that the article does not quote them saying, and never present a
+  disputed claim or an opinion as fact. highlight is up to 3 short phrases (1-3 words each) copied exactly from the
+  headline, separated by " | ". detail is empty, end_card is null and hook_alternatives are 2 other full card headlines.
+- When operator_look is poster the reel is ONE poster card, written like the breaking_card above (one story or quote
+  scene, the same attribution rules, highlight, detail, end_card and hook_alternatives) except for its shape, which
+  must fit the poster exactly: the headline is EXACTLY TWO sentences. The first is the big line: 3-8 words, at most 40
+  characters, punchy, carrying the news on its own and ending with . ! or ?. The second is the smaller line under it:
+  ONE sentence of 6-16 words, at most 95 characters, giving the context or the stakes. When the article directly quotes
+  someone with a strong two-sentence line, make the scene a quote: the headline is their words copied exactly and the
+  attribution names them; never shorten, merge or improve a quotation. This shape also applies to a rewrite when
+  operator_look is poster.
 - post_caption: only when write_caption is true; a readable Facebook caption of 60-130 words in short
   paragraphs with attribution; no URLs. Otherwise an empty string.
 - hashtags: up to 5, no emoji; empty unless write_caption is true.
@@ -58,14 +74,14 @@ The operator's goal decides how the hook, scenes and caption are written:
   exaggerated. Scenes tease the key facts but leave the explanation, reasons and next steps to the article. The
   caption is 40-90 words and ends by telling readers the full story is in the first comment. comment_lead is
   one line of at most 120 characters for that comment, promising what the article adds; it contains no URL.
-  The end card headline tells viewers the full story is in the first comment; its detail says what they will learn.
+  The end card headline tells viewers the full story is in the first comment and what they will learn there.
 If the text is a login page, paywall, error page or has no substantive news, return an empty object.
 
 When rewrite_kind is given, the operator is rewriting ONE scene of a finished reel; existing_headlines are the
 other scenes, which must not be repeated, and replacing is the text being replaced (write something better
 suited, not a copy). Return no hook_alternatives, no caption and no hashtags.
 - rewrite_kind story, stat or quote: scenes holds exactly one scene of that kind, even when rewrite_position is 1.
-  Position 1 is the reel's hook: keep its headline short and punchy (4-10 words). If the article has no figure worth a stat scene, or no direct quotation
+  Position 1 is the reel's hook: 10-25 words that stop the scroll. If the article has no figure worth a stat scene, or no direct quotation
   for a quote scene, return scenes as an empty list rather than inventing or paraphrasing one.
 - rewrite_kind end: end_card holds the closing card in the goal's spirit; scenes holds one story scene that is
   ignored.'''
@@ -101,20 +117,20 @@ def asks_for(*fields):
 
 class SceneCopy(BaseModel):
     model_config = ConfigDict(extra='forbid', json_schema_extra=asks_for('detail', 'kind', 'stat', 'attribution', 'highlight'))
-    headline: str = Field(min_length=3, max_length=110)
+    headline: str = Field(min_length=3, max_length=HEADLINE_MAX)
     detail: str = Field(default='', max_length=150)
     source_quote: str = Field(min_length=12, max_length=500)
     kind: Literal['story', 'stat', 'quote'] = 'story'
     stat: str = Field(default='', max_length=24)
     attribution: str = Field(default='', max_length=60)
-    highlight: str = Field(default='', max_length=40)
+    highlight: str = Field(default='', max_length=HIGHLIGHT_MAX)
 
 
 class EndCopy(BaseModel):
     model_config = ConfigDict(extra='forbid', json_schema_extra=asks_for('detail', 'highlight'))
-    headline: str = Field(min_length=3, max_length=90)
+    headline: str = Field(min_length=3, max_length=240)
     detail: str = Field(default='', max_length=120)
-    highlight: str = Field(default='', max_length=40)
+    highlight: str = Field(default='', max_length=HIGHLIGHT_MAX)
 
 
 class ReelCopy(BaseModel):
@@ -123,7 +139,7 @@ class ReelCopy(BaseModel):
     scenes: list[SceneCopy] = Field(min_length=1, max_length=8)
     end_card: EndCopy | None = None
     hook_alternatives: list[str] = Field(default_factory=list, max_length=3)
-    look: Literal['breaking', 'hot', 'politics', 'clean', 'wire', 'editorial', 'pop_art'] = 'clean'
+    look: Literal['politics', 'editorial', 'breaking_card', 'poster'] = 'editorial'
     post_caption: str = Field(default='', max_length=4000)
     comment_lead: str = Field(default='', max_length=160)
     hashtags: list[str] = Field(default_factory=list, max_length=5)
@@ -138,7 +154,7 @@ class ReelCopy(BaseModel):
     def clean_hooks(cls, value):
         if not isinstance(value, list):
             return []
-        return [h.strip() for h in value if isinstance(h, str) and 3 <= len(h.strip()) <= 110][:3]
+        return [h.strip() for h in value if isinstance(h, str) and 3 <= len(h.strip()) <= HEADLINE_MAX][:3]
 
 
 class CaptionCopy(BaseModel):
@@ -160,11 +176,11 @@ class HooksCopy(BaseModel):
     @field_validator('hooks', mode='before')
     @classmethod
     def clean_hooks(cls, value):
-        return [h.strip() for h in value if isinstance(h, str) and 3 <= len(h.strip()) <= 110] if isinstance(value, list) else []
+        return [h.strip() for h in value if isinstance(h, str) and 3 <= len(h.strip()) <= HEADLINE_MAX] if isinstance(value, list) else []
 
 
 class WriteRequest(NewsRequest):
-    look: Literal['auto', 'breaking', 'hot', 'politics', 'clean', 'wire', 'editorial', 'pop_art'] = 'auto'
+    look: Literal['auto', 'politics', 'editorial', 'breaking_card', 'poster'] = 'auto'
     scenes: int | None = Field(default=None, ge=1, le=8)  # one scene per uploaded photo
     existing: list[str] = Field(default_factory=list, max_length=8)  # headlines already in the reel
     caption: bool = False  # the post caption is written only when asked for
@@ -176,6 +192,11 @@ class WriteRequest(NewsRequest):
     position: int = Field(default=1, ge=1, le=8)        # the rewritten scene's place in the reel, 1 = the hook
     replacing: str = Field(default='', max_length=300)  # its current text, so the new one is not a copy
 
+    @property
+    def card(self):
+        """A breaking card: one long headline that is the whole reel, not a story told over scenes."""
+        return self.look in ('breaking_card', 'poster') and not self.rewrite and not self.existing and not self.part
+
     def provider_context(self):
         if self.part:
             return dict(text=self.text[:SHORT_COPY_SOURCE_CHARS], source_title=self.source_title, publisher=self.publisher, goal=self.goal,
@@ -183,7 +204,7 @@ class WriteRequest(NewsRequest):
         context = dict(text=self.text, source_url=self.source_url, source_title=self.source_title,
                        publisher=self.publisher, language=self.language,
                        operator_look=None if self.look == 'auto' else self.look,
-                       scene_count=self.scenes or (None if self.existing else 3),
+                       scene_count=1 if self.card else self.scenes or (None if self.existing else 3),
                        existing_headlines=self.existing or None, write_caption=self.caption, goal=self.goal)
         if self.rewrite:
             context.update(scene_count=1, rewrite_kind=self.rewrite, rewrite_position=self.position, replacing=self.replacing or None)
@@ -207,9 +228,10 @@ ABSENT = {'stat': 'This article has no numbers, so it has nothing for a Figure s
 
 
 def checked_highlight(headline, phrase):
-    """Keep the highlight only when it is part of the headline, and not all of it."""
-    span = highlight_span(headline, phrase)
-    return phrase if span and span[1] - span[0] < len(' '.join(headline.split())) else ''
+    """Keep each highlighted phrase only when it is part of the headline, and not all of it; at most three."""
+    whole = len(' '.join(headline.split()))
+    kept = [p for p in highlight_phrases(phrase) if (span := highlight_span(headline, p)) and span[1] - span[0] < whole][:3]
+    return ' | '.join(kept)
 
 
 NUMBER_WORDS = frozenset('''one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen
@@ -271,7 +293,7 @@ def check(copy, request):
             if not copy.end_card:
                 raise Ungrounded('The AI wrote no end card.')
             copy.scenes = []
-    wanted = 1 if request.rewrite in ('story', 'stat', 'quote') else request.scenes
+    wanted = 1 if request.rewrite in ('story', 'stat', 'quote') or request.card else request.scenes
     if wanted and len(copy.scenes) < wanted:
         raise Ungrounded('The AI wrote too few scenes.')
     del copy.scenes[wanted or len(copy.scenes):]
@@ -282,8 +304,12 @@ def check(copy, request):
         settle_kind(scene, facts, hook=index == 0 and not request.rewrite, quoted=quoted)  # a type the operator chose stands
         if request.rewrite and scene.kind != request.rewrite:
             raise Unsupported(MISSING[request.rewrite])
-    if request.existing and request.rewrite != 'end':
+    if (request.existing and request.rewrite != 'end') or request.card:
         copy.end_card = None
+    for scene in copy.scenes:  # every look is headline only
+        scene.detail = ''
+    if copy.end_card:
+        copy.end_card.detail = ''
     if request.rewrite:  # a rewrite that repeats another scene is no rewrite
         others = {normalized(h).strip(' ?.!') for h in request.existing}
         new = copy.end_card.headline if request.rewrite == 'end' else copy.scenes[0].headline
@@ -298,8 +324,10 @@ def check(copy, request):
         raise Ungrounded('The draft used numbers that are not in the article.')
     if re.search(r'https?://|www\.', written, re.I):
         raise Ungrounded('The draft contained a link.')
-    # Urgency labels are the operator's decision, never the model's.
-    copy.look = request.look if request.look != 'auto' else copy.look if copy.look in ('politics', 'clean', 'wire', 'editorial') else 'clean'
+    if request.look != 'auto':
+        copy.look = request.look
+    elif copy.look in ('breaking_card', 'poster'):  # a card is the operator's choice; a reel written as scenes is not one
+        copy.look = 'politics'
     return copy
 
 
@@ -347,7 +375,7 @@ def write_part(request, provider=None, attempts=2):
         except (Ungrounded, ValidationError):
             if attempt + 1 == attempts:
                 raise ValueError('The AI could not write this from the article. Try again.') from None
-    return dict(look=request.look if request.look != 'auto' else 'clean', scenes=[], end=None, source_label=request.publisher[:90], model=request.model,
+    return dict(look=request.look if request.look != 'auto' else 'editorial', scenes=[], end=None, source_label=request.publisher[:90], model=request.model,
                 source_fingerprint=source_fingerprint(request.text, request.source_url, request.language), **words)
 
 

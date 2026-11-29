@@ -11,8 +11,8 @@ from PIL import Image
 from pydantic import ValidationError
 
 from backend.routers import reel_creator as router
-from backend.services.reel_creator.reel import LOOKS, Reel, Scene
-from backend.services.reel_creator.renderer import OPENING_COVER_HOLD, OPENING_COVER_SECONDS, Plan
+from backend.services.reel_creator.reel import LOOKS, TEXT_LOOKS, Inset, Reel, Scene
+from backend.services.reel_creator.renderer import OPENING_COVER_HOLD, OPENING_COVER_SECONDS, POSTER_BANNER, Plan
 from backend.services.reel_creator.service import ReelCreator
 from backend.services.reel_creator.store import Conflict
 from backend.services.reel_creator.writer import WriteRequest, write_reel
@@ -37,7 +37,7 @@ def creator(tmp_path):
 @pytest.fixture
 def reel(creator):
     asset = creator.import_asset(image_bytes(), '../news.png', 'image')
-    return Reel(look='breaking', brand='LOCAL NEWS', source='City Wire', scenes=[
+    return Reel(look='politics', brand='LOCAL NEWS', source='City Wire', scenes=[
         Scene(headline='Flood relief plan approved for three provinces', detail='Payments begin next week.',
               image_id=asset['id'], seconds=3),
         Scene(headline='Council vote was 7 to 2', seconds=2)])
@@ -55,7 +55,7 @@ def test_reel_defaults_come_from_the_look():
     for name, look in LOOKS.items():
         value = Reel(look=name)
         assert value.tag_text == look['tag'] and value.accent_color == look['accent']
-    custom = Reel(look='hot', tag='', accent='#ABCDEF')
+    custom = Reel(look='politics', tag='', accent='#ABCDEF')
     assert custom.tag_text == '' and custom.accent_color == '#abcdef'
 
 
@@ -72,6 +72,7 @@ def test_reel_rejects_bad_input():
         Reel(ratio='1:1')
     with pytest.raises(ValidationError):
         Reel(music='nonsense')
+    assert Reel(music='washington_watch').music == 'auto'  # a retired built-in track opens as the look's music
     with pytest.raises(ValidationError):
         Reel(music='custom')  # a custom track needs its file
     with pytest.raises(ValidationError):
@@ -82,27 +83,12 @@ def test_reel_rejects_bad_input():
 
 # --- renderer -------------------------------------------------------------
 
-@pytest.mark.parametrize('ratio', ['9:16', '4:5'])
-def test_hot_headline_with_no_room_under_subject_moves_up_instead_of_failing(ratio, creator, reel):
-    reel.look, reel.ratio = 'hot', ratio
-    reel.scenes[0].headline = 'Iran reports fires on tankers and captured US drones'
-    reel.scenes[0].detail = 'The IRGC says two oil tankers and a tugboat caught fire in the Strait of Hormuz.'
-    reel.scenes[0].focal_x = .436
-    images, logo, _ = creator.validate_assets(reel)
-    plan = Plan(reel, 1080, images, logo)
-    assert max(e.y + e.tile.height for e in plan.scene_elements[0]) <= plan.px(plan.limit)
 
 
-def test_hot_text_too_long_for_the_full_frame_still_fails(creator, reel):
-    reel.look = 'hot'
-    reel.scenes[0].headline = ' '.join(['Unbreakablewordsthatneverfitonline'] * 8)
-    reel.scenes[0].focal_x = .436
-    with pytest.raises(ValueError, match='too long'):
-        creator.validate_assets(reel)
 
 
 @pytest.mark.parametrize('ratio', ['9:16', '4:5'])
-@pytest.mark.parametrize('look', list(LOOKS))
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
 def test_every_look_renders_in_both_ratios(look, ratio, creator, reel):
     reel.look, reel.ratio = look, ratio
     reel.scenes.append(Scene(headline='Café owners’ “résumé” — naïve plan?', detail='Münich & São Paulo: 50% growth', seconds=3))
@@ -125,7 +111,7 @@ def test_text_animates_in_and_progress_advances(creator, reel):
 
 
 @pytest.mark.parametrize('ratio', ['9:16', '4:5'])
-@pytest.mark.parametrize('look', list(LOOKS))
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
 def test_first_frame_is_three_second_still_and_remaining_frames_are_unchanged(look, ratio, creator, reel):
     reel.look, reel.ratio = look, ratio
     reel.scenes[0].seconds = 2  # shortest scene must still have a stable opening and a transition
@@ -177,7 +163,7 @@ def copy(**changes):
                      source_quote='voted 7 to 2 on Tuesday to approve a new flood relief plan'),
                 dict(headline='Payments start next week', source_quote='payments will begin next week')],
         hook_alternatives=['Who gets flood relief money?', 'Three provinces get help'],
-        look='breaking', post_caption='The council approved a flood relief plan. ' * 3, hashtags=['#Flood', 'relief'])
+        look='politics', post_caption='The council approved a flood relief plan. ' * 3, hashtags=['#Flood', 'relief'])
     value.update(changes)
     return value
 
@@ -188,9 +174,9 @@ def test_writer_returns_hooks_scenes_and_caption_with_source():
     assert result['scenes'][1]['headline'] == 'Payments start next week'
     assert 'http' not in result['caption'] and '#Flood' in result['caption']      # links never ride in the caption
     assert result['comment'] == ''                                                  # engage reels have no link comment
-    # Urgency labels are the operator's choice; the model asked for breaking but none was requested.
-    assert result['look'] == 'clean'
-    assert write_reel(request(look='hot'), provider=lambda r: copy())['look'] == 'hot'
+    # The model's look stands unless the operator chose one.
+    assert result['look'] == 'politics'
+    assert write_reel(request(look='editorial'), provider=lambda r: copy())['look'] == 'editorial'
     # The caption is only written on request; scenes and hooks never wait for it.
     plain = write_reel(request(), provider=lambda r: copy())
     assert plain['caption'] == '' and plain['scenes']
@@ -394,7 +380,7 @@ def test_api_draft_roundtrip_and_conflict(client, reel):
     assert client.put(f'/api/reel-creator/drafts/{"b" * 32}', json=body).json()['revision'] == 1
     assert client.put(f'/api/reel-creator/drafts/{"b" * 32}', json=body).status_code == 409
     saved = client.get('/api/reel-creator/drafts').json()[0]
-    assert saved['reel']['look'] == 'breaking' and saved['goal'] == 'readmore' and saved['comment'].endswith('example.com')
+    assert saved['reel']['look'] == 'politics' and saved['goal'] == 'readmore' and saved['comment'].endswith('example.com')
     assert saved['source_title'] == 'Flood plan' and saved['source_publisher'] == 'City Wire'
     assert client.delete(f'/api/reel-creator/drafts/{"b" * 32}').status_code == 200
     assert client.get('/api/reel-creator/drafts').json() == []
@@ -415,30 +401,29 @@ def test_each_look_has_its_own_layout(creator, reel):
     reel.scenes = reel.scenes[:1]
     images, logo, _ = creator.validate_assets(reel)
     plans = {}
-    for look in LOOKS:
+    for look in TEXT_LOOKS:
         reel.look = look
         plans[look] = Plan(reel, 360, images, logo)
-    assert plans['politics'].rect[3] < plans['politics'].H * .6 and plans['politics'].page   # photo above a solid panel
-    assert plans['clean'].rect[0] > 0 and plans['clean'].mask is not None            # inset rounded card
-    assert plans['breaking'].rect[:4] == (0, 0, 360, 640) == plans['hot'].rect[:4]  # full bleed
-    assert any(e.anim == 'marquee' for e in plans['breaking'].global_elements)       # ticker
-    assert not any(e.anim == 'marquee' for p in ('hot', 'politics', 'clean') for e in plans[p].global_elements)
-    ys = {look: min(e.y for e in plans[look].scene_elements[0] if e.tile.width > 40) for look in LOOKS}
-    assert ys['hot'] < ys['breaking'] and ys['hot'] < ys['clean']                      # hot puts its headline up top
-    frames = {look: plans[look].frame(plans[look].settled(0)).tobytes() for look in LOOKS}
-    assert len(set(frames.values())) == len(LOOKS) == 7
-    editorial = plans['editorial']
+    assert set(LOOKS) == {'politics', 'editorial', 'breaking_card', 'poster', 'image'}
+    politics, editorial, card, poster = plans['politics'], plans['editorial'], plans['breaking_card'], plans['poster']
+    x0, y0, rw, rh, _ = poster.rect                                                               # a card inside the frame
+    assert x0 > 0 and y0 > 0 and x0 + rw < poster.W and y0 + rh < poster.H
+    assert any(e.role == 'label' for e in poster.scene_elements[0])
+    assert card.rect[1] == 0 and card.page == (0, 0, 0)                                          # photo fading into black
+    assert any(e.rule for e in card.scene_elements[0]) and any(e.role == 'label' for e in card.scene_elements[0])
+    assert politics.rect[1] == 0 and politics.rect[3] < politics.H * .6 and politics.page    # photo above a solid panel
     assert editorial.page and editorial.rect[1] > editorial.H * .4 and editorial.rect[3] < editorial.H * .6   # photo across the bottom
-    text_y = min(e.y for e in editorial.scene_elements[0])
-    assert text_y < editorial.rect[1]                                                                         # headline above the photo
-    assert plans['wire'].rect[:4] == (0, 0, 360, 640)                                                         # photo under a kicker block
+    assert min(e.y for e in editorial.scene_elements[0]) < editorial.rect[1]                     # headline above the photo
+    assert not any(e.anim == 'marquee' for p in plans.values() for e in p.global_elements)       # no ticker
+    frames = {look: plans[look].frame(plans[look].settled(0)).tobytes() for look in TEXT_LOOKS}
+    assert len(set(frames.values())) == len(TEXT_LOOKS)
 
 
-@pytest.mark.parametrize('look', list(LOOKS))
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
 def test_layout_adapts_to_ratio_and_keeps_text_inside_the_safe_area(look, creator, reel):
     reel.look = look
     images, logo, _ = creator.validate_assets(reel)
-    for ratio, bottom_margin in (('9:16', 380), ('4:5', 100)):
+    for ratio, bottom_margin in (('9:16', 380), ('4:5', 100), ('2:3', 100)):
         reel.ratio = ratio
         plan = Plan(reel, 360, images, logo)
         limit = plan.px(plan.DH - bottom_margin)
@@ -452,19 +437,19 @@ def test_layout_adapts_to_ratio_and_keeps_text_inside_the_safe_area(look, creato
 
 
 @pytest.mark.parametrize('ratio', ['9:16', '4:5'])
-@pytest.mark.parametrize('look', list(LOOKS))
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
 def test_longest_allowed_text_fits_every_look_and_ratio(look, ratio):
     value = Reel(look=look, ratio=ratio, tag='BREAKING NEWS', source='A long publisher name here', brand='Brand',
                  scenes=[Scene(headline=('Headline words ' * 8)[:120].strip(), detail=('detail words ' * 13)[:160].strip())])
     Plan(value, 360, {}, None)
 
 
-@pytest.mark.parametrize('look', list(LOOKS))
-def test_reels_text_keeps_clear_of_the_button_column(look, creator, reel):
-    """On 9:16 the like, comment and share buttons cover the right edge; text panels may run under them, text may not."""
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
+def test_text_runs_the_full_width_with_even_margins(look, creator, reel):
+    """Text keeps the same small margin on both sides on every ratio, 9:16 included."""
     reel.look = look
     images, logo, _ = creator.validate_assets(reel)
-    for ratio, right in (('9:16', 150), ('4:5', 64)):
+    for ratio, right in (('9:16', 64), ('4:5', 64)):
         reel.ratio = ratio
         plan = Plan(reel, 1080, images, logo)
         for element in plan.scene_elements[0]:
@@ -475,7 +460,8 @@ def test_reels_text_keeps_clear_of_the_button_column(look, creator, reel):
 def test_each_look_sets_its_own_display_face():
     from backend.services.reel_creator.renderer import TYPE
     from backend.services.reel_creator.typeset import FACES, FONTS
-    assert {TYPE[look]['head'][0] for look in LOOKS} >= {'display', 'condensed', 'serif', 'bold'}
+    assert {TYPE[look]['head'][0] for look in LOOKS} == {'condensed', 'serif', 'display'}
+    assert set(TYPE) == set(LOOKS)
     assert all((FONTS / name).is_file() for name in FACES.values())
     for look in LOOKS:
         assert TYPE[look]['detail'][2] >= 34                # the smallest detail text stays readable on a phone
@@ -488,7 +474,7 @@ def test_display_face_hands_missing_characters_to_noto():
     Plan(Reel(look='hot', scenes=[Scene(headline='λ is drawn in Noto')]), 360, {}, None).frame(1)
 
 
-@pytest.mark.parametrize('look', ['politics', 'clean', 'editorial'])
+@pytest.mark.parametrize('look', ['politics', 'editorial'])
 def test_photo_takes_the_room_short_text_leaves(look):
     value = Reel(look=look, scenes=[Scene(headline='Vote passes', backdrop='#334455'),   # a color keeps the photo frame
                                    Scene(headline='Council approves a flood relief plan for three provinces after a long debate',
@@ -509,11 +495,11 @@ def test_blur_fill_shows_the_whole_photo(creator):
     images = {asset['id']: creator.asset_path(asset['id'], 'image')}
 
     def edges(fit):
-        value = Reel(look='breaking', motion='none', scenes=[Scene(headline='Vote', image_id=asset['id'], fit=fit)])
+        value = Reel(look='politics', motion='none', scenes=[Scene(headline='Vote', image_id=asset['id'], fit=fit)])
         frame = Plan(value, 360, images, None).background(0, 1)
         colors = {frame.getpixel((x, y)) for x in range(frame.width) for y in range(0, frame.height, 8)}
         return any(r > 200 and g < 60 and b < 60 for r, g, b in colors), any(b > 200 and r < 60 and g < 60 for r, g, b in colors)
-    assert edges('cover') == (False, False)                  # a 16:9 photo loses both sides at 9:16
+    assert edges('cover') == (False, False)                  # a 16:9 photo loses both sides in the photo panel
     assert edges('blur') == (True, True)                     # blur fill keeps the whole width
     with pytest.raises(ValidationError):
         Scene(fit='stretch')
@@ -568,10 +554,10 @@ def test_uploaded_music_is_checked_then_used(creator, reel):
 
 def test_music_endpoints(client):
     tracks = client.get('/api/reel-creator/capabilities').json()['music']
-    assert len(tracks) == 9 and {'id', 'name', 'description', 'duration'} <= set(tracks[0])
+    assert len(tracks) == 4 and {'id', 'name', 'description', 'duration'} <= set(tracks[0])
     assert client.get(f'/api/reel-creator/music/{tracks[0]["id"]}/preview').headers['content-type'] == 'audio/wav'
     assert client.get('/api/reel-creator/music/unknown/preview').status_code == 400
-    assert client.get('/api/reel-creator/capabilities').json()['ratios'] == ['9:16', '4:5']
+    assert client.get('/api/reel-creator/capabilities').json()['ratios'] == ['9:16', '4:5', '2:3']
 
 
 # --- scene count follows photos -------------------------------------------
@@ -602,7 +588,7 @@ def test_writer_adds_scenes_that_continue_an_existing_reel():
 
 def test_old_story_drafts_open_as_politics():
     assert Reel.model_validate({'look': 'story'}).look == 'politics'
-    assert LOOKS['politics']['tag'] == 'POLITICS' and 'story' not in LOOKS
+    assert LOOKS['politics']['tag'] == 'BREAKING NEWS' and 'story' not in LOOKS
 
 
 def test_photo_zoom_follows_the_motion_setting(creator, reel):
@@ -621,23 +607,14 @@ def test_photo_zoom_follows_the_motion_setting(creator, reel):
     assert zoom_in.background(0, 0).tobytes() == zoom_out.background(0, zoom_out.lengths[0]).tobytes()
 
 
-def test_brand_is_one_wide_line_and_clears_the_live_badge(creator, reel):
-    reel.look, reel.brand = 'breaking', 'A very long news organisation name that keeps going well past the edge of the screen'
+def test_brand_is_one_wide_line(creator, reel):
+    reel.brand = 'A very long news organisation name that keeps going well past the edge of the screen'
     images, logo, _ = creator.validate_assets(reel)
-    unbadged = Plan(reel, 1080, images, logo)
-    assert not any(e.anim == 'blink' for e in unbadged.global_elements)   # LIVE is only for coverage marked live
-    assert any(e.anim == 'marquee' for e in unbadged.global_elements)     # the ticker stays
-    reel.live = True
-    plan = Plan(reel, 1080, images, logo)
-    brand = next(e for e in plan.global_elements if e.anim == 'rise')
-    badge = next(e for e in plan.global_elements if e.anim == 'pop' and e.tile.width < 400 and e.x > 500)
-    assert brand.x + brand.tile.width <= badge.x                       # never under the badge
-    wide = next(e for e in unbadged.global_elements if e.anim == 'rise')
-    assert wide.tile.width > brand.tile.width                            # without the badge the brand gets its room
-    reel.look, reel.brand = 'clean', 'Short name'
-    plain = Plan(reel, 1080, images, logo)
-    short = next(e for e in plain.global_elements if e.anim == 'rise')
-    assert short.tile.height > brand.tile.height * .95                  # short names get the larger type
+    long = next(e for e in Plan(reel, 1080, images, logo).global_elements if e.anim == 'rise')
+    assert long.x + long.tile.width <= 1080 - 56 * 1080 // 1080 + 8                 # one line that stops at the margin
+    reel.look, reel.brand = 'editorial', 'Short name'
+    short = next(e for e in Plan(reel, 1080, images, logo).global_elements if e.anim == 'rise')
+    assert short.tile.height > long.tile.height * .95                  # short names get the larger type
     assert short.tile.width < 700
 
 
@@ -670,21 +647,6 @@ def test_cover_endpoint(client, creator, reel):
     job = wait(creator, creator.enqueue(RenderInput(request_id='7' * 32, reel=reel, kind='preview'))['id'])
     assert client.get(f'/api/reel-creator/jobs/{job["id"]}/thumbnail').headers['content-type'] == 'image/jpeg'
     assert client.get(f'/api/reel-creator/jobs/{"0" * 32}/thumbnail').status_code == 404
-
-
-def test_wire_and_editorial_show_source_and_date_but_other_looks_stay_quiet(creator, reel):
-    reel.scenes = reel.scenes[:1]
-    reel.dateline, reel.source = 'Oct 25, 2026', 'City Wire'
-    images, logo, _ = creator.validate_assets(reel)
-
-    def line_count(look):
-        return len(Plan(reel.model_copy(update=dict(look=look)), 360, images, logo).scene_elements[0])
-    # wire: rule + kicker + credit + headline lines + detail lines; without a date the credit is the source alone
-    with_date = line_count('wire')
-    reel.dateline = ''
-    assert line_count('wire') == with_date                  # the credit line remains (source), date just leaves it
-    reel.source = ''
-    assert line_count('wire') == with_date - 1              # no source and no date: no credit line
 
 
 def test_editorial_deck_is_serif_and_falls_back_for_glyphs_the_serif_lacks(creator):
@@ -812,14 +774,24 @@ def test_highlight_spans_whole_words_across_wrapped_lines():
     assert highlight_span('Council approves  flood relief', 'FLOOD relief') == (17, 29)
     assert highlight_span('The vote was 72 to 2', '2') == (19, 20)                  # not the 2 inside 72
     assert highlight_span('Council approves', 'approve') is None
-    plan = Plan(Reel(look='clean', scenes=[Scene(headline='Council approves flood relief for three provinces',
+    plan = Plan(Reel(look='editorial', scenes=[Scene(headline='Council approves flood relief for three provinces',
                                                  highlight='flood relief for three')]), 360, {}, None)
     plan._scene = plan.reel.scenes[0]
     marked = plan._highlights(['Council approves flood', 'relief for three', 'provinces'])
-    assert marked == [(17, 22), (0, 16), None]
+    assert marked == [[(17, 22)], [(0, 16)], None]
+    plan = Plan(Reel(look='breaking_card', scenes=[Scene(headline='Paper straws stayed while a forest went for a data center',
+                                                     highlight='paper straws | a forest | missing')]), 360, {}, None)
+    plan._scene = plan.reel.scenes[0]
+    assert plan._highlights(['PAPER STRAWS STAYED WHILE A', 'FOREST WENT']) == [[(0, 12), (26, 27)], [(0, 6)]]
 
 
-@pytest.mark.parametrize('look', list(LOOKS))
+def test_highlight_takes_up_to_three_phrases():
+    assert Scene(headline='a b c', highlight='a|b').highlight == 'a | b'
+    with pytest.raises(ValueError, match='three'):
+        Scene(headline='a b c d', highlight='a | b | c | d')
+
+
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
 def test_stat_quote_and_end_scenes_render_in_every_look(look):
     value = Reel(look=look, scenes=[
         Scene(headline='Council approves flood relief', highlight='flood relief'),
@@ -831,7 +803,7 @@ def test_stat_quote_and_end_scenes_render_in_every_look(look):
         plan.frame(plan.settled(index))
     elements = plan.scene_elements[1]
     figure = max((e for e in elements if e.anim == 'pop'), key=lambda e: e.tile.height)
-    lines = [e for e in elements if e.anim in ('rise', 'fade') and plan.px(20) < e.tile.width < plan.W * .95]   # headline lines, not straps
+    lines = [e for e in elements if e.anim in ('rise', 'fade', 'words') and plan.px(20) < e.tile.width < plan.W * .95]   # headline lines, not straps
     assert figure.tile.height > max(e.tile.height for e in lines)               # the figure is the biggest type on the card
     highlighted = Plan(value, 360, {}, None).frame(plan.settled(0)).tobytes()
     plain = Plan(value.model_copy(update=dict(scenes=[value.scenes[0].model_copy(update=dict(highlight=''))])), 360, {}, None)
@@ -845,7 +817,7 @@ def test_highlight_missing_from_the_headline_is_ignored():
 
 
 def test_an_end_card_without_a_photo_is_the_page_itself():
-    plan = Plan(Reel(look='clean', scenes=[Scene(headline='Vote passes', backdrop='#334455'), Scene(kind='end', headline='Agree?')]), 360, {}, None)
+    plan = Plan(Reel(look='editorial', scenes=[Scene(headline='Vote passes', backdrop='#334455'), Scene(kind='end', headline='Agree?')]), 360, {}, None)
     assert plan.rects[1][3] == 0 and plan.rects[0][3] > 0
     assert plan.background(1, 1).getpixel((180, 300)) == plan.page
 
@@ -864,34 +836,10 @@ def test_gemini_is_asked_for_scene_kinds_highlights_and_the_end_card():
     assert ReelCopy.model_validate(dict(scenes=[dict(headline='Vote passes', source_quote='voted 7 to 2 on Tuesday')])).end_card is None
 
 
-@pytest.mark.parametrize('ratio', ['9:16', '4:5'])
-def test_pop_art_preserves_cutout_and_draws_halftone_halo_outline_and_no_byline(creator, ratio):
-    from PIL import ImageDraw
-    photo = Image.new('RGBA', (400, 600))
-    ImageDraw.Draw(photo).rectangle((100, 50, 300, 599), fill=(230, 60, 40, 255))
-    data = io.BytesIO()
-    photo.save(data, 'PNG')
-    asset = creator.import_asset(data.getvalue(), 'portrait.png', 'image')
-    path = creator.asset_path(asset['id'], 'image')
-    with Image.open(path) as saved:
-        assert saved.mode == 'RGBA' and saved.getpixel((0, 0))[3] == 0
-    value = Reel(look='pop_art', ratio=ratio, motion='none', show_progress=False, brand='Daily News',
-                 source='Must not appear as a footer', scenes=[Scene(headline='Technology changes the workplace', image_id=asset['id'])])
-    plan = Plan(value, 540, {asset['id']: path})
-    background = plan._base(0)
-    colors = set(background.getdata())
-    assert {(17, 17, 17), (204, 255, 0), (255, 255, 255)} <= colors    # halftone page, accent halo, white outline
-    # The portrait keeps its own color, while its transparent surroundings show the design.
-    assert background.getpixel((background.width // 2, round(background.height * .7))) == (230, 60, 40)
-    assert [e.role for e in plan.global_elements] == ['brand']           # the centered brand pill only
-    assert any(e.role == 'label' for e in plan.scene_elements[0])        # the label rides the seam
-    frame = plan.frame(plan.settled(0))
-    assert frame.getpixel((20, frame.height - 20)) == (17, 17, 17)
-    assert plan.rect[3] < plan.H * .65
-
-
-def test_writer_accepts_explicit_pop_art_look():
-    assert WriteRequest(api_key='test', model='gemini-test', text=ARTICLE, look='pop_art').look == 'pop_art'
+def test_writer_takes_only_the_remaining_looks():
+    assert WriteRequest(api_key='test', model='gemini-test', text=ARTICLE, look='editorial').look == 'editorial'
+    with pytest.raises(ValidationError):
+        WriteRequest(api_key='test', model='gemini-test', text=ARTICLE, look='pop_art')
 
 
 # --- advanced mode --------------------------------------------------------
@@ -923,7 +871,7 @@ def test_styles_validate_and_merge_scene_over_reel():
         Scene(transition='spin')
 
 
-@pytest.mark.parametrize('look', list(LOOKS))
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
 def test_empty_styles_draw_exactly_the_simple_reel(look, creator, reel):
     images, logo, _ = creator.validate_assets(reel)
     reel.look = look
@@ -933,28 +881,29 @@ def test_empty_styles_draw_exactly_the_simple_reel(look, creator, reel):
         assert plain.frame(t).tobytes() == styled.frame(t).tobytes(), (look, t)
 
 
-@pytest.mark.parametrize('look', list(LOOKS))
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
 def test_every_look_tags_its_text_by_role(look, creator, reel):
     reel.look = look
     reel.scenes[1] = Scene(kind='stat', stat='7-2', headline='Council vote', detail='Two members against.')
     images, logo, _ = creator.validate_assets(reel)
     plan = Plan(reel, 360, images, logo)
-    assert {'headline', 'detail'} <= {e.role for e in plan.scene_elements[0]}
+    roles = {e.role for e in plan.scene_elements[0]}
+    assert 'headline' in roles and 'detail' not in roles  # every look is headline only
     assert 'lead' in {e.role for e in plan.scene_elements[1]}
     roles = {e.role for e in plan.global_elements}
     assert 'brand' in roles
-    if look == 'breaking':
-        assert 'ticker' in roles
 
 
 def test_hidden_roles_are_not_drawn_and_give_their_room_back(creator, reel):
     reel.look = 'politics'
+    reel.scenes[0].headline = 'Officials said payments will begin next week once the cabinet signs the order.'
     images, logo, _ = creator.validate_assets(reel)
     plain = Plan(reel, 1080, images, logo)
     hidden = Plan(styled(reel, {'brand': {'hidden': True}, 'label': {'hidden': True}}, {0: {'style': {'detail': {'hidden': True}}}}), 1080, images, logo)
     assert not {'detail', 'label'} & {e.role for e in hidden.scene_elements[0]}
     assert 'brand' not in {e.role for e in hidden.global_elements}
-    assert hidden.rects[0][3] > plain.rects[0][3]              # the photo grows into the detail's room
+    size = lambda p: max(e.source[1] for e in p.scene_elements[0] if e.role == 'headline')
+    assert size(hidden) >= size(plain) and hidden.rects[0][3] > plain.rects[0][3]  # the photo grows into the label's room
 
 
 def test_scene_shows_what_the_reel_hides(creator, reel):
@@ -966,7 +915,6 @@ def test_scene_shows_what_the_reel_hides(creator, reel):
 
 def test_font_color_size_and_line_box_change_the_headline(creator, reel):
     images, logo, _ = creator.validate_assets(reel)
-    reel.look = 'wire'
     plain = Plan(reel, 1080, images, logo)
     boxed = Plan(styled(reel, {'headline': {'font': 'serif', 'scale': .8, 'color': '#ffee00', 'background': '#1e3a8a'}}), 1080, images, logo)
     assert boxed.type['head'] == plain.type['head']              # the identity row is back on the look's type
@@ -977,15 +925,14 @@ def test_font_color_size_and_line_box_change_the_headline(creator, reel):
     assert line.x < first(plain).x                                 # the box reaches left; the letters stay on the margin
 
 
-def test_entrance_override_keeps_the_look_timing_and_the_ticker_moving(creator, reel):
+def test_entrance_override_keeps_the_look_timing(creator, reel):
     images, logo, _ = creator.validate_assets(reel)
     plain = Plan(reel, 360, images, logo)
-    plan = Plan(styled(reel, {'headline': {'animation': 'none'}, 'ticker': {'background': '#111111'}}), 360, images, logo)
+    plan = Plan(styled(reel, {'headline': {'animation': 'none'}}), 360, images, logo)
     lines = [e for e in plan.scene_elements[1] if e.role == 'headline']
     look = [e for e in plain.scene_elements[1] if e.role == 'headline']
     assert lines and all(e.anim == 'none' for e in lines)
     assert [(e.start, e.dur) for e in lines] == [(e.start, e.dur) for e in look]
-    assert next(e for e in plan.global_elements if e.role == 'ticker').anim == 'marquee'
 
 
 def test_retired_entrance_timing_in_older_drafts_is_ignored():
@@ -1021,37 +968,27 @@ def test_styled_draft_and_poster_roundtrip(client, reel):
     assert client.post('/api/reel-creator/poster?scene=1', json=body).status_code == 200
 
 
-@pytest.mark.parametrize('look', list(LOOKS))
-def test_line_boxes_keep_clear_of_the_button_column(look, creator, reel):
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
+def test_line_boxes_stay_inside_the_margins(look, creator, reel):
     images, logo, _ = creator.validate_assets(reel)
     boxes = {'headline': {'background': '#1e3a8a'}, 'detail': {'background': '#000000'}}
-    for ratio, right in (('9:16', 150), ('4:5', 64)):
+    for ratio, right in (('9:16', 64), ('4:5', 64)):
         plan = Plan(styled(reel, boxes, {0: {}}).model_copy(update=dict(look=look, ratio=ratio)), 1080, images, logo)
         for element in plan.scene_elements[0]:
             if element.role in ('headline', 'detail') and element.tile.width < plan.W * .95:
                 assert element.x + element.tile.width <= plan.W - right + 10, (look, ratio)
 
 
-def test_wire_credit_takes_the_label_color(creator, reel):
-    images, logo, _ = creator.validate_assets(reel)
-    plan = Plan(styled(reel, {'label': {'color': '#00ff00'}}).model_copy(update=dict(look='wire')), 360, images, logo)
-    labels = [e for e in plan.scene_elements[0] if e.role == 'label']
-    assert len(labels) == 2
-    for element in labels:                       # the tag and the source line
-        assert any(element.tile.getpixel((x, y))[:3] == (0, 255, 0)
-                   for x in range(element.tile.width) for y in range(element.tile.height))
-
-
 # --- advanced mode: preview selection and text position --------------------
 
-@pytest.mark.parametrize('look', list(LOOKS))
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
 def test_layout_boxes_cover_what_the_preview_draws(look, creator, reel):
     images, logo, _ = creator.validate_assets(reel)
     reel.look = look
     plan = Plan(reel, 540, images, logo)
     layout = plan.layout(0)
     boxes = {box['role']: box for box in layout['boxes']}
-    assert {'headline', 'detail'} <= set(boxes)
+    assert 'headline' in boxes and 'detail' not in boxes
     for box in boxes.values():
         assert 0 <= box['x'] and 0 <= box['y'] and box['x'] + box['w'] <= 1.0001 and box['y'] + box['h'] <= 1.0001
     for element in plan.scene_elements[0]:
@@ -1060,7 +997,6 @@ def test_layout_boxes_cover_what_the_preview_draws(look, creator, reel):
             assert b['x'] * plan.W - 1 <= element.x and element.y >= b['y'] * plan.H - 1
     areas = [box['w'] * box['h'] for box in layout['boxes']]
     assert areas == sorted(areas, reverse=True)          # smaller boxes last, so they sit on top
-    assert (layout['position'] is not None) == (look in ('breaking', 'wire', 'hot'))
 
 
 def test_layout_leaves_out_hidden_elements(creator, reel):
@@ -1070,46 +1006,23 @@ def test_layout_leaves_out_hidden_elements(creator, reel):
     assert 'brand' not in roles and 'headline' in roles
 
 
-@pytest.mark.parametrize('look', ['breaking', 'wire'])
-@pytest.mark.parametrize('ratio', ['9:16', '4:5'])
-def test_text_block_moves_within_the_safe_area(look, ratio, creator, reel):
-    images, logo, _ = creator.validate_assets(reel)
-    base = reel.model_copy(update=dict(look=look, ratio=ratio))
-    plain = Plan(base, 1080, images, logo)
-    assert plain.positions[0] == 1.0                     # both looks sit their text at the bottom
-    span = lambda plan: (min(e.y for e in plan.scene_elements[0]), max(e.y + e.tile.height for e in plan.scene_elements[0]))
-    high = Plan(styled(base, scenes={0: {'text_position': 0}}), 1080, images, logo)
-    middle = Plan(styled(base, scenes={0: {'text_position': .5}}), 1080, images, logo)
-    assert span(high)[0] == plain.px(plain.inset + 120)          # just under the logo row
-    assert span(high)[0] < span(middle)[0] < span(plain)[0]
-    assert span(high)[1] - span(high)[0] == span(plain)[1] - span(plain)[0]   # the block moves whole
-    assert span(Plan(styled(base, scenes={0: {'text_position': 1}}), 1080, images, logo)) == span(plain)
-    assert high.layout(0)['position'] == 0
-    high.frame(high.settled(0))
-
-
-def test_text_position_is_ignored_where_the_look_sizes_the_photo_to_the_text(creator, reel):
-    images, logo, _ = creator.validate_assets(reel)
-    for look in ('politics', 'clean', 'editorial', 'pop_art'):
-        base = reel.model_copy(update=dict(look=look))
-        plain = Plan(base, 360, images, logo)
-        moved = Plan(styled(base, scenes={0: {'text_position': 0}}), 360, images, logo)
-        assert [e.y for e in moved.scene_elements[0]] == [e.y for e in plain.scene_elements[0]], look
-        assert moved.positions[0] is None
-    with pytest.raises(ValidationError):
-        Scene(text_position=1.5)
+def test_older_drafts_with_a_removed_look_open_as_editorial():
+    old = Reel.model_validate({'look': 'breaking', 'live': True, 'scenes': [{'headline': 'Vote', 'text_position': .2}]})
+    assert old.look == 'editorial' and 'text_position' not in old.scenes[0].model_dump()
+    assert Reel.model_validate({'look': 'story'}).look == 'politics'      # renamed before
+    assert Reel.model_validate({'look': 'politics'}).look == 'politics'
 
 
 def test_api_layout(client, reel):
     response = client.post('/api/reel-creator/layout?scene=1', json=reel.model_dump())
     assert response.status_code == 200
-    assert {'boxes', 'position', 'photo', 'photo_size'} == set(response.json())
+    assert {'boxes', 'photo', 'photo_size', 'text_y'} == set(response.json())
     assert client.post('/api/reel-creator/layout?scene=5', json=reel.model_dump()).status_code == 400
 
 
 # --- photo credits and house styles ---------------------------------------
 
-@pytest.mark.parametrize('look', list(LOOKS))
+@pytest.mark.parametrize('look', list(TEXT_LOOKS))
 @pytest.mark.parametrize('ratio', ['9:16', '4:5'])
 def test_photo_credit_sits_on_the_photo_clear_of_text_and_reels_buttons(look, ratio, creator, reel):
     images, logo, _ = creator.validate_assets(reel)
@@ -1142,7 +1055,7 @@ def test_photo_credit_needs_a_photo_and_can_be_styled(creator, reel):
 
 
 def test_house_styles_are_saved_validated_and_deleted(client):
-    style = dict(id='c' * 32, name='  Our  breaking ', look='breaking', tag='LIVE NOW', accent='#FF0000', ratio='4:5',
+    style = dict(id='c' * 32, name='  Our  breaking ', look='politics', tag='LIVE NOW', accent='#FF0000', ratio='4:5',
                  motion='none', show_progress=False, music='off', style={'headline': {'color': '#ffee00'}})
     saved = client.put(f'/api/reel-creator/house-styles/{"c" * 32}', json=style)
     assert saved.status_code == 200, saved.text
@@ -1165,7 +1078,7 @@ def test_house_styles_are_limited(creator):
     creator.store.save_house_style(dict(id=f'{0:032x}', name='Renamed'), MAX_HOUSE_STYLES)      # replacing one is fine
 
 
-@pytest.mark.parametrize('look', ['politics', 'clean', 'editorial'])
+@pytest.mark.parametrize('look', ['politics', 'editorial'])
 def test_a_scene_without_a_photo_is_the_page_with_its_text_mid_frame(look):
     """No empty photo frame on page looks: the page fills the scene and the text moves toward the middle."""
     with_color = Plan(Reel(look=look, scenes=[Scene(headline='Government approves aid', detail='The money goes to housing.', backdrop='#334455')]), 360, {}, None)
@@ -1174,19 +1087,6 @@ def test_a_scene_without_a_photo_is_the_page_with_its_text_mid_frame(look):
     assert bare.background(0, 1).getpixel((180, 600)) == bare.page
     top = min(e.y for e in bare.scene_elements[0] if e.role == 'headline')
     assert bare.px(bare.inset + 200) < top < bare.px(bare.limit) * .6
-
-
-def test_hot_keeps_the_detail_under_its_headline_and_no_source_repeats_the_brand(creator, reel):
-    reel.look, reel.source = 'hot', reel.brand
-    images, logo, _ = creator.validate_assets(reel)
-    plan = Plan(reel, 1080, images, logo)
-    elements = plan.scene_elements[0]
-    sticker = next(e for e in elements if e.role == 'detail')
-    underline = next(e for e in elements if e.role == 'headline' and e.anim == 'wipe')
-    assert 0 < sticker.y - underline.y < plan.px(80)                    # right under the headline, not at the bottom
-    assert [e.role for e in elements].count('label') == 1               # the tag only: the source is the brand
-    reel.source = 'City Wire'
-    assert [e.role for e in Plan(reel, 1080, images, logo).scene_elements[0]].count('label') == 2
 
 
 # --- rewriting one scene ---------------------------------------------------
@@ -1278,40 +1178,16 @@ def test_a_figure_can_be_a_number_the_article_spells_out():
         write_reel(no_numbers, provider=lambda r: pytest.fail('the AI must not be asked'))
 
 
-
-def test_hot_moves_its_text_below_a_face_high_in_the_photo(creator):
-    asset = creator.import_asset(image_bytes(size=(727, 485)), 'rally.png', 'image')
-    images = {asset['id']: creator.asset_path(asset['id'], 'image')}
-    def plan(**scene):
-        value = Reel(look='hot', motion='none', scenes=[Scene(headline='Are family attacks in campaign ads fair game?', image_id=asset['id'],
-                                                               detail='Backlash spread after an Ohio campaign ad.', credit='Photo: AP', **scene)])
-        return Plan(value, 1080, images, None)
-    def block(p):
-        elements = [e for e in p.scene_elements[0] if e.role != 'credit']
-        return min(e.y for e in elements), max(e.y + e.tile.height for e in elements)
-    face, plain = plan(focal_x=.5, focal_y=.24), plan()               # a face found high up; no face found
-    top, bottom = block(face)
-    assert top > face.H * .38 and bottom <= face.px(face.limit) + face.px(4)   # under the face, down to the safe line
-    assert block(plain)[0] < plain.H * .2 and not plain.text_low[0]            # the look's own place: up top
-    assert face.text_low[0] and face.positions[0] is not None
-    credit = next(e for e in face.scene_elements[0] if e.role == 'credit')
-    assert credit.y + credit.tile.height <= top                                 # the credit sits above the text
-    dark = lambda p, y: sum(p.background(0, 1).convert('L').getpixel((540, y)) for _ in [0])
-    assert dark(face, 1850) < dark(plain, 1850)                                 # the scrim follows the text down
-    moved = plan(focal_x=.5, focal_y=.24, text_position=0)
-    assert block(moved)[0] < top and moved.positions[0] == 0                    # Text position still moves it
-
-
 def test_photo_zoom_crops_tighter_around_the_focal_point(creator):
     marked = io.BytesIO()
-    photo = Image.new('RGB', (900, 1600), (40, 40, 40))          # already 9:16, so zoom 1 keeps all of it
-    photo.paste((255, 0, 0), (0, 0, 900, 120))                   # red top edge
-    photo.paste((0, 0, 255), (0, 1480, 900, 1600))               # blue bottom edge
+    photo = Image.new('RGB', (1600, 900), (40, 40, 40))          # wider than the photo panel, so zoom 1 keeps its whole height
+    photo.paste((255, 0, 0), (0, 0, 1600, 120))                  # red top edge
+    photo.paste((0, 0, 255), (0, 780, 1600, 900))                # blue bottom edge
     photo.save(marked, 'PNG')
     asset = creator.import_asset(marked.getvalue(), 'tall.png', 'image')
     images = {asset['id']: creator.asset_path(asset['id'], 'image')}
     def edges(**scene):
-        value = Reel(look='breaking', motion='none', scenes=[Scene(headline='Vote', image_id=asset['id'], shade=0, **scene)])
+        value = Reel(look='politics', motion='none', scenes=[Scene(headline='Vote', image_id=asset['id'], shade=0, **scene)])
         frame = Plan(value, 360, images, None).background(0, 1)
         column = [frame.getpixel((180, y)) for y in range(frame.height)]
         return any(r > 200 and b < 60 for r, g, b in column), any(b > 200 and r < 60 for r, g, b in column)
@@ -1326,24 +1202,16 @@ def test_photo_zoom_crops_tighter_around_the_focal_point(creator):
 
 
 def test_scene_layout_says_where_the_photo_can_be_dragged(creator, reel):
-    box = creator.scene_layout(reel, 0)['photo']
-    assert box == dict(x=0, y=0, w=1, h=1)                       # full bleed on Breaking
+    politics = creator.scene_layout(reel, 0)['photo']
+    assert politics['x'] == 0 and politics['y'] == 0 and politics['w'] == 1 and politics['h'] < 1   # the photo panel above the text
     assert creator.scene_layout(reel, 1)['photo'] is None        # no photo
-    politics = creator.scene_layout(reel.model_copy(update=dict(look='politics')), 0)['photo']
-    assert politics['y'] == 0 and politics['h'] < 1              # only the photo panel above the text
+    editorial = creator.scene_layout(reel.model_copy(update=dict(look='editorial')), 0)['photo']
+    assert editorial['y'] > .3 and editorial['y'] + editorial['h'] == pytest.approx(1)   # the photo across the bottom
     blurred = reel.model_copy(update=dict(scenes=[reel.scenes[0].model_copy(update=dict(fit='blur')), reel.scenes[1]]))
     assert creator.scene_layout(blurred, 0)['photo'] is None     # the whole photo shows: nothing to drag
-    assert creator.scene_layout(reel.model_copy(update=dict(look='pop_art')), 0)['photo'] is None
 
 
-def test_scene_layout_follows_where_hot_moves_its_text_for_a_face(creator):
-    asset = creator.import_asset(image_bytes(size=(727, 485)), 'rally.png', 'image')
-    value = lambda y: Reel(look='hot', scenes=[Scene(headline='Are family attacks in campaign ads fair game?', image_id=asset['id'], focal_x=.5, focal_y=y)])
-    headline = lambda y: next(box for box in creator.scene_layout(value(y), 0)['boxes'] if box['role'] == 'headline')
-    assert headline(.24)['y'] > headline(.4)['y'] + .2           # the clickable boxes match the poster, not the look's default
-
-
-@pytest.mark.parametrize('look', ['politics', 'clean', 'editorial', 'pop_art'])
+@pytest.mark.parametrize('look', ['politics', 'editorial'])
 def test_photo_size_moves_the_line_between_photo_and_text(look):
     def plan(**scene):
         value = Reel(look=look, scenes=[Scene(headline='Senate passes the budget after a long night of debate',
@@ -1370,9 +1238,8 @@ def test_photo_size_shrinks_the_text_and_says_when_it_cannot_fit():
     head = lambda p: next(e for e in p.scene_elements[0] if e.role == 'headline').tile.height
     assert head(plan(words, photo_size=1)) < head(plan(words))        # a bigger photo: smaller type
     with pytest.raises(ValueError, match='make the photo smaller'):
-        Plan(Reel(look='politics', scenes=[Scene(headline=('word ' * 24).strip(), detail=('detail ' * 22).strip(),
-                                                 image_id='a' * 32, photo_size=1)]), 1080, {}, None)
-    assert Plan(Reel(look='breaking', scenes=[Scene(headline='Vote', photo_size=1)]), 1080, {}, None).layout(0)['photo_size'] is None
+        Plan(Reel(look='politics', scenes=[Scene(headline=('wording ' * 74).strip(), image_id='a' * 32, photo_size=1)]), 1080, {}, None)
+    assert Plan(Reel(look='politics', scenes=[Scene(headline='Vote', photo_size=1)]), 1080, {}, None).layout(0)['photo_size'] is None  # no photo
 
 
 def test_photo_is_the_fully_drawn_scene_at_its_own_ratio_without_progress(creator, reel):
@@ -1455,10 +1322,133 @@ def test_renders_do_not_wait_for_automation_or_live(creator, monkeypatch):
     assert creator.pressure() is None
 
 
-def test_hot_news_text_fades_in_without_sliding_up(creator, reel):
-    reel.look = 'hot'
+
+
+# --- Breaking card ----------------------------------------------------------
+
+def test_breaking_card_writes_one_long_card_with_several_highlights():
+    long = 'The council voted 7 to 2 to approve a flood relief plan for three provinces. Payments begin next week. Is that soon enough?'
+    result = write_reel(request(look='breaking_card'), provider=lambda r: copy(
+        scenes=[dict(headline=long, detail='dropped', highlight='flood relief | three provinces | not in it',
+                     source_quote='voted 7 to 2 on Tuesday to approve a new flood relief plan'),
+                dict(headline='Payments start next week', source_quote='payments will begin next week')],
+        end_card=dict(headline='Agree?')))
+    assert result['look'] == 'breaking_card' and len(result['scenes']) == 1 and result['end'] is None
+    assert result['scenes'][0]['headline'] == long and result['scenes'][0]['detail'] == ''
+    assert result['scenes'][0]['highlight'] == 'flood relief | three provinces'
+    assert request(look='breaking_card').provider_context()['scene_count'] == 1
+    scenes = write_reel(request(look='politics'), provider=lambda r: copy(
+        scenes=[dict(headline=long, detail='dropped', source_quote='payments will begin next week')]))['scenes']
+    assert scenes[0]['headline'] == long and all(s['detail'] == '' for s in scenes)  # every look is headline only
+    assert write_reel(request(), provider=lambda r: copy(look='breaking_card'))['look'] == 'politics'  # a card is never chosen for the operator
+    assert request(look='poster').provider_context()['scene_count'] == 1
+    assert write_reel(request(), provider=lambda r: copy(look='poster'))['look'] == 'politics'
+
+
+def test_breaking_card_draws_the_inset_photo(creator, reel):
+    reel.look, reel.ratio, reel.scenes = 'breaking_card', '2:3', reel.scenes[:1]
+    photo = reel.scenes[0].image_id
     images, logo, _ = creator.validate_assets(reel)
-    elements = Plan(reel, 360, images, logo).scene_elements[0]
-    text = [e for e in elements if e.role in ('headline', 'detail') and e.anim != 'wipe']  # the wipe is the underline bar
-    assert {e.role for e in text} == {'headline', 'detail'}
-    assert all(e.anim == 'fade' for e in text)
+    plain = Plan(reel, 360, images, logo)
+    assert not any(e.role == 'inset' for e in plain.scene_elements[0])
+    for shape, position in (('circle', 'top_right'), ('square', 'bottom_left')):
+        reel.scenes[0].inset = Inset(image_id=photo, shape=shape, position=position)
+        assert reel.image_ids()[-1] == photo
+        images, logo, _ = creator.validate_assets(reel)
+        plan = Plan(reel, 360, images, logo)
+        inset = next(e for e in plan.scene_elements[0] if e.role == 'inset')
+        left = inset.x + inset.tile.width / 2 < plan.W / 2
+        assert left == position.endswith('left') and inset.y + inset.tile.height < plan.rect[3]  # inside the photo, above the tag
+        corner = inset.tile.getpixel((plan.px(20), plan.px(20)))[3]
+        assert (corner < 200) == (shape == 'circle')  # a circle leaves its corners clear
+        assert 'inset' in {b['role'] for b in plan.layout(0)['boxes']}
+    for look in ('politics', 'editorial'):  # every look draws it, on the scene's photo
+        other = Plan(reel.model_copy(update=dict(look=look)), 360, images, logo)
+        inset = next(e for e in other.scene_elements[0] if e.role == 'inset')
+        x0, y0, rw, rh, _ = other.rects[0]
+        assert y0 - other.px(20) <= inset.y and inset.y + inset.tile.height <= y0 + rh + other.px(20), look
+        bare = reel.model_copy(update=dict(look=look, scenes=[reel.scenes[0].model_copy(update=dict(image_id=None, backdrop=None))]))
+        assert not any(e.role == 'inset' for e in Plan(bare, 360, images, logo).scene_elements[0])  # no photo to sit on
+
+
+def test_breaking_card_is_all_headline_and_fits_a_long_one():
+    long = ' '.join(['Officials said payments will begin next week once the cabinet signs the order.'] * 6)  # about 480 characters
+    for look in ('breaking_card', 'politics', 'editorial'):
+        for ratio in ('2:3', '9:16', '4:5'):
+            for photo in (None, 'a' * 32):
+                reel = Reel(look=look, ratio=ratio, scenes=[Scene(headline=long, detail='never drawn', image_id=photo)])
+                plan = Plan(reel, 360, {}, None)
+                roles = {e.role for e in plan.scene_elements[0]}
+                assert 'headline' in roles and 'detail' not in roles, (look, ratio)
+                bottom = max(e.y + e.tile.height for e in plan.scene_elements[0] if e.role == 'headline')
+                assert bottom <= plan.px(plan.limit) + plan.px(10), (look, ratio, photo)  # clear of the Reels buttons
+        short = Plan(Reel(look=look, ratio='9:16', scenes=[Scene(headline='Should the courts step in?', image_id='a' * 32)]), 360, {}, None)
+        big = Plan(Reel(look=look, ratio='9:16', scenes=[Scene(headline=long, image_id='a' * 32)]), 360, {}, None)
+        assert short.photo_sizes[0] > big.photo_sizes[0], look  # a long headline takes room from the photo
+    short = Plan(Reel(look='breaking_card', ratio='2:3', scenes=[Scene(headline='Should the courts step in?')]), 360, {}, None)
+    big = Plan(Reel(look='breaking_card', ratio='2:3', scenes=[Scene(headline=long)]), 360, {}, None)
+    size = lambda p: max(e.source[1] for e in p.scene_elements[0] if e.role == 'headline')
+    assert size(short) > size(big)  # a short card is set large; a long one shrinks to fit
+    quote = Plan(Reel(look='breaking_card', scenes=[Scene(kind='quote', headline='We will rebuild it', attribution='Mayor Lina Chhay')]), 360, {}, None)
+    assert any(e.role == 'detail' for e in quote.scene_elements[0])  # a quote keeps its credit
+
+
+def test_poster_sets_two_tiers_between_two_photos_over_a_moving_backdrop(tmp_path):
+    photo = tmp_path / 'p.jpg'
+    Image.new('RGB', (800, 1000), (200, 160, 120)).save(photo)
+    images = {'a' * 32: str(photo), 'b' * 32: str(photo)}
+    text = 'Tell the American people the truth! Do not tell them to disbelieve their own checkbooks!'
+    reel = Reel(look='poster', scenes=[Scene(kind='quote', headline=text, attribution='Sen. Lee', image_id='a' * 32, lower_image_id='b' * 32)])
+    assert reel.image_ids() == ['a' * 32, 'b' * 32]
+    plan = Plan(reel, 360, images, None)
+    lines = [e for e in plan.scene_elements[0] if e.role == 'headline']
+    sizes = sorted({e.source[1] for e in lines})
+    assert len(sizes) == 2                                          # a big first sentence, the rest smaller
+    assert lines[0].source[0].startswith('“') and lines[-1].source[0].endswith('”')
+    assert any(e.role == 'detail' and e.tile.width < plan.W for e in plan.scene_elements[0])   # the quote keeps its credit
+    x0, y0, rw, rh, _ = plan.rect
+    lower = [e for e in plan.scene_elements[0] if not e.role and e.tile.width == rw]
+    assert lower and abs(lower[0].y - (y0 + rh)) <= 1                # the second photo starts where the first ends
+    assert abs(lower[0].tile.height - rh) <= plan.px(POSTER_BANNER) + 2  # two photos of the same height under the banner
+    middle = (min(e.y for e in lines) + max(e.y + e.tile.height for e in lines)) / 2
+    assert abs(middle - lower[0].y) < plan.px(160)                      # the text sits on the line between them
+    centre = x0 + rw // 2
+    assert all(abs(e.x + e.tile.width // 2 - centre) <= 2 for e in lines)
+    assert plan.background(0, .2).tobytes() != plan.background(0, 3).tobytes()   # the backdrop moves
+    assert plan.rect[3] < rh + 1 and plan.rect[1] + plan.rect[3] <= lower[0].y + 2   # the top photo ends where the lower one starts
+    with_inset = reel.model_copy(update=dict(scenes=[reel.scenes[0].model_copy(update=dict(inset=Inset(image_id='a' * 32)))]))
+    assert not any(e.role == 'inset' for e in Plan(with_inset, 360, images, None).scene_elements[0])  # two photos at most
+    top = lambda p: min(e.y for e in p.scene_elements[0] if e.role == 'headline')
+    size = lambda p: max(e.source[1] for e in p.scene_elements[0] if e.role == 'headline')
+    moved = lambda **update: Plan(reel.model_copy(update=dict(scenes=[Scene.model_validate({**reel.scenes[0].model_dump(), **update})])), 360, images, None)
+    assert top(moved(text_y=0)) < top(plan) < top(moved(text_y=1))     # the text moves up and down
+    assert moved(text_y=.3).layout(0)['text_y'] == pytest.approx(.3, abs=.02)
+    assert top(moved(photo_size=1)) == top(plan) and plan.layout(0)['photo_size'] is None  # another look's photo size cannot move it
+    small = moved(style={'headline': {'scale': .7}})
+    assert size(small) < size(plan)                                                    # and its size follows the headline's
+    one = Plan(Reel(look='poster', scenes=[Scene(headline='Senate passes the budget', image_id='a' * 32)]), 360, images, None)
+    assert len({e.source[1] for e in one.scene_elements[0] if e.role == 'headline'}) == 1   # one sentence: one tier
+
+
+def test_image_reel_fills_the_frame_with_each_finished_image_and_no_text(tmp_path):
+    tall = tmp_path / 'tall.png'
+    Image.new('RGB', (853, 1280), (200, 30, 30)).save(tall)
+    images = {'a' * 32: str(tall)}
+    reel = Reel(look='image', ratio='2:3', show_progress=False, scenes=[Scene(image_id='a' * 32, seconds=4), Scene(image_id='a' * 32, seconds=3)])
+    plan = Plan(reel, 360, images, None)
+    assert plan.duration == 7 and not any(plan.scene_elements[0]) and not any(plan.scene_elements[1])   # no text at all
+    assert plan.rects[0][:4] == (0, 0, plan.W, plan.H)                    # edge to edge
+    first, late = plan.frame(.1), plan.frame(3.8)
+    for point in ((2, 2), (plan.W - 3, plan.H - 3), (plan.W // 2, plan.H // 2)):
+        assert first.getpixel(point)[:3] == (200, 30, 30)                # no background anywhere
+    still = Plan(reel.model_copy(update=dict(motion='none')), 360, images, None)
+    assert still.frame(.1).tobytes() == still.frame(3.8).tobytes()      # Still: the image does not move
+
+
+def test_an_image_reel_needs_an_image_not_a_headline(creator, reel):
+    images, _, _ = creator.validate_assets(reel)
+    photo = next(iter(images))
+    ready = Reel(look='image', ratio='2:3', scenes=[Scene(image_id=photo, seconds=4)])
+    assert creator.validate_assets(ready)[0] == {photo: images[photo]}
+    with pytest.raises(ValueError, match='Add an image'):
+        creator.validate_assets(Reel(look='image', scenes=[Scene(seconds=4)]))

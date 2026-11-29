@@ -30,15 +30,15 @@ test('photos fill empty scenes in order and never overwrite a chosen photo', () 
 test('AI writing replaces words but keeps photos and the look the user chose', () => {
   const base = reel('old a', 'old b');
   base.scenes[0].image_id = 'p1';
-  base.look = 'hot';
-  const written = { look: 'clean', hooks: ['h'], source_label: 'Wire', caption: 'c',
+  base.look = 'politics';
+  const written = { look: 'editorial', hooks: ['h'], source_label: 'Wire', caption: 'c',
     scenes: [{ headline: 'new a', detail: 'd' }, { headline: 'new b', detail: '' }, { headline: 'new c', detail: '' }] };
   const kept = doc.applyWriting(base, written, true);
-  assert.equal(kept.look, 'hot');
+  assert.equal(kept.look, 'politics');
   assert.deepEqual(kept.scenes.map(s => s.headline), ['new a', 'new b', 'new c']);
   assert.equal(kept.scenes[0].image_id, 'p1');
   assert.equal(kept.source, 'Wire');
-  assert.equal(doc.applyWriting(base, written, false).look, 'clean');
+  assert.equal(doc.applyWriting(base, written, false).look, 'editorial');
 });
 
 test('scenes can be added, moved and removed within limits', () => {
@@ -115,7 +115,7 @@ test('dateline uses the article date, else today', () => {
 });
 
 test('AI writing carries scene kinds and adds the end card last', () => {
-  const written = { look: 'clean', hooks: ['h'], source_label: 'Wire', caption: '', comment: '',
+  const written = { look: 'editorial', hooks: ['h'], source_label: 'Wire', caption: '', comment: '',
     scenes: [{ headline: 'a', detail: '', kind: 'story', stat: '', attribution: '', highlight: 'a' },
       { headline: 'votes', detail: '', kind: 'stat', stat: '7-2', attribution: '', highlight: '' }],
     end: { headline: 'Agree?', detail: '', highlight: '' } };
@@ -167,24 +167,18 @@ test('a scene style lays over the reel style, and resetting a scene keeps its wo
   assert.ok(!doc.sceneIsStyled(doc.emptyScene()));
 });
 
-test('a moved text block counts as scene style and is cleared by a scene reset', () => {
-  const scene = { ...doc.emptyScene(), headline: 'a', text_position: 0 };
-  assert.ok(doc.sceneIsStyled(scene));
-  assert.ok(!('text_position' in doc.unstyledScene(scene)));
-});
-
 test('a house style carries the look but never the words, photos or an uploaded track', () => {
-  const base = { ...reel('Flood plan approved'), look: 'wire', tag: 'LATEST', accent: '#ff0000', motion: 'none', music: 'custom', music_id: 'm1',
+  const base = { ...reel('Flood plan approved'), look: 'politics', tag: 'LATEST', accent: '#ff0000', motion: 'none', music: 'custom', music_id: 'm1',
     style: { headline: { color: '#ffee00' } } };
   base.scenes[0].image_id = 'p1';
-  const house = doc.houseStyleOf(base, 'h1', '  Our wire ');
-  assert.equal(house.name, 'Our wire');
+  const house = doc.houseStyleOf(base, 'h1', '  Our desk ');
+  assert.equal(house.name, 'Our desk');
   assert.equal(house.music, 'auto');
   assert.ok(!('scenes' in house) && !('brand' in house));
   assert.ok(doc.matchesHouseStyle(base, house));
-  const other = { ...reel('Another story'), look: 'breaking', music: 'urgent_wire' };
+  const other = { ...reel('Another story'), look: 'editorial', music: 'urgent_wire' };
   const applied = doc.applyHouseStyle(other, house);
-  assert.equal(applied.look, 'wire');
+  assert.equal(applied.look, 'politics');
   assert.equal(applied.scenes[0].headline, 'Another story');
   assert.equal(applied.music, 'auto');
   assert.ok(doc.matchesHouseStyle(applied, house));
@@ -198,7 +192,7 @@ test('an updated story gets new words but keeps photos, credits, styles and its 
   base.tag = null;
   base.scenes[0] = { ...base.scenes[0], image_id: 'p1', credit: 'Photo: AP', style: { headline: { color: '#ffee00' } }, transition: 'slide' };
   base.scenes.push({ ...doc.emptyScene(), kind: 'end', headline: 'Old end?', image_id: 'p9', backdrop: '#111111' });
-  const written = { look: 'clean', hooks: [], caption: '', comment: '', source_label: 'Wire', source_fingerprint: 'x',
+  const written = { look: 'editorial', hooks: [], caption: '', comment: '', source_label: 'Wire', source_fingerprint: 'x',
     scenes: [{ headline: 'New headline', detail: 'New detail', kind: 'story', stat: '', attribution: '', highlight: 'New' },
              { headline: 'New second', detail: '', kind: 'stat', stat: '9', attribution: '', highlight: '' }],
     end: { headline: 'What now?', detail: '', highlight: '' } };
@@ -217,7 +211,7 @@ test('an updated story gets new words but keeps photos, credits, styles and its 
 
 test('a one-scene rewrite replaces only the words, and Undo has the old words to put back', () => {
   const scene = { ...doc.emptyScene(), headline: 'Old', detail: 'Old detail', kind: 'quote', attribution: 'Old speaker', image_id: 'p1', credit: 'Photo: AP', style: { headline: { color: '#ffee00' } } };
-  const written = { look: 'clean', hooks: [], caption: '', comment: '', source_label: '', source_fingerprint: '', end: null,
+  const written = { look: 'editorial', hooks: [], caption: '', comment: '', source_label: '', source_fingerprint: '', end: null,
     scenes: [{ headline: 'Families cannot wait', detail: '', kind: 'quote', stat: '', attribution: 'Mayor Lina Chhay', highlight: 'cannot wait' }] };
   const next = { ...scene, ...doc.rewrittenWords(written, 'quote') };
   assert.equal(next.headline, 'Families cannot wait');
@@ -265,16 +259,53 @@ test('a chosen photo size counts as scene style and is cleared by a scene reset'
   assert.ok(!('photo_size' in doc.unstyledScene(scene)));
 });
 
-test('the Live video drops the progress bar and Breaking shows its LIVE badge', () => {
-  const breaking = { ...reel('Vote'), look: 'breaking', show_progress: true, live: false };
-  assert.deepEqual([doc.liveVersion(breaking).show_progress, doc.liveVersion(breaking).live], [false, true]);
-  const wire = { ...breaking, look: 'wire' };
-  assert.equal(doc.liveVersion(wire).live, false);                      // only Breaking has the badge
-  assert.equal(doc.reelKey(doc.liveVersion(breaking)) === doc.reelKey(breaking), false);  // its own render, never the Reel's
+test('the Live video drops the progress bar', () => {
+  const value = { ...reel('Vote'), look: 'politics', show_progress: true };
+  assert.equal(doc.liveVersion(value).show_progress, false);
+  assert.equal(doc.reelKey(doc.liveVersion(value)) === doc.reelKey(value), false);  // its own render, never the Reel's
 });
 
 test('a photo is the reel at its own ratio without a progress bar', () => {
   const tall = { ...reel('Vote'), ratio: '9:16', show_progress: true };
   const photo = doc.photoVersion(tall, '4:5');
   assert.deepEqual([photo.ratio, photo.show_progress, photo.scenes], ['4:5', false, tall.scenes]);
+});
+
+test('a breaking card inset is added, restyled and removed', () => {
+  const base = reel('One card');
+  const added = doc.setInset(base, 0, asset('p2', .3, .2));
+  assert.deepEqual(added.scenes[0].inset, { shape: 'circle', position: 'top_right', image_id: 'p2', focal_x: .3, focal_y: .2 });
+  const square = doc.setInset(added, 0, null, { shape: 'square', position: 'bottom_left' });
+  assert.equal(square.scenes[0].inset.shape, 'square');
+  assert.equal(doc.setInset(square, 0, asset('p3')).scenes[0].inset.position, 'bottom_left');  // a new photo keeps the corner
+  assert.equal(doc.setInset(square, 0, null).scenes[0].inset, null);
+  assert.deepEqual(doc.highlightPhrases(' paper  straws | a forest ||'), ['paper straws', 'a forest']);
+});
+
+test('a poster scene takes a lower photo under its text, and loses it again', () => {
+  const withLower = doc.setLower(reel('a', 'b'), 1, asset('c'.repeat(32)));
+  assert.equal(withLower.scenes[1].lower_image_id, 'c'.repeat(32));
+  assert.equal(withLower.scenes[0].lower_image_id, undefined);
+  assert.equal(doc.setLower(withLower, 1, null).scenes[1].lower_image_id, null);
+});
+
+test('poster tiers match the renderer: a short first sentence is the big line', () => {
+  assert.deepEqual(doc.posterTiers('Tell the American people the truth! Do not tell them to disbelieve their checkbooks!'),
+    ['Tell the American people the truth!', 'Do not tell them to disbelieve their checkbooks!']);
+  assert.deepEqual(doc.posterTiers('Just weeks remain for Congress to prevent a shutdown over Iran war funding.'),
+    ['Just weeks remain for Congress to prevent a shutdown over Iran war funding.', '']);
+  assert.equal(doc.posterTiers('Vote. Then everything else happens later in the day.')[1], '');  // too short to stand alone
+});
+
+test('an image reel takes each finished image as a scene, in the shape closest to the first', () => {
+  const tall = { id: 'a'.repeat(32), kind: 'image', name: 'a', width: 853, height: 1280 };
+  const reelFromImages = doc.imageReel([tall, { ...tall, id: 'b'.repeat(32) }]);
+  assert.equal(reelFromImages.look, 'image');
+  assert.equal(reelFromImages.ratio, '2:3');
+  assert.equal(reelFromImages.show_progress, false);
+  assert.deepEqual(reelFromImages.scenes.map(s => [s.image_id, s.seconds, s.headline]), [['a'.repeat(32), 4, ''], ['b'.repeat(32), 4, '']]);
+  assert.equal(doc.ratioFor({ width: 1080, height: 1920 }), '9:16');
+  assert.equal(doc.ratioFor({ width: 1080, height: 1350 }), '4:5');
+  assert.equal(doc.ratioFor(undefined), '9:16');
+  assert.equal(doc.draftTitle(reelFromImages), 'Image reel · 2 images');
 });

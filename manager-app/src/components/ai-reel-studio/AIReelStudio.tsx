@@ -1,17 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
-import { CircleAlert, Eye, Film, ImagePlus, Lock, LockOpen, Mic, Play, Plus, RefreshCw, Send, ShieldCheck, Sparkles, Trash2, Wand2, X } from 'lucide-react';
-import { useAIReelStudio } from '../../hooks/useAIReelStudio';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { CircleAlert, Eye, Film, ImagePlus, Lock, LockOpen, Mic, Play, RefreshCw, Send, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
+import type { useAIReelStudio } from '../../hooks/useAIReelStudio';
+import { recipeOptions } from '../../services/compositionDocument';
 import { usePastedImages } from '../../hooks/usePastedImages';
 import { compositionApi } from '../../services/compositionApi';
 import { loadAISettings, modelLabel } from '../../services/aiSettings';
 import { reelApi } from '../../services/reelCreator';
 import type { Composition, CompositionScene, Part, PartKind, PartsCatalog } from '../../types/composition';
-import type { CreatedReelMedia, ReelAsset, ReelGoal, ReelJob, StyleRole } from '../../types/reelCreator';
+import type { ReelJob, StyleRole } from '../../types/reelCreator';
 import { Alert } from '../ui/Alert';
 import { Button } from '../ui/Button';
 import { Checkbox } from '../ui/Checkbox';
 import { IconButton } from '../ui/IconButton';
-import { Input } from '../ui/Input';
 import { Select } from '../ui/Select';
 import { Spinner } from '../ui/Spinner';
 import { Textarea } from '../ui/Textarea';
@@ -22,19 +22,16 @@ import { Thumb } from '../reel-creator/Thumb';
 import { PhotoControls, PhotoDrag } from '../reel-creator/PhonePreview';
 import { useSceneLayout } from '../../hooks/useSceneLayout';
 
-interface Props { active: boolean; onUseReel: (media: CreatedReelMedia) => void }
+interface Props {
+  active: boolean;
+  /** The reel being edited; the Studio page holds it, so its Recent list and Start screen serve both editors. */
+  studio: ReturnType<typeof useAIReelStudio>;
+  /** The Studio page's Recent reels and New, shown first in the header. */
+  nav: ReactNode;
+}
 
-const SCENARIOS = ['Calm explainer', 'Breaking update', 'Energetic, for younger viewers', 'Serious and respectful'];
-const GOALS = [{ value: 'engage', label: 'Get people talking' }, { value: 'readmore', label: 'Send them to the article' }];
 const PACING = [{ value: 'calm', label: 'Calm pace' }, { value: 'normal', label: 'Normal pace' }, { value: 'fast', label: 'Fast pace' }];
 const KIND_LABEL = { story: 'Story', stat: 'Figure', quote: 'Quote', end: 'End card' } as const;
-const TEXT_PLACES = [{ value: '0', label: 'Top' }, { value: '0.25', label: 'Upper' }, { value: '0.5', label: 'Middle' },
-  { value: '0.75', label: 'Lower' }, { value: '1', label: 'Bottom' }];
-
-function textPlaceOptions(position: number | null) {
-  const own = position != null && !TEXT_PLACES.some(p => Number(p.value) === position) ? [{ value: String(position), label: `${Math.round(position * 100)}% down` }] : [];
-  return [{ value: DEFAULT, label: 'Layout default' }, ...TEXT_PLACES, ...own];
-}
 /** The shared Select cannot hold an empty value; this stands for "keep the default". */
 const DEFAULT = '__default';
 
@@ -46,72 +43,14 @@ function options(catalog: PartsCatalog, kind: PartKind, scene: CompositionScene,
 }
 const hint = (catalog: PartsCatalog, kind: PartKind, id: string | null | undefined) => catalog.parts.find(p => p.kind === kind && p.id === id)?.use_when ?? '';
 
-function Start({ active, busy, recipes, onCompose }: { active: boolean; busy: boolean; recipes: { value: string; label: string }[];
-  onCompose: (source: string, photos: ReelAsset[], scenario: string, recipe: string | null, goal: ReelGoal) => void }) {
-  const [source, setSource] = useState('');
-  const [photos, setPhotos] = useState<ReelAsset[]>([]);
-  const [scenario, setScenario] = useState('');
-  const [recipe, setRecipe] = useState('');
-  const [goal, setGoal] = useState<ReelGoal>('engage');
-  const [missing, setMissing] = useState(false);
-  const [problem, setProblem] = useState('');
-  const pick = async () => {
-    try {
-      const picked = await reelApi.pickImages(7 - photos.length);
-      if (picked) { setPhotos(old => [...old, ...picked.assets].slice(0, 7)); setProblem(picked.errors.join(' ')); }
-    } catch (err) { setProblem(err instanceof Error ? err.message : 'Could not add the photos.'); }
-  };
-  const room = 7 - photos.length;
-  const pasting = usePastedImages(async files => {
-    if (room <= 0) { setProblem('7 photos at most.'); return; }
-    const picked = await reelApi.uploadImages(files.slice(0, room));
-    setPhotos(old => [...old, ...picked.assets].slice(0, 7)); setProblem(picked.errors.join(' '));
-  }, active && !busy, setProblem);
-  const go = () => { if (!source.trim()) { setMissing(true); return; } onCompose(source, photos, scenario, recipe || null, goal); };
-  return <section aria-label="Compose a reel" className="mx-auto max-w-2xl space-y-5 rounded-2xl border border-zinc-800 bg-zinc-950/60 p-6">
-    <div className="flex items-center gap-2"><Wand2 className="h-4 w-4 text-sky-400" aria-hidden="true" /><h2 className="text-sm font-semibold text-zinc-100">Compose a reel with AI</h2></div>
-    <p className="text-xs leading-5 text-zinc-400">The AI writes the scenes from the article, then picks each scene's layout, motion and transitions for the story. Every choice is checked so the reel stays readable, and you can change any part afterwards.</p>
-    <label className="block text-xs font-medium text-zinc-300">Article text or link
-      <Textarea value={source} rows={6} className="mt-2" placeholder="Paste the article, or a link to it" aria-invalid={missing}
-        onChange={event => { setSource(event.target.value); setMissing(false); }} />
-    </label>
-    {missing && <p className="text-[11px] text-red-400">Paste the article or its link first.</p>}
-    <div className="space-y-2">
-      <p className="text-xs font-medium text-zinc-300">Photos <span className="font-normal text-zinc-500">(one per scene, in order · click + or paste with Ctrl+V)</span></p>
-      <div className="flex flex-wrap gap-2">
-        {photos.map((photo, i) => <div key={photo.id} className="group relative h-16 w-16 overflow-hidden rounded-lg border border-zinc-800">
-          <Thumb id={photo.id} className="h-full w-full" />
-          <button type="button" aria-label={`Remove photo ${i + 1}`} onClick={() => setPhotos(old => old.filter(p => p.id !== photo.id))}
-            className="absolute right-0.5 top-0.5 rounded bg-black/70 p-0.5 text-zinc-200 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"><X className="h-3 w-3" /></button>
-        </div>)}
-        {photos.length < 7 && <button type="button" onClick={() => { void pick(); }} className="flex h-16 w-16 items-center justify-center rounded-lg border border-dashed border-zinc-700 text-zinc-500 hover:border-zinc-500 hover:text-zinc-300" aria-label="Add photos">{pasting ? <Spinner /> : <ImagePlus className="h-4 w-4" />}</button>}
-      </div>
-      {problem && <p className="text-[11px] text-amber-300">{problem}</p>}
-    </div>
-    <label className="block text-xs font-medium text-zinc-300">Scenario <span className="font-normal text-zinc-500">(optional)</span>
-      <Input value={scenario} maxLength={300} className="mt-2" placeholder="What should it feel like?" onChange={event => setScenario(event.target.value)} />
-    </label>
-    <div className="flex flex-wrap gap-1.5">{SCENARIOS.map(text => <button key={text} type="button" onClick={() => setScenario(text)}
-      className={`rounded-full border px-2.5 py-1 text-[11px] ${scenario === text ? 'border-sky-500 text-sky-200' : 'border-zinc-800 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'}`}>{text}</button>)}</div>
-    <div className="grid gap-3 sm:grid-cols-2">
-      <div className="space-y-1.5"><p className="text-xs font-medium text-zinc-300">Recipe</p>
-        <Select ariaLabel="Recipe" value={recipe || DEFAULT} options={[{ value: DEFAULT, label: 'Let the AI choose' }, ...recipes]}
-          onValueChange={value => setRecipe(value === DEFAULT ? '' : value)} /></div>
-      <div className="space-y-1.5"><p className="text-xs font-medium text-zinc-300">Goal</p>
-        <Select ariaLabel="Goal" value={goal} options={GOALS} onValueChange={value => setGoal(value as ReelGoal)} /></div>
-    </div>
-    <div className="flex items-center justify-between">
-      <span className="text-[11px] text-zinc-500">Writing with {modelLabel(loadAISettings(), 'write')}</span>
-      <Button loading={busy} onClick={go}><Sparkles className="h-3.5 w-3.5" />Compose</Button>
-    </div>
-  </section>;
-}
-
-function Preview({ composition, scene, onScene, video, onFrame }: { composition: Composition; scene: number; onScene: (i: number) => void; video: string;
+function Preview({ active, composition, scene, onScene, video, onFrame }: { active: boolean; composition: Composition; scene: number; onScene: (i: number) => void; video: string;
   onFrame: (patch: Pick<CompositionScene['background'], 'focal_x' | 'focal_y'>) => void }) {
+  const player = useRef<HTMLVideoElement>(null);
+  useEffect(() => { if (!active) player.current?.pause(); }, [active]);
   const [poster, setPoster] = useState('');
   const [problem, setProblem] = useState('');
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     let url = '';
     const timer = window.setTimeout(() => {
@@ -122,17 +61,18 @@ function Preview({ composition, scene, onScene, video, onFrame }: { composition:
       }).catch(err => { if (!controller.signal.aborted) setProblem(err instanceof Error ? err.message : 'Preview unavailable.'); });
     }, 300);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [composition, scene]);
+  }, [active, composition, scene]);
+  useEffect(() => () => { setPoster(old => { if (old) URL.revokeObjectURL(old); return ''; }); }, []);
   const [moving, setMoving] = useState(false);
   const index = Math.min(scene, composition.scenes.length - 1);
   const background = composition.scenes[index]?.background;
   useEffect(() => { setMoving(false); }, [scene, background?.image_id]);
-  const layout = useSceneLayout(!video && !!background?.image_id, composition, index);
+  const layout = useSceneLayout(active && !video && !!background?.image_id, composition, index);
   const box = !video && poster ? layout?.photo ?? null : null;
-  const tall = composition.ratio === '9:16';
+  const shape = { '9:16': 'aspect-[9/16]', '4:5': 'aspect-[4/5]', '2:3': 'aspect-[2/3]' }[composition.ratio];
   return <div className="mx-auto w-full max-w-[300px] space-y-2">
-    <div className={`relative overflow-hidden rounded-[28px] border-4 border-zinc-800 bg-zinc-900 ${tall ? 'aspect-[9/16]' : 'aspect-[4/5]'}`}>
-      {video ? <video src={video} controls playsInline className="h-full w-full object-cover" />
+    <div className={`relative overflow-hidden rounded-[28px] border-4 border-zinc-800 bg-zinc-900 ${shape}`}>
+      {video ? <video ref={player} src={video} controls playsInline className="h-full w-full object-cover" />
         : poster ? <img src={poster} alt={`Scene ${scene + 1} preview`} className="h-full w-full object-cover" />
         : <div className="flex h-full items-center justify-center"><Spinner label="Drawing the preview" className="text-zinc-500" /></div>}
       {box && moving && background && <PhotoDrag scene={background} box={box} onFrame={onFrame} poster={poster} />}
@@ -151,7 +91,6 @@ function SceneCard({ scene, index, count, catalog, selected, busy, regenerating,
   onSelect: () => void; onEdit: (patch: Partial<CompositionScene>) => void; onRemove: () => void; onRegenerate: () => void;
 }) {
   const role = (r: StyleRole) => scene.styles[r]?.animation ?? '';
-  const textMoves = !!catalog.parts.find(p => p.kind === 'layout' && p.id === scene.layout)?.text_moves;
   const setRole = (r: StyleRole, animation: string) =>
     onEdit({ styles: { ...scene.styles, [r]: { ...(scene.styles[r] ?? {}), animation: animation || null } } });
   const chip = (label: string, kind: PartKind, value: string, change: (v: string) => void, keep?: string) =>
@@ -167,16 +106,11 @@ function SceneCard({ scene, index, count, catalog, selected, busy, regenerating,
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex items-center gap-2 text-[11px] text-zinc-500">Scene {index + 1} · {KIND_LABEL[scene.kind]}
           {scene.kind === 'stat' && scene.stat && <span className="rounded bg-zinc-800 px-1.5 text-zinc-300">{scene.stat}</span>}</div>
-        <Input value={scene.headline} maxLength={120} aria-label={`Scene ${index + 1} headline`} onChange={event => onEdit({ headline: event.target.value })} className="font-medium" />
-        <div className="flex items-center gap-2">
-          <Input value={scene.detail} maxLength={160} aria-label={`Scene ${index + 1} detail`} placeholder="Detail" onChange={event => onEdit({ detail: event.target.value })}
-            className={scene.hide_detail ? 'opacity-50' : undefined} />
-          {scene.detail && <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-zinc-400" title="Keep the detail off the screen; the voice still reads it">
-            <Checkbox checked={!!scene.hide_detail} ariaLabel={`Hide scene ${index + 1} detail`} onCheckedChange={on => onEdit({ hide_detail: on ? true : null })} />Hide</label>}
-        </div>
+        {/* Every layout is all headline, sized down to fit; there is no detail line. */}
+        <Textarea value={scene.headline} maxLength={600} rows={3} aria-label={`Scene ${index + 1} headline`} onChange={event => onEdit({ headline: event.target.value })} className="resize-y text-sm font-medium" />
         <Textarea value={scene.say ?? ''} maxLength={SAY_LIMIT} rows={2} aria-label={`Scene ${index + 1} voice says`}
           placeholder={`Voice says (optional): ${screenWords(scene) || 'the screen text'}`} onChange={event => onEdit({ say: event.target.value })}
-          title="Narration for this scene. Leave empty to read the headline and detail. Up to about 18 seconds." className="text-xs" />
+          title="Narration for this scene. Leave empty to read the headline. Up to about 18 seconds." className="text-xs" />
       </div>
       <IconButton aria-label={scene.locked ? `Unlock scene ${index + 1}` : `Lock scene ${index + 1}`} aria-pressed={!!scene.locked} disabled={busy}
         title={scene.locked ? 'Locked: the AI leaves this scene alone' : 'Lock so the AI leaves this scene alone'} className={scene.locked ? 'text-amber-300' : undefined}
@@ -191,15 +125,10 @@ function SceneCard({ scene, index, count, catalog, selected, busy, regenerating,
     </div>
     <div className="grid grid-cols-2 gap-2 lg:grid-cols-3">
       {chip('Layout', 'layout', scene.layout, layout => onEdit({ layout: layout as CompositionScene['layout'] }))}
-      {textMoves && <div className="min-w-0 space-y-1" title="Move the headline and detail up or down the photo">
-        <p className="text-[10px] uppercase tracking-wide text-zinc-500">Text place</p>
-        <Select ariaLabel={`Scene ${index + 1} text place`} value={scene.text_position == null ? DEFAULT : String(scene.text_position)}
-          options={textPlaceOptions(scene.text_position)} onValueChange={v => onEdit({ text_position: v === DEFAULT ? null : Number(v) })} />
-      </div>}
       {chip('Camera', 'camera', scene.camera ?? '', camera => onEdit({ camera: (camera || null) as CompositionScene['camera'] }), 'Recipe default')}
       {index > 0 && chip('Transition in', 'transition', scene.transition ?? '', t => onEdit({ transition: (t || null) as CompositionScene['transition'] }), 'Crossfade')}
       {chip('Headline', 'animation', role('headline'), a => setRole('headline', a), 'Layout default')}
-      {scene.detail && chip('Detail', 'animation', role('detail'), a => setRole('detail', a), 'Layout default')}
+      {scene.kind === 'quote' && scene.attribution && chip('Quote credit', 'animation', role('detail'), a => setRole('detail', a), 'Layout default')}
       {chip('Then', 'emphasis', scene.emphasis ?? '', e => onEdit({ emphasis: (e || null) as CompositionScene['emphasis'] }), 'Stays still')}
       {chip('Exit', 'exit', scene.exit ?? '', e => onEdit({ exit: (e || null) as CompositionScene['exit'] }), 'Fade')}
       {(scene.kind === 'stat' || scene.kind === 'quote') && chip(scene.kind === 'stat' ? 'Figure' : 'Quote mark', 'animation', role('lead'), a => setRole('lead', a), 'Layout default')}
@@ -268,8 +197,7 @@ function VoicePanel({ composition, busy, voicing, scripting, note, onAdd, onRemo
 }
 
 /** AI Reel Studio: the AI composes each scene from independent parts; the operator can change any part or ask the director. */
-export function AIReelStudio({ active, onUseReel }: Props) {
-  const studio = useAIReelStudio(active, onUseReel);
+export function AIReelStudio({ active, studio, nav }: Props) {
   const { doc, catalog, busy, job, fresh } = studio;
   const [scene, setScene] = useState(0);
   const [regenerating, setRegenerating] = useState<number | null>(null);
@@ -278,38 +206,30 @@ export function AIReelStudio({ active, onUseReel }: Props) {
   useEffect(() => { if (doc) setScene(i => Math.min(i, doc.composition.scenes.length - 1)); }, [doc]);
   const done = job && fresh && job.state === 'completed' ? job : null;
   useEffect(() => {
-    if (!done) { setVideo(''); return; }
+    setVideo('');
+    if (!active || !done) return;
     let url = '', cancelled = false;
     reelApi.video(done.id).then(blob => { if (!cancelled) { url = URL.createObjectURL(blob); setVideo(url); } }).catch(() => undefined);
     return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
-  }, [done?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  // AI Studio's own recipes first; Reel Studio's looks stay available, named as such.
-  const recipes = useMemo(() => [...(catalog?.recipes ?? [])].sort((a, b) => Number(a.studio === 'reel') - Number(b.studio === 'reel'))
-    .map(r => ({ value: r.id, label: r.studio === 'reel' ? `Reel Studio · ${r.label}` : r.label })), [catalog]);
+  }, [active, done?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const recipes = useMemo(() => recipeOptions(catalog), [catalog]);
   usePastedImages(files => studio.pastePhotos(files), !!(active && doc && !busy), studio.setError);
   const changed = useMemo(() => new Set((studio.directed?.changes ?? []).flatMap(c => c.scene ? [c.scene - 1] : [])), [studio.directed]);
 
-  if (!studio.loaded || !catalog) return <div className="flex h-full items-center justify-center p-10">
-    {studio.error ? <Alert variant="danger" className="max-w-md">{studio.error}</Alert> : <Spinner label="Loading AI Reel Studio" className="text-zinc-500" />}
-  </div>;
+  if (!doc || !catalog) return null;
 
-  const recent = studio.drafts.map(d => ({ value: d.id, label: d.reel.scenes.find(s => s.headline)?.headline.slice(0, 60) || 'Untitled reel' }));
   const rendering = busy === 'render' || studio.working;
   // In the editor each column scrolls on its own on wide screens: the preview and director stay in reach of any scene.
-  return <div className={`mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 lg:p-6 ${doc ? 'lg:h-full lg:pb-0' : ''}`}>
+  return <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 lg:h-full lg:p-6 lg:pb-0">
     <header className="flex items-center gap-3">
-      <Wand2 className="h-4 w-4 text-sky-400" aria-hidden="true" /><h1 className="text-sm font-semibold text-zinc-100">AI Reel Studio</h1>
-      {recent.length > 0 && <div className="w-72 max-w-full shrink-0"><Select value={recent.some(r => r.value === studio.draftId) ? studio.draftId : ''} options={recent}
-        placeholder="Recent reels" ariaLabel="Recent AI reels" onValueChange={id => studio.open(studio.drafts.find(d => d.id === id) ?? null)} /></div>}
-      {doc && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => studio.open(null)}><Plus className="h-3.5 w-3.5" />New</Button>}
+      {nav}
       <span className="ml-auto text-xs text-zinc-500" aria-live="polite">{studio.saveState}</span>
     </header>
     {studio.error && <Alert variant="danger" role="alert">{studio.error}</Alert>}
 
-    {!doc ? <Start active={active} busy={busy === 'compose'} recipes={recipes} onCompose={(...args) => { void studio.compose(...args); }} />
-      : <div className="grid gap-6 lg:min-h-0 lg:flex-1 lg:grid-cols-[320px_minmax(0,1fr)]">
+    <div className="grid gap-6 lg:min-h-0 lg:flex-1 lg:grid-cols-[320px_minmax(0,1fr)]">
         <div className="space-y-4 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pb-6 lg:pr-1" aria-label="Preview and director">
-          <Preview composition={doc.composition} scene={scene} onScene={setScene} video={video}
+          <Preview active={active} composition={doc.composition} scene={scene} onScene={setScene} video={video}
             onFrame={patch => studio.editScene(scene, { background: { ...doc.composition.scenes[scene].background, ...patch } })} />
           <DirectorPanel model={modelLabel(loadAISettings(), 'direct')} busy={!!busy} directing={busy === 'direct'} result={studio.directed}
             onDirect={instruction => { void studio.direct(instruction); }} onUndo={studio.undoDirected} onScene={setScene} />
@@ -332,7 +252,7 @@ export function AIReelStudio({ active, onUseReel }: Props) {
         <div className="min-w-0 space-y-4 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain lg:pb-6 lg:pr-1" aria-label="Scenes and settings">
           <div className="flex flex-wrap items-end gap-3">
             <div className="w-48 space-y-1"><p className="text-[10px] uppercase tracking-wide text-zinc-500">Recipe</p>
-              <Select ariaLabel="Recipe" value={doc.composition.recipe ?? 'clean'} options={recipes} disabled={!!busy}
+              <Select ariaLabel="Recipe" value={doc.composition.recipe ?? 'editorial'} options={recipes} disabled={!!busy}
                 onValueChange={recipe => { void studio.changeRecipe(recipe); }} /></div>
             <div className="w-40 space-y-1"><p className="text-[10px] uppercase tracking-wide text-zinc-500">Pacing</p>
               <Select ariaLabel="Pacing" value={doc.composition.pacing} options={PACING}
@@ -378,6 +298,6 @@ export function AIReelStudio({ active, onUseReel }: Props) {
           </label>}
           <Button variant="ghost" size="sm" className="text-zinc-500" onClick={() => { void studio.discard(); }}>Delete this reel</Button>
         </div>
-      </div>}
+      </div>
   </div>;
 }

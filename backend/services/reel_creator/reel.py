@@ -1,40 +1,74 @@
 """The reel document: a list of scenes plus a look. Simple mode fills it in; advanced mode adds styles over the look."""
 import re
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
-from .audio_presets import PRESETS
+from .audio_presets import known_preset
 
 # Defaults per look; users may override the tag and accent only.
 LOOKS = {
-    'breaking': dict(name='Breaking', tag='BREAKING NEWS', accent='#e11d2e', music='breaking'),
-    'hot': dict(name='Hot', tag='HOT NEWS', accent='#ff9f0a', music='live_update'),
-    'politics': dict(name='Politics', tag='POLITICS', accent='#e8c07a', music='washington_watch'),
-    'clean': dict(name='Clean', tag='NEWS', accent='#1d6fe8', music='headlines'),
-    'wire': dict(name='Wire', tag='LATEST', accent='#f2780c', music='urgent_wire'),
-    'pop_art': dict(name='Pop Art', tag='TRENDING', accent='#ccff00', music='headlines'),
-    'editorial': dict(name='Editorial', tag='ANALYSIS', accent='#d7261e', music='major_headline'),
+    'politics': dict(name='Politics', tag='BREAKING NEWS', accent='#e8c07a', music='daily_news'),
+    'editorial': dict(name='Editorial', tag='BREAKING NEWS', accent='#d7261e', music='news_intro'),
+    'breaking_card': dict(name='Breaking card', tag='BREAKING NEWS', accent='#d7261e', music='breaking_intro'),
+    'poster': dict(name='Poster', tag='BREAKING NEWS', accent='#ffffff', music='news_opener'),
+    # Finished images made into a reel as they are: no text, no AI. Not offered in the look picker.
+    'image': dict(name='Image', tag='', accent='#ffffff', music='news_opener'),
 }
 MAX_SCENES = 8
-RATIOS = {'9:16': 1920, '4:5': 1350}  # design height at a 1080 design width
+RATIOS = {'9:16': 1920, '4:5': 1350, '2:3': 1620}  # design height at a 1080 design width
 MAX_SECONDS = 90
-Look = Literal['breaking', 'hot', 'politics', 'clean', 'wire', 'editorial', 'pop_art']
+Look = Literal['politics', 'editorial', 'breaking_card', 'poster', 'image']
+TextLook = Literal['politics', 'editorial', 'breaking_card', 'poster']  # the looks with text: what the AI may choose
+TEXT_LOOKS = get_args(TextLook)
+DEFAULT_LOOK = 'editorial'  # what a reel saved with a look that no longer exists opens as
+RETIRED_LOOKS = ('breaking', 'hot', 'clean', 'wire', 'pop_art')
 Motion = Literal['auto', 'zoom_in', 'zoom_out', 'none']  # auto alternates push-in and pull-out by scene
-Ratio = Literal['9:16', '4:5']
+Ratio = Literal['9:16', '4:5', '2:3']
 SceneKind = Literal['story', 'stat', 'quote', 'end']
 # Advanced mode: elements a look draws, by role. A style overrides the look for one role; unset fields keep the look's.
-Role = Literal['headline', 'detail', 'lead', 'label', 'credit', 'brand', 'logo', 'ticker']
+Role = Literal['headline', 'detail', 'lead', 'label', 'credit', 'brand', 'logo', 'ticker', 'inset']
 Face = Literal['bold', 'regular', 'display', 'condensed', 'condensed-semi', 'serif', 'serif-italic']
 Anim = Literal['fade', 'rise', 'left', 'pop', 'wipe', 'none']
 Transition = Literal['fade', 'cut', 'slide']
 HEX = r'#[a-f0-9]{6}'
 
 
+def retired_look(value, drop=()):
+    """A saved reel or house style with its look renamed or removed, and any fields that went with it dropped."""
+    if not isinstance(value, dict):
+        return value
+    value = {k: v for k, v in value.items() if k not in drop}
+    if value.get('look') == 'story':  # drafts saved before the rename
+        value['look'] = 'politics'
+    elif value.get('look') in RETIRED_LOOKS:
+        value['look'] = DEFAULT_LOOK
+    return value
+
+
 def hex_color(value):
     if value is not None and not re.fullmatch(HEX, value.lower()):
         raise ValueError('Choose a six-digit color')
     return value.lower() if value else None
+
+
+HEADLINE_MAX = 600   # a breaking card's headline is the whole card, as long as fits; other looks fit far less and say so
+HIGHLIGHT_MAX = 80   # up to three phrases, separated by |
+
+
+def highlight_phrases(highlight):
+    """The phrases of a highlight: several may be given, separated by |."""
+    return [p for p in (' '.join(part.split()) for part in highlight.split('|')) if p]
+
+
+def highlight_spans(text, highlight):
+    """(start, end) of each highlighted phrase found in `text` (spacing collapsed), in order and never overlapping."""
+    spans = sorted(filter(None, (highlight_span(text, phrase) for phrase in highlight_phrases(highlight))))
+    out = []
+    for span in spans:
+        if not out or span[0] >= out[-1][1]:
+            out.append(span)
+    return out
 
 
 def highlight_span(text, phrase):
@@ -80,9 +114,26 @@ def compact(styles):
     return {role: style.model_dump(exclude_none=True) for role, style in styles.items()}
 
 
+class Inset(BaseModel):
+    """A second, smaller photo over the main one: the person the story is about, or a detail it turns on."""
+    model_config = ConfigDict(extra='forbid')
+    image_id: str
+    shape: Literal['circle', 'square'] = 'circle'
+    position: Literal['top_right', 'top_left', 'bottom_right', 'bottom_left'] = 'top_right'
+    focal_x: float = Field(default=.5, ge=0, le=1, allow_inf_nan=False)
+    focal_y: float = Field(default=.4, ge=0, le=1, allow_inf_nan=False)
+
+    @field_validator('image_id')
+    @classmethod
+    def asset_id(cls, value):
+        if not re.fullmatch(r'[a-f0-9]{32}', value):
+            raise ValueError('Invalid asset ID')
+        return value
+
+
 class Scene(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    headline: str = Field(default='', max_length=120)
+    headline: str = Field(default='', max_length=HEADLINE_MAX)
     detail: str = Field(default='', max_length=160)
     image_id: str | None = None
     focal_x: float = Field(default=.5, ge=0, le=1, allow_inf_nan=False)
@@ -95,7 +146,7 @@ class Scene(BaseModel):
     kind: SceneKind = 'story'
     stat: str = Field(default='', max_length=24)
     attribution: str = Field(default='', max_length=60)
-    highlight: str = Field(default='', max_length=40)  # words of the headline drawn in the accent color
+    highlight: str = Field(default='', max_length=HIGHLIGHT_MAX)  # words of the headline drawn in the accent color; phrases split by |
     credit: str = Field(default='', max_length=60)  # who took or supplied the photo, e.g. 'Photo: AP'; drawn only with a photo
     # Advanced mode. Unset values follow the reel and the look.
     style: Styles = Field(default_factory=dict)  # this scene only; laid over the reel's styles
@@ -103,13 +154,20 @@ class Scene(BaseModel):
     transition: Transition | None = None  # how this scene replaces the one before it; None = crossfade
     shade: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)  # times the look's darkening behind text
     backdrop: str | None = None  # color behind a scene with no photo; None = the accent-tinted dark gradient
-    # Where the text block sits in the safe area, 0 = highest, 1 = lowest; None = where the look puts it. Breaking and Wire only.
-    text_position: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
-    # How big the photo is against the text on looks that split the frame between them, 0 = the look's smallest photo,
-    # 1 = its largest; None = as big as the text leaves room for. Politics, Clean, Editorial and Pop Art only.
+    # How big the photo is against the text, 0 = the look's smallest photo, 1 = its largest; None = as big as the
+    # text leaves room for.
     photo_size: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    text_y: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)  # Poster: 0 highest, 1 lowest
     # The operator locked this scene: the AI director leaves it as it is. Never drawn.
     locked: bool | None = None
+    inset: Inset | None = None  # a second, smaller photo over the main one
+    lower_image_id: str | None = None  # Poster: the photo under the text (the scene's own photo is above it)
+
+    @model_validator(mode='before')
+    @classmethod
+    def retired_fields(cls, value):
+        """The text position went with the looks whose text floated over the photo; older drafts may still carry it."""
+        return {k: v for k, v in value.items() if k != 'text_position'} if isinstance(value, dict) else value
 
     @field_validator('backdrop')
     @classmethod
@@ -139,6 +197,13 @@ class Scene(BaseModel):
             raise ValueError('Unsupported control character')
         return ' '.join(value.split())
 
+    @field_validator('highlight')
+    @classmethod
+    def few_phrases(cls, value):
+        if len(highlight_phrases(value)) > 3:
+            raise ValueError('Highlight up to three phrases.')
+        return ' | '.join(highlight_phrases(value)) if '|' in value else value
+
     @property
     def lead(self):
         """The large element above the headline, or '' for a plain story scene."""
@@ -156,7 +221,7 @@ class Scene(BaseModel):
         credit = '— ' + self.attribution if self.kind == 'quote' and self.attribution else ''
         return '\n'.join(filter(None, [credit, self.detail]))
 
-    @field_validator('image_id')
+    @field_validator('image_id', 'lower_image_id')
     @classmethod
     def asset_id(cls, value):
         if value is not None and not re.fullmatch(r'[a-f0-9]{32}', value):
@@ -174,18 +239,17 @@ class Scene(BaseModel):
 class Reel(BaseModel):
     model_config = ConfigDict(extra='forbid')
     version: Literal[4] = 4
-    look: Look = 'breaking'
+    look: Look = DEFAULT_LOOK
     tag: str | None = Field(default=None, max_length=24)  # None = the look's own label; '' hides it
     accent: str | None = None  # None = the look's own color
     scenes: list[Scene] = Field(default_factory=lambda: [Scene()], min_length=1, max_length=MAX_SCENES)
     brand: str = Field(default='', max_length=48)
     logo_id: str | None = None
     source: str = Field(default='', max_length=90)
-    dateline: str = Field(default='', max_length=32)  # shown by Wire, Editorial and the Breaking ticker
+    dateline: str = Field(default='', max_length=32)  # shown by Editorial
     ratio: Ratio = '9:16'
     motion: Motion = 'auto'
     show_progress: bool = True
-    live: bool = False  # Breaking only: the LIVE badge, for coverage that is actually live
     music: str = 'auto'  # auto = the look's own track | off | a bundled track id | custom
     music_id: str | None = None  # the uploaded audio asset when music is 'custom'
     style: Styles = Field(default_factory=dict)  # advanced mode: every scene, unless a scene sets its own
@@ -199,17 +263,16 @@ class Reel(BaseModel):
     def asset_id(cls, value):
         return Scene.asset_id(value)
 
-    @field_validator('look', mode='before')
+    @model_validator(mode='before')
     @classmethod
-    def renamed_look(cls, value):
-        return 'politics' if value == 'story' else value  # drafts saved before the rename
+    def retired(cls, value):
+        """Drafts saved with a look that was removed open as Editorial; the old Breaking LIVE badge is dropped."""
+        return retired_look(value, drop=('live',))
 
     @field_validator('music')
     @classmethod
     def known_music(cls, value):
-        if value not in ('auto', 'off', 'custom', *PRESETS):
-            raise ValueError('Choose one of the available music options.')
-        return value
+        return known_preset(value)
 
     @field_validator('accent')
     @classmethod
@@ -263,7 +326,9 @@ class Reel(BaseModel):
         return width, round(self.design_height * width / 1080 / 2) * 2
 
     def image_ids(self):
-        return [s.image_id for s in self.scenes if s.image_id]
+        """Every photo the reel draws: the scenes' own first (in order), then their insets."""
+        return ([s.image_id for s in self.scenes if s.image_id] + [s.inset.image_id for s in self.scenes if s.inset]
+                + [s.lower_image_id for s in self.scenes if s.lower_image_id])
 
 
 HOUSE_STYLE_FIELDS = ('look', 'tag', 'accent', 'ratio', 'motion', 'show_progress', 'music', 'style')
@@ -275,7 +340,7 @@ class HouseStyle(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str = Field(pattern=r'^[a-f0-9]{32}$')
     name: str = Field(min_length=1, max_length=40)
-    look: Look = 'breaking'
+    look: Look = DEFAULT_LOOK
     tag: str | None = Field(default=None, max_length=24)
     accent: str | None = None
     ratio: Ratio = '9:16'
@@ -283,6 +348,11 @@ class HouseStyle(BaseModel):
     show_progress: bool = True
     music: str = 'auto'
     style: Styles = Field(default_factory=dict)
+
+    @model_validator(mode='before')
+    @classmethod
+    def retired(cls, value):
+        return retired_look(value)
 
     @field_validator('name')
     @classmethod

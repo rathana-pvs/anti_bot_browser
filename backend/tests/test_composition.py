@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from backend.services.reel_creator import components
 from backend.services.reel_creator.composition import CompositionPlan, Composition, CScene, Background, from_reel, parse_document, plan_for
-from backend.services.reel_creator.reel import LOOKS, ElementStyle, Reel, Scene
+from backend.services.reel_creator.reel import LOOKS, TEXT_LOOKS, ElementStyle, Reel, Scene
 from backend.services.reel_creator.renderer import Plan
 from backend.services.reel_creator.service import ReelCreator
 
@@ -49,13 +49,13 @@ def times(plan):
 def test_parts_registry_matches_the_schema_literals():
     for kind, literal in components.LITERALS.items():
         assert {p.id for p in components.PARTS if p.kind == kind} == components.literal_values(kind), kind
-    assert {r.look for r in components.RECIPES} == set(LOOKS)
+    assert {r.look for r in components.RECIPES} == set(TEXT_LOOKS)
     from backend.services.reel_creator.renderer import TYPE
     assert all(p.look in TYPE and hasattr(Plan, '_' + p.look) for p in components.parts('layout'))
     assert all(p.use_when for p in components.PARTS)
 
 
-@pytest.mark.parametrize('look', sorted(LOOKS))
+@pytest.mark.parametrize('look', sorted(TEXT_LOOKS))
 @pytest.mark.parametrize('ratio', ['9:16', '4:5'])
 def test_every_look_renders_the_same_as_a_composition(tmp_path, look, ratio):
     images = {'a' * 32: photo(tmp_path)}
@@ -72,7 +72,7 @@ def test_styles_motion_and_transitions_survive_conversion(tmp_path):
     base[0] = base[0].model_copy(update=dict(style={'headline': ElementStyle(font='serif', animation='wipe', color='#ffcc00')}, motion='none'))
     base[1] = base[1].model_copy(update=dict(transition='slide', fit='blur'))
     base[2] = base[2].model_copy(update=dict(transition='cut', backdrop='#223344'))
-    reel = Reel(look='wire', motion='zoom_out', accent='#12ab34', tag='LIVE NOW', style={'detail': ElementStyle(scale=.8)}, scenes=base)
+    reel = Reel(look='politics', motion='zoom_out', accent='#12ab34', tag='LIVE NOW', style={'detail': ElementStyle(scale=.8)}, scenes=base)
     composition = from_reel(reel)
     assert composition.scenes[0].camera == 'still' and composition.scenes[1].transition == 'slide'
     old, new = Plan(reel, WIDTH, images), CompositionPlan(composition, WIDTH, images)
@@ -82,8 +82,8 @@ def test_styles_motion_and_transitions_survive_conversion(tmp_path):
 
 def test_each_scene_of_a_mixed_composition_is_drawn_by_its_own_layout(tmp_path):
     images = {'a' * 32: photo(tmp_path)}
-    layouts = ['news_strap', 'magazine', 'light_card', 'photo_panel']
-    composition = from_reel(Reel(look='clean', scenes=scenes('a' * 32)))
+    layouts = ['photo_panel', 'magazine', 'magazine', 'photo_panel']
+    composition = from_reel(Reel(look='politics', scenes=scenes('a' * 32)))
     mixed = composition.model_copy(update=dict(scenes=[s.model_copy(update=dict(layout=layout)) for s, layout in zip(composition.scenes, layouts)]))
     plan = CompositionPlan(mixed, WIDTH, images)
     for index, layout in enumerate(layouts):
@@ -94,8 +94,8 @@ def test_each_scene_of_a_mixed_composition_is_drawn_by_its_own_layout(tmp_path):
 
 
 def test_a_scene_too_long_for_its_layout_is_named():
-    composition = Composition(scenes=[CScene(layout='light_card', headline='Short headline'),
-                                      CScene(layout='big_headline', kind='stat', stat='W' * 23, headline='Count')])
+    composition = Composition(scenes=[CScene(layout='magazine', headline='Short headline'),
+                                      CScene(layout='photo_panel', kind='stat', stat='W' * 23, headline='Count')])
     with pytest.raises(ValueError, match='Scene 2'):
         CompositionPlan(composition, WIDTH, {})
 
@@ -110,6 +110,9 @@ def test_composition_documents_validate_and_round_trip():
         Composition(recipe='nonsense')
     with pytest.raises(ValidationError):
         CScene(layout='nonsense')
+    old = Composition.model_validate({'recipe': 'spotlight', 'theme': {'live': True},
+                                      'scenes': [{'layout': 'big_number', 'text_position': .2, 'headline': 'A'}]})
+    assert old.recipe == 'editorial' and old.scenes[0].layout == 'magazine'   # removed recipes and layouts open as Editorial
     with pytest.raises(ValidationError):
         Composition(scenes=[CScene(headline='x', seconds=20)] * 5)
 
@@ -122,7 +125,7 @@ def test_the_service_renders_a_composition_poster_and_layout(tmp_path):
         asset = creator.import_asset(data.getvalue(), 'news.png', 'image')
         composition = Composition(recipe='politics', scenes=[
             CScene(layout='photo_panel', headline='Council approves flood relief', background=Background(image_id=asset['id'])),
-            CScene(layout='pop_collage', headline='Mayor celebrates the vote', background=Background(image_id=asset['id']))])
+            CScene(layout='magazine', headline='Mayor celebrates the vote', background=Background(image_id=asset['id']))])
         poster = Image.open(io.BytesIO(creator.render_poster(composition, 1)))
         assert poster.size[0] > 0
         assert creator.scene_layout(composition, 0)['boxes']
@@ -141,11 +144,12 @@ def composed(image_id, **scene):
     return Composition(scenes=[CScene(**{**base, **scene}), CScene(headline='What do you think?', kind='end')])
 
 
-@pytest.mark.parametrize('layout', ['big_number', 'quote_card', 'centered_card', 'split'])
-def test_new_layouts_draw_their_text_and_photo(tmp_path, layout):
+@pytest.mark.parametrize('layout', ['photo_panel', 'magazine'])
+@pytest.mark.parametrize('kind', ['story', 'stat', 'quote'])
+def test_every_layout_draws_each_scene_kind_with_and_without_a_photo(tmp_path, layout, kind):
     images = {'a' * 32: photo(tmp_path)}
-    kind = {'big_number': dict(kind='stat', stat='300,000', headline='Homes without power'),
-            'quote_card': dict(kind='quote', headline='We will rebuild every home', attribution='Mayor Lina Chan')}.get(layout, {})
+    kind = {'stat': dict(kind='stat', stat='300,000', headline='Homes without power'),
+            'quote': dict(kind='quote', headline='We will rebuild every home', attribution='Mayor Lina Chan')}.get(kind, {})
     plan = CompositionPlan(composed('a' * 32, layout=layout, **kind), WIDTH, images)
     boxes = {b['role'] for b in plan.layout(0)['boxes']}
     assert 'headline' in boxes and ('lead' in boxes) == bool(kind)
@@ -160,7 +164,7 @@ def test_word_by_word_and_typewriter_reveal_the_headline_in_steps(tmp_path):
     from backend.services.reel_creator.composition import PartStyle
     for motion in ('words', 'typewriter'):
         plan = CompositionPlan(composed('a' * 32, styles={'headline': PartStyle(animation=motion)}), WIDTH, images)
-        line = next(e for e in plan.scene_plans[0].scene_elements[0] if e.role == 'headline')
+        line = max((e for e in plan.scene_plans[0].scene_elements[0] if e.role == 'headline'), key=lambda e: len(e.cuts))
         assert line.anim == motion and len(line.cuts) >= 2 and list(line.cuts) == sorted(line.cuts)
         assert line.dur >= .45  # takes as long as its words or letters need, never less than a plain entrance
         early, late = plan.scene_plans[0]._revealed(line.tile, line.cuts, .3, motion == 'words'), line.tile
@@ -171,12 +175,12 @@ def test_word_by_word_and_typewriter_reveal_the_headline_in_steps(tmp_path):
 def test_count_up_climbs_to_the_figure_and_words_fall_back_to_pop(tmp_path):
     images = {'a' * 32: photo(tmp_path)}
     from backend.services.reel_creator.composition import PartStyle
-    plan = CompositionPlan(composed('a' * 32, layout='big_number', kind='stat', stat='$1,250', headline='Paid to each family',
+    plan = CompositionPlan(composed('a' * 32, layout='photo_panel', kind='stat', stat='$1,250', headline='Paid to each family',
                                     styles={'lead': PartStyle(animation='count_up')}), WIDTH, images)
     lead = next(e for e in plan.scene_plans[0].scene_elements[0] if e.role == 'lead')
     assert lead.anim == 'count_up' and len(lead.frames) > 10 and lead.frames[-1].tobytes() == lead.tile.tobytes()
     assert all(f.size == lead.tile.size for f in lead.frames)
-    words = CompositionPlan(composed('a' * 32, layout='big_number', kind='stat', stat='half', headline='Of homes damaged',
+    words = CompositionPlan(composed('a' * 32, layout='photo_panel', kind='stat', stat='half', headline='Of homes damaged',
                                      styles={'lead': PartStyle(animation='count_up')}), WIDTH, images)
     assert next(e for e in words.scene_plans[0].scene_elements[0] if e.role == 'lead').anim == 'pop'
 
@@ -184,7 +188,7 @@ def test_count_up_climbs_to_the_figure_and_words_fall_back_to_pop(tmp_path):
 @pytest.mark.parametrize('camera', ['pan_left', 'pan_right', 'pan_up', 'push_face'])
 def test_new_cameras_move_the_photo(tmp_path, camera):
     images = {'a' * 32: photo(tmp_path, size=(1600, 1600))}
-    plan = CompositionPlan(composed('a' * 32, camera=camera, layout='news_strap'), WIDTH, images)
+    plan = CompositionPlan(composed('a' * 32, camera=camera, layout='photo_panel'), WIDTH, images)
     start, end = plan.background(0, .1), plan.background(0, plan.lengths[0] - .1)
     assert not same(start, end)
 
@@ -216,9 +220,9 @@ def test_a_quote_with_a_speaker_and_a_detail_line_lays_out_in_every_look():
 
 def motion_reel(tmp_path, **scene):
     images = {'a' * 32: photo(tmp_path, size=(1400, 1000))}
-    first = CScene(layout='news_strap', headline='Metro Line 4 gets the green light', highlight='green light',
+    first = CScene(layout='photo_panel', headline='Metro Line 4 gets the green light', highlight='green light',
                    background=Background(image_id='a' * 32), camera='zoom_in', seconds=5, **scene)
-    return Composition(scenes=[first, CScene(layout='news_strap', headline='Work starts in March')]), images
+    return Composition(scenes=[first, CScene(layout='photo_panel', headline='Work starts in March')]), images
 
 
 def test_the_camera_waits_for_the_text(tmp_path):

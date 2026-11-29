@@ -18,7 +18,8 @@ import { PhoneSetupCard } from '../devices/PhoneSetupCard';
 
 const card = 'rounded-xl border border-zinc-800 bg-zinc-950/40 p-4';
 
-export function AccountOverview({ profile, proxies, profiles, devices, activity, onOpenQueue, onOpenTab, onToggleHold, onOpenDevice, onChanged }: {
+export function AccountOverview({ active = true, profile, proxies, profiles, devices, activity, onOpenQueue, onOpenTab, onToggleHold, onOpenDevice, onChanged }: {
+  active?: boolean;
   profile: Profile; proxies: ProxyItem[]; profiles?: Profile[]; devices: AndroidDevice[]; activity: AccountActivity;
   /** Opens the queue for this account, with one item's details open when given. */
   onOpenQueue: (executionId?: string) => void;
@@ -29,7 +30,7 @@ export function AccountOverview({ profile, proxies, profiles, devices, activity,
 }) {
   const network = networkSignal(profile, proxies);
   const android = isAndroid(profile);
-  const { health } = useAccountHealth();
+  const { health } = useAccountHealth(active);
   const stage = stageView(profile, health[profile.id]);
   const upcoming = activity.recent.filter(item => ['pending', 'ready'].includes(item.status))
     .sort((a, b) => (new Date(a.scheduled_at).getTime() || 0) - (new Date(b.scheduled_at).getTime() || 0)).slice(0, 5);
@@ -79,7 +80,7 @@ export function AccountOverview({ profile, proxies, profiles, devices, activity,
       </dl>
     </section>
 
-    {android ? <PhoneSide profile={profile} proxies={proxies} devices={devices} onOpenTab={onOpenTab} onChanged={onChanged} />
+    {android ? <PhoneSide active={active} profile={profile} proxies={proxies} devices={devices} onOpenTab={onOpenTab} onChanged={onChanged} />
       : <NetworkChecks profile={profile} proxyShare={<ProxyShareBadge profile={profile} proxies={proxies} profiles={profiles} />} />}
 
     <section className={cn(card, 'lg:col-span-2')} aria-labelledby="overview-work">
@@ -256,7 +257,8 @@ function TechnicalDetails({ profile }: { profile: Profile }) {
 }
 
 /** A phone account's setup until it is done, then its network. Read-only on a PC that doesn't manage the phone. */
-function PhoneSide({ profile, proxies, devices, onOpenTab, onChanged }: {
+function PhoneSide({ active, profile, proxies, devices, onOpenTab, onChanged }: {
+  active: boolean;
   profile: Profile; proxies: ProxyItem[]; devices: AndroidDevice[]; onOpenTab: (tab: AccountTab) => void;
   onChanged: () => Promise<void> | void;
 }) {
@@ -272,11 +274,11 @@ function PhoneSide({ profile, proxies, devices, onOpenTab, onChanged }: {
   const facebookReady = profile.android_setup?.steps?.facebook_ready?.status === 'passed';
   return profile.android_setup?.state === 'done'
     ? <div className="space-y-3">
-      {!facebookReady && <PhoneSetupCard profile={profile} onOpenScreen={() => onOpenTab('browser')} onChanged={onChanged} />}
+      {!facebookReady && <PhoneSetupCard active={active} profile={profile} onOpenScreen={() => onOpenTab('browser')} onChanged={onChanged} />}
       <PhoneNetworkCard profile={profile} proxies={proxies} devices={devices} onChanged={onChanged} canChangeProxy={phone?.role === 'primary'} />
     </div>
     : <div className="space-y-3">
-      <PhoneSetupCard profile={profile} onOpenScreen={() => onOpenTab('browser')} onChanged={onChanged} />
+      <PhoneSetupCard active={active} profile={profile} onOpenScreen={() => onOpenTab('browser')} onChanged={onChanged} />
       {/* After a takeover without the PIN, an account whose proxy wasn't in this PC's pool needs one.
           A proxy that stopped working blocks setup at its network check, before a new phone is claimed,
           so it can be swapped as soon as the phone can try one. */}
