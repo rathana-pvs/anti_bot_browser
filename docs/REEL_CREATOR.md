@@ -15,7 +15,7 @@ your saved key). Photos, rendering and previews stay on the computer and never p
    returns that headline plus two alternatives. Every
    scene must be backed by a verbatim passage of the article; drafts that invent numbers or links are
    rejected and retried once.
-3. **Edit** in place: pick **9:16** or **4:5**, swap the hook, edit scene text, reorder or delete
+3. **Edit** in place: pick **2:3** (the default), **9:16** or **4:5**, swap the hook, edit scene text, reorder or delete
    scenes, change a scene's photo, set a brand name, logo and source line, choose music, and switch
    the progress line. Adding photos or **+ Scene** later writes text for the new scenes from the same
    article, continuing the story rather than repeating it. The phone preview shows the selected scene
