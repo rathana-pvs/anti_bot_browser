@@ -1,3 +1,26 @@
+# Version 2.5.1
+
+- New Poster reel look: two photos of the same height with the headline
+  between them, a moving background and sound. Move the text up or down and
+  change its size; AI writes copy shaped to fit it.
+- Make a reel from your own finished images, without AI. Each image is shown
+  whole and fills the frame.
+- Editorial, Politics and Breaking card show only the headline, with the same
+  BREAKING NEWS tag, using the full width.
+- Paste a photo with Ctrl+V to replace the selected scene's photo, the inset
+  photo or the Poster's second photo.
+- Read more can summarize the article with AI before publishing. When the
+  Gemini API is busy, captions and summaries can be written in any AI chat and
+  pasted back.
+- A small always-on-top status window keeps posting going while the main
+  window is closed. Browser and phone screens can pop out into their own
+  windows.
+- Fix Get Facebook ready failing at the photo picker.
+- Unused reel settings removed.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 2.5.0
 
 - Export a PC account to a file and import it on another PC, with its login,
