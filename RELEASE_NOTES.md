@@ -1,3 +1,20 @@
+# Version 2.5.2
+
+- Create reel from an article link now brings in the article's own photo and
+  uses it when you have not chosen one.
+- Article text from links is cleaner: the opening paragraph is kept,
+  sentences split around ads are joined back, and teaser headings and repeated
+  lines are removed.
+- A new reel is one card: a single headline that tells the whole story.
+- New reels are 2:3 by default and last 10 to 15 seconds. Scenes you time
+  yourself keep their length.
+- Politics, Editorial and Breaking card give the photo 55% of the frame, with
+  the headline sized to fit the rest; Photo size in Style still changes it.
+- Lighter shading over photos on Breaking card and Politics.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 2.5.1
 
 - New Poster reel look: two photos of the same height with the headline
