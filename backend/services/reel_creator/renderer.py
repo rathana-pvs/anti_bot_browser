@@ -46,6 +46,7 @@ TYPE = {
 # how far the tag reaches up into the photo's fade. The inset photo's size: a circle's diameter or a square's side.
 CARD_RULE_X, CARD_RULE_W, CARD_LEFT = 40, 8, 76
 CARD_TAG_H, CARD_TAG_GAP, CARD_OVERLAP = 76, 24, 44
+CARD_PHOTO = .55  # Politics, Editorial and Breaking card: the photo's share of the frame by default, when the headline fits beside it
 BREAKING = 'BREAKING NEWS'      # the one label every look draws: a red strap above the headline
 BREAKING_RED = (215, 38, 30, 255)
 INSET = {'circle': 430, 'square': 340}
@@ -153,7 +154,7 @@ class Plan:
         self.look_type = self.type = TYPE[self.look]
         self.ink = INK + (255,) if self.look in LIGHT_PAGE else WHITE
         self.images, self.logo_path = images, logo
-        self.lengths = [scene.length() for scene in reel.scenes]
+        self.lengths = reel.scene_lengths()
         self.starts = [sum(self.lengths[:i]) for i in range(len(self.lengths))]
         self.duration = sum(self.lengths)
         self.accent = rgb(reel.accent_color)
@@ -561,8 +562,11 @@ class Plan:
 
     def _scrim(self, base, shade=1):
         """Politics' photo melts into its text panel; `shade` scales it. Editorial's photo sits under the text and needs none."""
-        spec = {'politics': ((.74, 1.0, 1.0), (.25, .5), PANEL),
-                'breaking_card': ((.5, .88, 1.0), (.22, .45), CARD)}.get(self.look)
+        # (bottom fade start, end, strength), (top shade reach, strength), as shares of the photo's height. The bottom
+        # reaches full color only at the photo's edge, so most of the picture stays clear; the top keeps just enough
+        # shade for the logo and progress bar to read over a bright sky.
+        spec = {'politics': ((.76, 1.0, 1.0), (.2, .32), PANEL),
+                'breaking_card': ((.7, 1.0, 1.0), (.16, .22), CARD)}.get(self.look)
         if not spec or not shade:
             return base
         (start, end, strength), (reach, top_strength), color = spec
@@ -970,6 +974,18 @@ class Plan:
         r, g, b = color
         return (12, 12, 12, 255) if .2126 * r + .7152 * g + .0722 * b > 150 else WHITE
 
+    def _usual_photo(self, scene, chosen, usual, fallback, fit):
+        """Fit the text beside the photo: the size set for the scene; else the photo at CARD_PHOTO of the frame (`usual`,
+        the line between photo and text in design px); else, when the headline is too long for the rest even at its
+        smallest readable size, the photo sized to the text (`fallback`). `fit(line, set)` fits the text for a line.
+        Returns the fitted text and the chosen line (None = sized to the text)."""
+        if chosen is not None or self._bare(scene):
+            return *fit(chosen if chosen is not None else fallback, chosen is not None), chosen
+        try:
+            return *fit(usual, True), usual
+        except ValueError:
+            return *fit(fallback, False), None
+
     def _chosen_split(self, scene, smallest, largest):
         """Where the scene's own photo size puts the line between photo and text, in design px; None = the look decides."""
         if scene.photo_size is None or self._bare(scene):
@@ -989,8 +1005,9 @@ class Plan:
         low, high = round(self.DH * .30), round(self.DH * .66)  # a long headline may take most of the frame
         chosen = self._chosen_split(scene, low, high)
         limit = self.limit - 16  # large letters reach below their line pitch
-        hl, hs, dl, ds, block = self._fit(scene.headline, self._credit_line(scene), self.text_w,
-                                          limit - (chosen or low) - header - (24 if chosen else 0), det_pitch=1.4, gap=24, max_head_lines=16)
+        fit = lambda split, set_: self._fit(scene.headline, self._credit_line(scene), self.text_w,
+                                            limit - split - header - (24 if set_ else 0), det_pitch=1.4, gap=24, max_head_lines=16)
+        hl, hs, dl, ds, block, chosen = self._usual_photo(scene, chosen, round(self.DH * CARD_PHOTO), low, fit)
         if not block:
             return []
         if self._bare(scene):  # no photo: the panel is the whole frame and the text sits in the middle of it
@@ -1021,8 +1038,9 @@ class Plan:
         low, high = round(self.DH * .32), round(self.DH * .64)  # a long headline may take most of the card
         chosen = self._chosen_split(scene, low, high)
         limit = self.limit - 24  # large caps reach below their line pitch; keep the last line's tails inside the safe area
-        hl, hs, dl, ds, block = self._fit(scene.headline.upper(), self._credit_line(scene), width,
-                                          limit - (chosen or low) + CARD_OVERLAP - header, det_pitch=1.36, gap=22, max_head_lines=16)
+        fit = lambda split, _: self._fit(scene.headline.upper(), self._credit_line(scene), width,
+                                         limit - split + CARD_OVERLAP - header, det_pitch=1.36, gap=22, max_head_lines=16)
+        hl, hs, dl, ds, block, chosen = self._usual_photo(scene, chosen, round(self.DH * CARD_PHOTO), low, fit)
         if not block:
             return []
         if self._bare(scene):  # no photo: black from top to bottom, the text in the middle of what is free
@@ -1124,9 +1142,10 @@ class Plan:
         text_top = top + (CARD_TAG_H + CARD_TAG_GAP + 4 if self._has_tag else 0)
         low, high = round(self.DH * .42), round(self.DH * .74)  # a long headline may push the photo down to a strip
         chosen = self._chosen_split(scene, high, low)        # the photo is below the text: a bigger photo starts higher
-        room = self.limit - 16 - text_top if self._bare(scene) else (chosen or high) - 56 - text_top
-        hl, hs, dl, ds, block = self._fit(scene.headline, self._credit_line(scene), self.text_w, room,
-                                          det_pitch=1.4, gap=46, max_head_lines=16)
+        fit = lambda photo_top, _: self._fit(scene.headline, self._credit_line(scene), self.text_w,
+                                             self.limit - 16 - text_top if self._bare(scene) else photo_top - 56 - text_top,
+                                             det_pitch=1.4, gap=46, max_head_lines=16)
+        hl, hs, dl, ds, block, chosen = self._usual_photo(scene, chosen, round(self.DH * (1 - CARD_PHOTO)), high, fit)
         if not block:
             return []
         bare = self._bare(scene)

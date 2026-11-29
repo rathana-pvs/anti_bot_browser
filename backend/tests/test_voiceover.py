@@ -128,7 +128,7 @@ def creator(tmp_path):
 
 
 def composition():
-    return Composition(recipe='editorial', scenes=[CScene(headline='Metro Line 4 gets the green light', detail='The council voted 7 to 2.'),
+    return Composition(recipe='editorial', ratio='9:16', scenes=[CScene(headline='Metro Line 4 gets the green light', detail='The council voted 7 to 2.'),
                                                CScene(kind='end', headline='Would you ride it?')])
 
 

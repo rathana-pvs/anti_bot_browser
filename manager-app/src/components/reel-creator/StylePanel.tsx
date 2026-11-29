@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { Checkbox } from '../ui/Checkbox';
 import { Select } from '../ui/Select';
-import { effectiveStyle, sceneIsStyled, sceneSeconds } from '../../services/reelDocument';
+import { effectiveStyle, sceneIsStyled, sceneLengths } from '../../services/reelDocument';
 import type { ElementStyle, LookInfo, Reel, ReelLook, ReelScene, SceneLayout, StyleRole } from '../../types/reelCreator';
 
 interface Props {
@@ -160,12 +160,12 @@ function SceneBackdrop({ reel, scene, index, onScene, layout }: { reel: Reel; sc
       <input type="range" min={0} max={200} step={10} value={Math.round((scene.shade ?? 1) * 100)} aria-label="Shade behind text"
         onChange={event => onScene({ shade: Number(event.target.value) === 100 ? null : Number(event.target.value) / 100 })} className="w-full accent-violet-500" /></Row>}
     {!scene.image_id && <Row label="Background"><ColorField label="Scene background" value={scene.backdrop ?? null} onChange={backdrop => onScene({ backdrop })} /></Row>}
-    <Row label="Length" note={scene.seconds == null ? `Auto · ${sceneSeconds(scene)}s` : `${scene.seconds}s`}>
+    <Row label="Length" note={scene.seconds == null ? `Auto · ${sceneLengths(reel)[index]}s` : `${scene.seconds}s`}>
       <div className="flex items-center gap-3">
-        <input type="range" min={2} max={20} step={.5} value={sceneSeconds(scene)} aria-label="Scene length" disabled={scene.seconds == null}
+        <input type="range" min={2} max={20} step={.5} value={sceneLengths(reel)[index]} aria-label="Scene length" disabled={scene.seconds == null}
           onChange={event => onScene({ seconds: Number(event.target.value) })} className="w-full accent-violet-500 disabled:opacity-40" />
         <label className="flex shrink-0 items-center gap-2 text-xs text-zinc-300">
-          <Checkbox checked={scene.seconds == null} onCheckedChange={auto => onScene({ seconds: auto ? null : sceneSeconds(scene) })} />Auto</label>
+          <Checkbox checked={scene.seconds == null} onCheckedChange={auto => onScene({ seconds: auto ? null : sceneLengths(reel)[index] })} />Auto</label>
       </div>
     </Row>
   </div>;

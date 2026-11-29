@@ -5,7 +5,7 @@ import { IconButton } from '../ui/IconButton';
 import { Input } from '../ui/Input';
 import { Select } from '../ui/Select';
 import { Textarea } from '../ui/Textarea';
-import { KIND_NAMES, MAX_SCENES, highlightPhrases, posterTiers, sceneIsStyled, sceneSeconds } from '../../services/reelDocument';
+import { KIND_NAMES, MAX_SCENES, highlightPhrases, posterTiers, sceneIsStyled, sceneLengths } from '../../services/reelDocument';
 import type { Reel, ReelScene, SceneInset, SceneKind } from '../../types/reelCreator';
 import { Thumb } from './Thumb';
 
@@ -173,7 +173,7 @@ export function SceneList(p: Props) {
         <div className="flex shrink-0 flex-col items-center justify-between">
           <span className="flex items-center gap-1 text-[11px] tabular-nums text-zinc-500">
             {p.changed?.has(i) && <Wand2 className="h-3 w-3 text-sky-400" aria-label="Changed by the director" />}
-            {sceneIsStyled(scene) && <Paintbrush className="h-3 w-3 text-violet-400" aria-label="Has its own style" />}{sceneSeconds(scene)}s</span>
+            {sceneIsStyled(scene) && <Paintbrush className="h-3 w-3 text-violet-400" aria-label="Has its own style" />}{sceneLengths(p.reel)[i]}s</span>
           <div className="flex">
             <IconButton aria-label={scene.locked ? `Unlock scene ${i + 1}` : `Lock scene ${i + 1}`} aria-pressed={!!scene.locked}
               title={scene.locked ? 'Locked: the AI director leaves this scene alone' : 'Lock so the AI director leaves this scene alone'}

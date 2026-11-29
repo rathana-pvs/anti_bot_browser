@@ -18,6 +18,8 @@ LOOKS = {
 MAX_SCENES = 8
 RATIOS = {'9:16': 1920, '4:5': 1350, '2:3': 1620}  # design height at a 1080 design width
 MAX_SECONDS = 90
+REEL_SECONDS = (10., 15.)  # what a reel of auto-timed scenes lasts: long enough to read, short enough to finish
+MIN_SCENE_SECONDS = 3.5
 Look = Literal['politics', 'editorial', 'breaking_card', 'poster', 'image']
 TextLook = Literal['politics', 'editorial', 'breaking_card', 'poster']  # the looks with text: what the AI may choose
 TEXT_LOOKS = get_args(TextLook)
@@ -236,6 +238,30 @@ class Scene(BaseModel):
         return round(min(8.0, max(3.5, 2.6 + .3 * words)), 1)
 
 
+def fit_lengths(scenes):
+    """Each scene's seconds. Scenes timed by reading are stretched or shortened together so the reel lasts
+    REEL_SECONDS; scenes given their own length keep it, and no scene drops below a readable MIN_SCENE_SECONDS."""
+    lengths = [scene.length() for scene in scenes]
+    auto = [i for i, scene in enumerate(scenes) if scene.seconds is None]
+    if not auto:
+        return lengths
+    fixed = sum(lengths) - sum(lengths[i] for i in auto)
+    reading = sum(lengths[i] for i in auto)
+    low, high = REEL_SECONDS
+    target = min(max(fixed + reading, low), high) - fixed
+    if target <= 0 or abs(target - reading) < .05:
+        return lengths
+    scale = target / reading
+    for i in auto:
+        lengths[i] = round(min(20., max(MIN_SCENE_SECONDS, lengths[i] * scale)), 1)
+    # Rounding each scene can leave the total a tenth off; the last auto scene takes the difference.
+    drift = round(fixed + target - sum(lengths), 1)
+    if drift and MIN_SCENE_SECONDS <= lengths[auto[-1]] + drift <= 20 and all(
+            lengths[i] > MIN_SCENE_SECONDS for i in auto):
+        lengths[auto[-1]] = round(lengths[auto[-1]] + drift, 1)
+    return lengths
+
+
 class Reel(BaseModel):
     model_config = ConfigDict(extra='forbid')
     version: Literal[4] = 4
@@ -247,7 +273,7 @@ class Reel(BaseModel):
     logo_id: str | None = None
     source: str = Field(default='', max_length=90)
     dateline: str = Field(default='', max_length=32)  # shown by Editorial
-    ratio: Ratio = '9:16'
+    ratio: Ratio = '2:3'
     motion: Motion = 'auto'
     show_progress: bool = True
     music: str = 'auto'  # auto = the look's own track | off | a bundled track id | custom
@@ -300,7 +326,10 @@ class Reel(BaseModel):
 
     @property
     def duration(self):
-        return round(sum(scene.length() for scene in self.scenes), 1)
+        return round(sum(self.scene_lengths()), 1)
+
+    def scene_lengths(self):
+        return fit_lengths(self.scenes)
 
     @property
     def tag_text(self):
@@ -343,7 +372,7 @@ class HouseStyle(BaseModel):
     look: Look = DEFAULT_LOOK
     tag: str | None = Field(default=None, max_length=24)
     accent: str | None = None
-    ratio: Ratio = '9:16'
+    ratio: Ratio = '2:3'
     motion: Motion = 'auto'
     show_progress: bool = True
     music: str = 'auto'
