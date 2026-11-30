@@ -136,3 +136,19 @@ def test_queue_snapshots_approved_caption_for_every_profile(monkeypatch, tmp_pat
     assert post['hook_preparation']['approval_id'] == approved['approval_id']
     assert len(post['executions']) == 2
     assert {execution['spun_caption'] for execution in post['executions']} == {approved['final_caption']}
+
+
+def test_hooks_go_to_the_gateway_when_one_is_set(monkeypatch):
+    import httpx
+    seen = []
+
+    def post(url, headers, **kwargs):
+        seen.append((url, headers['x-goog-api-key']))
+        body = {'candidates': [{'content': {'parts': [{'text': json.dumps({'hooks': provider()})}]}}]}
+        return httpx.Response(200, json=body, request=httpx.Request('POST', url))
+
+    monkeypatch.setattr(hooks.httpx, 'post', post)
+    req = request().model_copy(update={'api_key': hooks.SecretStr('gk-hooks'), 'base_url': 'https://router.example'})
+    hooks.POOL.forget(['gk-hooks'])
+    assert hooks.generate(req)['status'] == 'ready'
+    assert seen[0] == ('https://router.example/v1beta/models/gemini-3.8-flash:generateContent', 'gk-hooks')

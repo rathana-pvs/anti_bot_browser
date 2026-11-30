@@ -12,7 +12,7 @@ import httpx
 from pydantic import BaseModel, Field, SecretStr
 from backend.config import DATA_DIR
 from backend.services.ai.key_pool import MAX_KEYS, POOL, KeysExhausted
-from backend.services.ai.request import keys_of
+from backend.services.ai.request import GOOGLE_BASE, BaseURL, keys_of
 from backend.services.reel_creator.news_ai import key_limit, log_usage
 from automation.engine.text_entry_policy import contains_link
 
@@ -43,6 +43,7 @@ class GenerateRequest(BaseModel):
     api_key: SecretStr = Field(default_factory=lambda: SecretStr(''))
     api_keys: list[SecretStr] = Field(default_factory=list, max_length=MAX_KEYS)
     model: str = Field(default='gemini-3.8-flash', pattern=r'^gemini-[a-zA-Z0-9.-]{1,80}$')
+    base_url: BaseURL = ''
 
 
 class ApproveRequest(BaseModel):
@@ -97,14 +98,14 @@ def valid_hook(text, context, previous):
     return not any(SequenceMatcher(None, normalized, normalize(old)).ratio() >= .85 for old in previous)
 
 
-def provider_generate(context, key, model, rejected):
+def provider_generate(context, key, model, rejected, base_url=''):
     if not key:
         raise ValueError('Configure a Gemini API key in Settings first')
     # API credentials travel in a header and are never stored in preparation records.
     payload = context.model_dump(exclude={'media_file'})
     payload['recent_hooks'] = (payload['recent_hooks'] + rejected)[-40:]
     response = httpx.post(
-        f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+        f'{base_url or GOOGLE_BASE}/v1beta/models/{model}:generateContent',
         headers={'x-goog-api-key': key},
         json={'systemInstruction': {'parts': [{'text': SYSTEM}]},
               'contents': [{'role': 'user', 'parts': [{'text': json.dumps(payload, ensure_ascii=False)}]}],
@@ -144,7 +145,9 @@ def generate(request: GenerateRequest, provider=None):
     context = request.context.model_copy(update={'recent_hooks': (request.context.recent_hooks + recent_approved_hooks())[-30:]})
     if not (context.original_caption.strip() or context.description.strip()):
         return {'status': 'needs_context', 'message': 'Add a caption or short post description.', 'candidates': []}
-    provider = provider or provider_generate
+    if provider is None:
+        def provider(context, key, model, rejected):
+            return provider_generate(context, key, model, rejected, request.base_url)
     candidates = []
     try:
         for _ in range(2):

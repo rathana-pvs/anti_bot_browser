@@ -180,7 +180,7 @@ class VoiceoverInput(AIConfig):
 @router.post('/compositions/voiceover')
 def voiceover(value: VoiceoverInput):
     """Narrate each scene (Gemini text-to-speech) and turn on captions that follow the voice."""
-    config = AIConfig(provider=value.provider, api_key=value.api_key, api_keys=value.api_keys, model=value.model)
+    config = AIConfig(provider=value.provider, api_key=value.api_key, api_keys=value.api_keys, model=value.model, base_url=value.base_url)
     return checked(get_service().add_voiceover, config, value.composition, value.voice)
 
 

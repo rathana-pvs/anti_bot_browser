@@ -15,6 +15,7 @@ from backend.services import website_connector as connector
 from backend.config import DATA_DIR, SHARED_MEDIA_DIR
 from backend.services.caption_hook import HookContext, valid_hook
 from backend.services.ai.key_pool import MAX_KEYS
+from backend.services.ai.request import BaseURL
 from backend.services.reel_creator.news_ai import SHORT_COPY_SOURCE_CHARS, provider_generate
 
 ROOT = DATA_DIR / 'website_connections'
@@ -184,6 +185,7 @@ class Prepare(BaseModel):
     api_key: SecretStr = Field(default_factory=lambda: SecretStr(''))
     api_keys: list[SecretStr] = Field(default_factory=list, max_length=MAX_KEYS)
     model: str = Field(default='gemini-3.8-flash', pattern=r'^gemini-[a-zA-Z0-9.-]{1,80}$')
+    base_url: BaseURL = ''
 
     def provider_context(self):
         # The AI sees what valid_hook checks numbers against; older hooks are still checked, just not all sent.
@@ -267,6 +269,7 @@ class PrepareCaptions(BaseModel):
     api_key: SecretStr = Field(default_factory=lambda: SecretStr(''))
     api_keys: list[SecretStr] = Field(default_factory=list, max_length=MAX_KEYS)
     model: str = Field(default='gemini-3.8-flash', pattern=r'^gemini-[a-zA-Z0-9.-]{1,80}$')
+    base_url: BaseURL = ''
 
 
 def caption_request(request, known=None):
@@ -280,7 +283,7 @@ def caption_request(request, known=None):
     return Prepare(request_id=uuid.uuid4().hex, connection_id='0' * 32, article={'title': title, 'content': source},
                    profiles=request.profiles, post_type=request.post_type, media_file=request.media_file,
                    known_captions=request.known_captions if known is None else known,
-                   api_key=request.api_key, api_keys=request.api_keys, model=request.model)
+                   api_key=request.api_key, api_keys=request.api_keys, model=request.model, base_url=request.base_url)
 
 
 def prepare_captions(request):
@@ -300,7 +303,7 @@ def article_json(article):
 
 
 def fingerprint(request):
-    value = request.model_dump(exclude={'api_key', 'api_keys', 'model', 'request_id'})
+    value = request.model_dump(exclude={'api_key', 'api_keys', 'model', 'base_url', 'request_id'})
     if not value['article']['custom_fields']:
         value['article'].pop('custom_fields')
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
@@ -426,6 +429,7 @@ class RegenerateHook(BaseModel):
     api_key: SecretStr = Field(default_factory=lambda: SecretStr(''))
     api_keys: list[SecretStr] = Field(default_factory=list, max_length=MAX_KEYS)
     model: str = Field(default='gemini-3.8-flash', pattern=r'^gemini-[a-zA-Z0-9.-]{1,80}$')
+    base_url: BaseURL = ''
 
 
 def regenerate_hook(request):
@@ -434,7 +438,7 @@ def regenerate_hook(request):
         raise ValueError('Prepare unique Read more captions before regenerating a hook.')
     context = Prepare(request_id=record['id'], connection_id='0' * 32, article=record['article_input'],
                       profiles=[request.profile_id], post_type=record['post_type'], media_file=record['media_file'],
-                      api_key=request.api_key, api_keys=request.api_keys, model=request.model)
+                      api_key=request.api_key, api_keys=request.api_keys, model=request.model, base_url=request.base_url)
     context._previous = request.other_captions
     return {'caption': generate_hooks(context)[0]}
 
@@ -455,6 +459,7 @@ class SummarizeArticle(BaseModel):
     api_key: SecretStr = Field(default_factory=lambda: SecretStr(''))
     api_keys: list[SecretStr] = Field(default_factory=list, max_length=MAX_KEYS)
     model: str = Field(default='gemini-3.8-flash', pattern=r'^gemini-[a-zA-Z0-9.-]{1,80}$')
+    base_url: BaseURL = ''
 
     def provider_context(self):
         return {'title': self.title, 'article': self.content, 'paragraphs': self.paragraphs,

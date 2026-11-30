@@ -192,9 +192,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
       setSaved(true);
       if (savedTimer.current) window.clearTimeout(savedTimer.current);
       savedTimer.current = window.setTimeout(() => setSaved(false), 1800);
-    } catch {
+    } catch (err) {
       setSaved(false);
-      setSaveError('Settings could not be saved on this computer. Check that local storage is available and try again.');
+      setSaveError(err instanceof Error && /gateway address/.test(err.message)
+        ? err.message :'Settings could not be saved on this computer. Check that local storage is available and try again.');
     }
   };
 
@@ -250,11 +251,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             {section === 'api-keys' ? (
               <div className="max-w-xl space-y-5">
                 <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-4 py-3 text-xs leading-5 text-amber-200/80">
-                  Your keys and model choice are saved on this computer. Keys are sent only to Google, when you use them.
+                  Your keys and model choice are saved on this computer. Keys are sent only to {apiKeys.gemini_base_url.trim() ? 'your gateway' : 'Google'}, when you use them.
                 </div>
                 <div className={card}>
                   <div>
-                    <p className="text-xs font-semibold text-zinc-100">Google Gemini keys</p>
+                    <p className="text-xs font-semibold text-zinc-100">Gateway (optional)</p>
+                    <p className="mt-1 text-[11px] leading-5 text-zinc-500">Send every Gemini call through a Gemini Key Router instead of straight to Google. Paste its address, then add its client token (gk-…) below as the key. Leave blank to use Google directly.</p>
+                  </div>
+                  <input type="url" aria-label="Gemini gateway address" value={apiKeys.gemini_base_url} onChange={(event) => change({ gemini_base_url: event.target.value })}
+                    placeholder="https://your-gateway.vercel.app" autoComplete="off" spellCheck={false}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-blue-500" />
+                </div>
+                <div className={card}>
+                  <div>
+                    <p className="text-xs font-semibold text-zinc-100">{apiKeys.gemini_base_url.trim() ? 'Gateway client tokens' : 'Google Gemini keys'}</p>
                     <p className="mt-1 text-[11px] leading-5 text-zinc-500">Keys take turns. When one hits a rate limit or its daily quota, or Google rejects it, the same request moves on to the next key, and that key rests until it can answer again.</p>
                   </div>
                   <GeminiKeys settings={apiKeys} statuses={keyStatuses} visible={visibleKeys} onToggle={toggle}
