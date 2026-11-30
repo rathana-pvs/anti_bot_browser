@@ -389,6 +389,8 @@ install_system_dependencies() {
     ca-certificates curl gnupg jq zip unzip rsync python3 python3-venv python3-pip
     build-essential iproute2 mesa-utils libgl1-mesa-dri mesa-vulkan-drivers vulkan-tools
     tesseract-ocr tesseract-ocr-eng ffmpeg libraqm0
+    # The desktop app's web view (WebKitGTK) decodes the phone's H.264 screen through GStreamer.
+    gstreamer1.0-libav gstreamer1.0-plugins-good
   )
   local missing=() package
   for package in "${packages[@]}"; do
