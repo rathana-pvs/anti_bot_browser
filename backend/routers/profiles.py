@@ -25,7 +25,7 @@ from backend.services.docker_service import (
     get_container_stats, get_container_status, get_container_statuses, get_profile_disk_usage,
     paste_text_to_container, remove_container, run_profile_action,
 )
-from backend.services import android_network, android_ownership
+from backend.services import android_network, android_ownership, container_files
 from backend.services.android_devices import ANDROID_RUNTIME
 from backend.services.evidence_cleanup import clean_profile_evidence
 from backend.services.profile_service import (
@@ -700,6 +700,57 @@ async def profile_paste(profile_id: str, payload: dict = Body(...)):
         return await paste_text_to_container(profile_id, text, payload.get("mode", "both"))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+class ContainerFilePathRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str
+
+
+def _files_call(action):
+    try:
+        return action()
+    except container_files.FileNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except container_files.ContainerFileError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/{profile_id}/files")
+def list_container_files(profile_id: str):
+    """The PC browser's Downloads folder, where files sent from this computer go."""
+    return _files_call(lambda: container_files.list_files(profile_id))
+
+
+@router.post("/{profile_id}/files", status_code=201)
+async def copy_container_file(profile_id: str, file: UploadFile = File(...)):
+    """One file of any kind per request, so the app can show each file's own result."""
+    import os
+    import tempfile
+    name = file.filename or "file"
+    fd, temp = tempfile.mkstemp(prefix="browser-copy-")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            await run_in_threadpool(shutil.copyfileobj, file.file, out, 1024 * 1024)
+        return await run_in_threadpool(lambda: _files_call(lambda: container_files.copy_file(profile_id, Path(temp), name)))
+    finally:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+
+
+@router.post("/{profile_id}/files/from-path", status_code=201)
+def copy_container_file_from_path(profile_id: str, request: ContainerFilePathRequest):
+    """A file dropped from this computer, given by its path (this API is loopback-only)."""
+    return _files_call(lambda: container_files.copy_local_file(profile_id, request.path))
+
+
+@router.delete("/{profile_id}/files/{name:path}")
+def remove_container_file(profile_id: str, name: str):
+    return _files_call(lambda: container_files.remove_file(profile_id, name))
 
 
 @router.delete("/{profile_id}")

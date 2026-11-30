@@ -1413,3 +1413,41 @@ export async function cleanStorage(dryRun = false): Promise<{ started: boolean; 
   if (!res.ok) throw await apiError(res, 'Failed to clean storage');
   return res.json();
 }
+
+/** A file in a PC account's browser Downloads folder (copied from this computer, or downloaded by the browser). */
+export interface BrowserFile {
+  name: string;
+  size_bytes: number;
+  modified_at?: string;
+}
+
+const browserFilesPath = (profileId: string) => `${API_BASE}/profiles/${encodeURIComponent(profileId)}/files`;
+
+/** The browser's Downloads folder; `running` is false when the browser is stopped or paused. */
+export async function fetchBrowserFiles(profileId: string): Promise<{ files: BrowserFile[]; running: boolean; folder: string }> {
+  const res = await fetch(browserFilesPath(profileId));
+  if (!res.ok) throw await apiError(res, 'Failed to load the browser’s files');
+  return res.json();
+}
+
+export async function copyFileToBrowser(profileId: string, file: File): Promise<BrowserFile> {
+  const body = new FormData();
+  body.append('file', file, file.name);
+  const res = await fetch(browserFilesPath(profileId), { method: 'POST', body });
+  if (!res.ok) throw await apiError(res, `Failed to copy ${file.name} to the browser`);
+  return res.json();
+}
+
+/** A file dropped from this computer that the web view handed over by its path only (Linux). */
+export async function copyPathToBrowser(profileId: string, path: string): Promise<BrowserFile> {
+  const res = await fetch(`${browserFilesPath(profileId)}/from-path`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
+  });
+  if (!res.ok) throw await apiError(res, `Failed to copy ${path.split('/').pop()} to the browser`);
+  return res.json();
+}
+
+export async function removeBrowserFile(profileId: string, name: string): Promise<void> {
+  const res = await fetch(`${browserFilesPath(profileId)}/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  if (!res.ok) throw await apiError(res, 'Failed to remove the file from the browser');
+}

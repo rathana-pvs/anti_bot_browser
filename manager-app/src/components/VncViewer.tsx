@@ -6,6 +6,9 @@ import { vncWebSocketUrl } from '../services/vncUrl';
 import { mirrorScreenSmoothly, needsSmoothScreen } from '../services/smoothScreen';
 import { pasteToProfile } from '../services/api';
 import { readHostClipboardText, writeHostClipboardText } from '../services/clipboard';
+import { droppedPaths } from '../services/devices';
+import { isDesktopApp } from '../services/desktopEnvironment';
+import type { PhoneDrop } from './accounts/PhoneFilesDialog';
 import {
   Play,
   Pause,
@@ -19,6 +22,7 @@ import {
   Check,
   X,
   Loader2,
+  FilePlus2,
 } from 'lucide-react';
 import { Checkbox } from './ui/Checkbox';
 import { useAppDialog } from './ui/AppDialogProvider';
@@ -28,12 +32,17 @@ interface VncViewerProps {
   onAction: (profileId: string, action: 'start' | 'stop' | 'pause' | 'unpause') => void;
   /** Inside an account page, which already shows the name and start/pause/stop. */
   embedded?: boolean;
+  /** Opens Send files to browser, with any files dropped on the screen. */
+  onSendFiles?: (dropped?: PhoneDrop[]) => void;
 }
+
+const hasFiles = (types: readonly string[]) => types.includes('Files') || types.includes('text/uri-list');
 
 export const VncViewer: React.FC<VncViewerProps> = ({
   profile,
   onAction,
   embedded = false,
+  onSendFiles,
 }) => {
   const { showAlert } = useAppDialog();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -236,6 +245,36 @@ export const VncViewer: React.FC<VncViewerProps> = ({
     };
   }, [profile?.id, profile?.status, connectionStatus]);
 
+  const canDrop = !!onSendFiles && profile?.status === 'running';
+  const [dropping, setDropping] = useState(false);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const sendFilesRef = useRef(onSendFiles);
+  sendFilesRef.current = onSendFiles;
+
+  // In the desktop app the window itself receives dropped files and reports their paths; the
+  // web view is not given them. Only drops over the screen count, and none while the dialog is open.
+  useEffect(() => {
+    if (!canDrop || !isDesktopApp()) return;
+    let stop: (() => void) | undefined;
+    let closed = false;
+    const overScreen = (position: { x: number; y: number }) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (!rect || document.querySelector('[data-phone-files-dialog]')) return false;
+      const x = position.x / window.devicePixelRatio, y = position.y / window.devicePixelRatio;
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    };
+    void import('@tauri-apps/api/webview').then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent(event => {
+      const drag = event.payload;
+      if (drag.type === 'leave') setDropping(false);
+      else if (drag.type === 'enter' || drag.type === 'over') setDropping(overScreen(drag.position));
+      else {
+        setDropping(false);
+        if (drag.paths.length && overScreen(drag.position)) sendFilesRef.current?.(drag.paths);
+      }
+    })).then(unlisten => { if (closed) unlisten(); else stop = unlisten; }).catch(() => undefined);
+    return () => { closed = true; stop?.(); setDropping(false); };
+  }, [canDrop]);
+
   if (!profile) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center bg-background text-zinc-500 relative">
@@ -330,6 +369,15 @@ export const VncViewer: React.FC<VncViewerProps> = ({
               >
                 <Maximize2 className="w-3.5 h-3.5" />
               </button>
+
+              {onSendFiles && profile.status === 'running' && <button
+                onClick={() => onSendFiles()}
+                className="p-1.5 rounded border bg-zinc-800 border-zinc-700 text-zinc-300 hover:text-white hover:bg-zinc-700 transition-colors flex items-center gap-1.5 text-xs"
+                title="Copy files from this computer into the browser’s Downloads folder. You can also drop them on the screen."
+              >
+                <FilePlus2 className="w-3.5 h-3.5 text-blue-400" />
+                <span className="text-[11px] font-medium hidden md:inline">Send files</span>
+              </button>}
 
               {/* Clipboard Sync Button & Dropdown */}
               <div className="relative">
@@ -513,7 +561,21 @@ export const VncViewer: React.FC<VncViewerProps> = ({
       </div>
 
       {/* Main Display Stage */}
-      <div className="flex-1 min-h-0 relative bg-black flex items-center justify-center overflow-hidden">
+      <div ref={stageRef} className="flex-1 min-h-0 relative bg-black flex items-center justify-center overflow-hidden"
+        onDragOver={canDrop ? (event) => { if (!hasFiles(event.dataTransfer.types)) return; event.preventDefault(); setDropping(true); } : undefined}
+        onDragLeave={canDrop ? (event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); } : undefined}
+        onDrop={canDrop ? (event) => {
+          if (!hasFiles(event.dataTransfer.types)) return;
+          event.preventDefault();
+          setDropping(false);
+          // In the desktop app the window's own drop event brings the files.
+          if (isDesktopApp()) return;
+          const dropped: PhoneDrop[] = event.dataTransfer.files.length ? Array.from(event.dataTransfer.files) : droppedPaths(event.dataTransfer);
+          onSendFiles?.(dropped.length ? dropped : undefined);
+        } : undefined}>
+        {dropping && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-2 border-blue-500 bg-blue-500/10">
+          <span className="rounded-md bg-zinc-950/90 px-3 py-1.5 text-xs font-medium text-zinc-100">Drop to send to the browser’s Downloads</span>
+        </div>}
         {/* Direct noVNC RFB canvas container */}
         <div
           ref={containerRef}

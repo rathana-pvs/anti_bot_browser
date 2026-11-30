@@ -84,7 +84,7 @@ export function LiveWindowApp({ profileId }: { profileId: string }) {
         // this window never switches the phone away from another account.
         ? <PhoneLiveView key={profile.id} runtime={profile.runtime} onScreen={onScreen} autoStart={onScreen}
           onSendFiles={files => setPhoneFiles({ files })} />
-        : <VncViewer profile={profile} onAction={runAction} embedded />}
+        : <VncViewer profile={profile} onAction={runAction} embedded onSendFiles={files => setPhoneFiles({ files })} />}
     </div>
 
     {phoneFiles && <PhoneFilesDialog profile={profile} initialFiles={phoneFiles.files} onClose={() => setPhoneFiles(null)} />}
