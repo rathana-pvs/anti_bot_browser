@@ -1,3 +1,19 @@
+# Version 2.5.3
+
+- Send files to a PC account's browser: copy any file from this computer
+  (photos, videos, documents…) into the browser's Downloads folder, where its
+  file picker opens, for a profile picture, an upload and so on. Use the
+  **Send files** button on the browser screen, drop files on the screen, or
+  choose **Send files to browser…** in the account menu. The browser must be
+  running; files stay until you remove them or the browser is stopped and
+  started again.
+- Settings → AI models has an optional gateway address. When set, every Gemini
+  call (Reel Studio, caption hooks, Read more captions, summaries, voiceover)
+  goes through that Gemini-compatible gateway instead of straight to Google.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 2.5.2
 
 - Create reel from an article link now brings in the article's own photo and
