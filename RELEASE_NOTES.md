@@ -1,3 +1,15 @@
+# Version 2.5.4
+
+- Fixed: creating a batch failed with an internal error when it was made after
+  its end time on the last day of a month.
+- Fixed: on some PCs the phone screen showed "This app's web view can't decode
+  the phone's video". The app and the installer now include the H.264 video
+  decoder it needs. If you still see the message, run
+  `sudo apt install gstreamer1.0-libav` and restart the app.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 2.5.3
 
 - Send files to a PC account's browser: copy any file from this computer
