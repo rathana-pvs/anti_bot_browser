@@ -186,6 +186,29 @@ def test_follow_active_hours_batch_is_planned_without_a_time(client, monkeypatch
     client.put("/api/settings/posting-plan", json={"max_posts_per_day": 5})
 
 
+def test_start_now_after_end_time_on_last_day_of_month(client, monkeypatch):
+    from datetime import datetime
+    from backend.routers import queue as queue_router
+
+    class LateNovember30(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            moment = datetime(2026, 11, 30, 23, 16)
+            return moment if tz is None else moment.astimezone(tz)
+
+    # The window ends at 21:00, already past, so it rolls into the next day: December 1.
+    monkeypatch.setattr(queue_router, "datetime", LateNovember30)
+    res = client.post("/api/queue/batch", json={
+        "name": "Month end", "target_profiles": ["profile_001"], "start_now": True,
+        "schedule_window": {"start_time": "05:15", "end_time": "21:00", "profile_stagger_seconds": 30,
+                            "timing": "now", "batch_iteration_delay_seconds": 0,
+                            "session_preparation_mode": "off", "start_now": True},
+        "posts": [{"type": "photo", "media_file": "", "base_caption": "Month end", "ai_spin": False}],
+    })
+    assert res.status_code == 200, res.text
+    client.delete(f"/api/queue/batch/{res.json()['batch_id']}")
+
+
 def test_api_edit_reports_jobs_that_started_while_editing(client):
     from datetime import datetime, timedelta, timezone
     start = datetime.now(timezone.utc) + timedelta(hours=3)
