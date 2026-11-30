@@ -258,7 +258,7 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
         const config = h264DecoderConfig(payload);
         const support = await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration: acceleration });
         if (socketRef.current !== socket || decoder.state === 'closed') return;
-        if (!support.supported) return fail(`This app’s web view can’t decode the phone’s video (${config.codec}).`);
+        if (!support.supported) return fail(`This app’s web view can’t decode the phone’s video (${config.codec}). Install the H.264 decoder on this PC (sudo apt install gstreamer1.0-libav), then restart the app.`);
         // A reset/rotation may change SPS/PPS while the codec string remains the same.
         lastConfig = config;
         lastKeyFrame = null;

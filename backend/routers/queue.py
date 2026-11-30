@@ -7,7 +7,7 @@ import json
 import math
 import random
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Body, Request
 from fastapi.responses import FileResponse, Response
@@ -551,7 +551,7 @@ async def create_batch(payload: dict = Body(...)):
 
     window_end = now.replace(hour=end_h, minute=end_m, second=0, microsecond=0)
     if window_end <= window_start:
-        window_end = window_end.replace(day=window_end.day + 1)
+        window_end += timedelta(days=1)
 
     total_window_ms = max(10 * 60 * 1000, (window_end.timestamp() - window_start.timestamp()) * 1000)
     post_slot_ms = total_window_ms / (len(posts) - 1) if len(posts) > 1 else total_window_ms / 2
