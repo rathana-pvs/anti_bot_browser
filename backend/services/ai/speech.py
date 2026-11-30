@@ -12,8 +12,10 @@ import wave
 
 import httpx
 
+from .request import gemini_url
+
 logger = logging.getLogger(__name__)
-ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions'
+ENDPOINT = '/v1beta/interactions'  # under Google's address, or the gateway's when one is set
 MODELS = ('gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts')
 DEFAULT_MODEL = MODELS[0]
 VOICES = ('Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Orus', 'Zephyr', 'Schedar', 'Sulafat')
@@ -41,10 +43,11 @@ def synthesize(config, text, voice='Kore', model=DEFAULT_MODEL, style='', client
     """The narration as WAV bytes. English only for now. Raises ValueError with a plain message.
     Each of the request's keys is tried in turn when one hits a rate limit, a quota or is rejected."""
     from .key_pool import POOL
-    return POOL.run(config.keys(), lambda key: speak(key, text, voice, model, style, client_factory))
+    url = gemini_url(config, ENDPOINT)
+    return POOL.run(config.keys(), lambda key: speak(key, text, voice, model, style, client_factory, url))
 
 
-def speak(key, text, voice, model, style, client_factory):
+def speak(key, text, voice, model, style, client_factory, url=None):
     if model not in MODELS:
         raise ValueError('Choose an available voice model.')
     if voice not in VOICES:
@@ -60,7 +63,7 @@ def speak(key, text, voice, model, style, client_factory):
     started = time.monotonic()
     try:
         with client_factory(timeout=httpx.Timeout(90, connect=10), trust_env=False, follow_redirects=False) as client:
-            with client.stream('POST', ENDPOINT, headers={'x-goog-api-key': key}, json=payload) as response:
+            with client.stream('POST', url or gemini_url(None, ENDPOINT), headers={'x-goog-api-key': key}, json=payload) as response:
                 if response.status_code != 200:
                     from backend.services.reel_creator.news_ai import key_limit
                     said = key_limit(response)

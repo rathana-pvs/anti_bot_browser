@@ -20,10 +20,12 @@ class Clock:
         return self.now
 
 
-def gemini(replies, seen):
+def gemini(replies, seen, urls=None):
     """A fake Gemini that answers each key with its own (status, body)."""
     def factory(**kwargs):
         def handler(request):
+            if urls is not None:
+                urls.append(str(request.url))
             key = request.headers['x-goog-api-key']
             seen.append(key)
             status, body = replies[key]
@@ -126,3 +128,24 @@ def test_key_status_route_and_test_clears_a_rest():
     POOL.rest('a', KeyLimited('x', 'rejected'))
     body = TestClient(app).post('/api/reel-creator/ai-keys/status', json={'api_keys': ['a', 'b']}).json()
     assert [k['state'] for k in body['keys']] == ['rejected', 'ready']
+
+
+def test_a_gateway_gets_every_call_with_its_client_token():
+    from backend.services.ai.speech import synthesize
+    import base64
+    POOL.forget(['gk-token'])
+    seen, urls = [], []
+    config = AIConfig(model='gemini-3.8-flash', api_key='gk-token', base_url='https://router.example')
+    assert generate_json(config, system='S', schema=Answer, context={}, action='t', client_factory=gemini({'gk-token': OK}, seen, urls)) == {'words': 'ok'}
+    audio = (200, {'steps': [{'type': 'model_output', 'content': [{'type': 'audio', 'data': base64.b64encode(b'\0\0' * 2400).decode()}]}]})
+    synthesize(config, 'Hi.', client_factory=gemini({'gk-token': audio}, seen, urls))
+    assert seen == ['gk-token', 'gk-token']
+    assert urls == ['https://router.example/v1beta/models/gemini-3.8-flash:generateContent', 'https://router.example/v1beta/interactions']
+
+
+def test_without_a_gateway_calls_go_to_google():
+    POOL.forget(['k'])
+    urls = []
+    generate_json(AIConfig(model='gemini-3.8-flash', api_key='k'), system='S', schema=Answer, context={}, action='t',
+                  client_factory=gemini({'k': OK}, [], urls))
+    assert urls == ['https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent']

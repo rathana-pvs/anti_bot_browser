@@ -32,8 +32,8 @@ export function CaptionHookEditor({ caption, media, type, value, recentHooks, on
         if (draft.sourceFingerprint !== fingerprint) throw new Error('Context changed. Generate hooks again.');
         body = { generation_id: draft.generationId, hook: draft.selected };
       } else {
-        const { api_key, api_keys, model } = configuredAI();
-        body = { api_key, api_keys, model, context: {
+        const { api_key, api_keys, model, base_url } = configuredAI();
+        body = { api_key, api_keys, model, base_url, context: {
           original_caption: caption, media_file: media, post_type: type,
           description: draft.description || '', audience: draft.audience || '',
           language: draft.language || 'Match caption', tone: draft.tone || 'Friendly',

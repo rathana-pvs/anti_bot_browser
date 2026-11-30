@@ -256,6 +256,9 @@ class GeminiProvider(BaseSemanticProvider):
     def __init__(self, api_key: str | None = None, model: str = "gemini-1.5-flash"):
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY", "")
         self.model = model
+        # A Gemini-compatible gateway (e.g. a Gemini Key Router); GEMINI_API_KEY is then its client token.
+        self.base_url = (os.environ.get("GEMINI_BASE_URL", "").strip().rstrip("/")
+                         or "https://generativelanguage.googleapis.com")
 
     def rank(
         self,
@@ -283,7 +286,7 @@ class GeminiProvider(BaseSemanticProvider):
                 "}"
             )
 
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+            url = f"{self.base_url}/v1beta/models/{self.model}:generateContent"
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {
@@ -292,7 +295,7 @@ class GeminiProvider(BaseSemanticProvider):
                 },
             }
 
-            resp = requests.post(url, json=payload, timeout=5.0)
+            resp = requests.post(url, json=payload, headers={"x-goog-api-key": self.api_key}, timeout=5.0)
             if resp.status_code != 200:
                 return None, 0.0, f"Gemini API returned HTTP {resp.status_code}: {resp.text[:100]}", self.model
 

@@ -29,7 +29,7 @@ export interface DirectRequest extends AIRequestConfig {
 }
 
 export interface WriteRequest {
-  provider?: AIRequestConfig['provider']; api_keys?: string[];
+  provider?: AIRequestConfig['provider']; api_keys?: string[]; base_url?: string;
   api_key: string; model: string; text: string; source_url: string; source_title: string; publisher: string;
   look: 'auto' | Reel['look'];
   goal?: ReelGoal;

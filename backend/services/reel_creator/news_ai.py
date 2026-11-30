@@ -11,7 +11,7 @@ import httpx
 from pydantic import ConfigDict, Field, SecretStr
 
 from backend.services.ai.key_pool import POOL, limit_for
-from backend.services.ai.request import AIConfig, keys_of
+from backend.services.ai.request import AIConfig, gemini_url, keys_of
 
 logger = logging.getLogger(__name__)
 # Short writing (captions, hooks) needs the top of an article, not all of it. Checks still read what they were given.
@@ -104,7 +104,7 @@ def provider_generate(request, client_factory=httpx.Client, *, system, schema, a
 
 def gemini_answer(request, key, client_factory, *, system, schema, action, context, prefix, usage, images):
     if context is None:
-        context = request.provider_context() if hasattr(request, 'provider_context') else request.model_dump(exclude={'api_key', 'api_keys', 'model', 'provider'})
+        context = request.provider_context() if hasattr(request, 'provider_context') else request.model_dump(exclude={'api_key', 'api_keys', 'model', 'provider', 'base_url'})
     import base64
     pictures = [{'inlineData': {'mimeType': mime, 'data': base64.b64encode(data).decode()}} for mime, data in images]
     parts = ([{'text': prefix}] if prefix else []) + pictures + [{'text': json.dumps(context, ensure_ascii=False)}]
@@ -116,7 +116,7 @@ def gemini_answer(request, key, client_factory, *, system, schema, action, conte
     started = time.monotonic()
     try:
         with client_factory(timeout=httpx.Timeout(55, connect=10), trust_env=False, follow_redirects=False) as client:
-            with client.stream('POST', f'https://generativelanguage.googleapis.com/v1beta/models/{request.model}:generateContent',
+            with client.stream('POST', gemini_url(request, f'/v1beta/models/{request.model}:generateContent'),
                                headers={'x-goog-api-key': key}, json=payload) as response:
                 if response.status_code != 200:
                     messages = {401: 'Gemini rejected the API key. Check Settings.',

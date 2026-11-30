@@ -12,7 +12,9 @@ class Answer(BaseModel):
 def test_only_gemini_models_are_accepted():
     assert AIConfig(model='gemini-3.8-flash', api_key='k').provider == 'gemini'
     for values in (dict(model='claude-opus-5-5'), dict(provider='claude', model='claude-sonnet-5-5'),
-                   dict(provider='openai', model='gpt-test'), dict(model='gemini-3.8-flash', base_url='https://example.com/v1')):
+                   dict(provider='openai', model='gpt-test'), dict(model='gemini-3.8-flash', base_url='http://example.com'),
+                   dict(model='gemini-3.8-flash', base_url='https://user:pw@example.com'), dict(model='gemini-3.8-flash', base_url='https://example.com/?key=x'),
+                   dict(model='gemini-3.8-flash', base_url='ftp://example.com'), dict(model='gemini-3.8-flash', unknown='x')):
         with pytest.raises(ValidationError):
             AIConfig(api_key='k', **values)
 
@@ -30,3 +32,10 @@ def test_the_writer_takes_a_gemini_request():
     assert request.provider_context()['text'] == article
     with pytest.raises(ValidationError):
         WriteRequest(api_key='k', model='claude-opus-5-5', text=article)
+
+
+def test_a_gateway_address_is_https_or_this_computer():
+    assert AIConfig(model='gemini-3.8-flash').base_url == ''
+    assert AIConfig(model='gemini-3.8-flash', base_url=' https://router.vercel.app/ ').base_url == 'https://router.vercel.app'
+    assert AIConfig(model='gemini-3.8-flash', base_url='http://127.0.0.1:8787').base_url == 'http://127.0.0.1:8787'
+    assert AIConfig(model='gemini-3.8-flash', base_url='http://localhost:8787').base_url == 'http://localhost:8787'
