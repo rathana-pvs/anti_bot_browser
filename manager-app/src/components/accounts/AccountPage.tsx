@@ -128,7 +128,8 @@ export function AccountPage({ active = true, profile, devices, tab: requestedTab
       ? <div className="flex min-h-0 flex-1"><PhoneLiveView key={profile.id} runtime={profile.runtime} onScreen={isOnScreen(profile, devices)}
         onSendFiles={(dropped) => handlers.phoneFiles(profile, dropped)} /></div>
       : tab === 'browser'
-      ? <div className="flex min-h-0 flex-1"><VncViewer profile={profile} onAction={(_id, action) => run(action)} embedded /></div>
+      ? <div className="flex min-h-0 flex-1"><VncViewer profile={profile} onAction={(_id, action) => run(action)} embedded
+        onSendFiles={(dropped) => handlers.phoneFiles(profile, dropped)} /></div>
       : <div className="min-h-0 flex-1 overflow-y-auto p-6">
         {tab === 'overview' && <AccountOverview active={active} profile={profile} proxies={proxies} profiles={profiles} devices={devices} activity={activity} onOpenQueue={onOpenQueue} onOpenTab={onTabChange} onToggleHold={() => handlers.toggleHold(profile)} onOpenDevice={onOpenDevice} onChanged={onReload} />}
         {tab === 'settings' && <ProfileSettings profile={profile} onSave={onSave} proxies={proxies} groups={groups} profiles={profiles} />}

@@ -25,8 +25,8 @@ export interface AccountHandlers {
   changeProxy: (profile: Profile) => void;
   /** PC accounts: save as one file to import on another PC. */
   exportAccounts: (profiles: Profile[]) => void;
-  /** Phone accounts: copy photos and videos into the account's gallery by hand,
-   * starting with any files dropped on the phone's screen. */
+  /** Copy files by hand to the account, starting with any files dropped on its screen: photos and
+   * videos into a phone account's gallery, any file into a PC account's browser Downloads folder. */
   phoneFiles: (profile: Profile, files?: PhoneDrop[]) => void;
   /** Phone accounts: wipe the Android user back to empty and delete the account. */
   cleanPhone: (profile: Profile) => Promise<boolean>;
@@ -90,6 +90,9 @@ export function accountMenu(profile: Profile, handlers: AccountHandlers, { inclu
       ? { label: 'Resume', icon: <Play className={icon} />, onSelect: () => handlers.run([profile], 'unpause'), divider: includeOpen }
       : { label: 'Pause', icon: <Pause className={icon} />, onSelect: () => handlers.run([profile], 'pause'), divider: includeOpen });
     items.push({ label: 'Stop', icon: <Square className={icon} />, onSelect: () => handlers.run([profile], 'stop') });
+    if (profile.status === 'running') items.push({ label: 'Send files to browser…', icon: <ImagePlus className={icon} />,
+      hint: 'Copy any file into this browser’s Downloads folder, e.g. for a profile picture or an upload.',
+      onSelect: () => handlers.phoneFiles(profile) });
   }
   items.push(
     { label: 'Show in queue', icon: <ListChecks className={icon} />, onSelect: () => handlers.openQueue(profile.id), divider: true },
