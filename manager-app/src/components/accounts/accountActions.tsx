@@ -1,4 +1,4 @@
-import { Copy, Download, Eye, Eraser, Shuffle, FolderInput, FolderMinus, FolderPlus, Hand, ImagePlus, ListChecks, Pause, PencilLine, Play, Settings2, Square, Trash2, ExternalLink } from 'lucide-react';
+import { Copy, Download, Eye, Eraser, Shuffle, FolderInput, FolderMinus, FolderPlus, Hand, ImagePlus, Pause, PencilLine, Play, Square, Trash2, ExternalLink } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import type { ActionMenuItem } from '../ui/ActionMenu';
 import { isAndroid, type AccountTab } from './accountModel';
@@ -64,10 +64,9 @@ export function accountMenu(profile: Profile, handlers: AccountHandlers, { inclu
   if (isAndroid(profile)) {
     if (includeOpen) items.push({ label: 'Open', icon: <ExternalLink className={icon} />, onSelect: () => handlers.open(profile.id, 'overview') });
     items.push(
-      { label: 'Show in queue', icon: <ListChecks className={icon} />, onSelect: () => handlers.openQueue(profile.id), divider: includeOpen },
       ...(onScreen ? [{ label: 'Send files to phone…', icon: <ImagePlus className={icon} />, hint: 'Copy photos or videos into this account’s gallery, e.g. for a profile picture.',
-        onSelect: () => handlers.phoneFiles(profile) }] : []),
-      changeProxyItem(profile, handlers),
+        onSelect: () => handlers.phoneFiles(profile), divider: includeOpen }] : []),
+      { ...changeProxyItem(profile, handlers), divider: includeOpen && !onScreen },
       renameItem(profile, handlers),
       { label: 'Move to folder…', icon: <FolderInput className={icon} />, onSelect: () => handlers.moveToGroup([profile]) },
       { label: 'Copy account ID', icon: <Copy className={icon} />, onSelect: () => handlers.copyId(profile) },
@@ -95,14 +94,12 @@ export function accountMenu(profile: Profile, handlers: AccountHandlers, { inclu
       onSelect: () => handlers.phoneFiles(profile) });
   }
   items.push(
-    { label: 'Show in queue', icon: <ListChecks className={icon} />, onSelect: () => handlers.openQueue(profile.id), divider: true },
     profile.account?.on_hold
-      ? { label: 'Release hold', icon: <Play className={icon} />, hint: 'Automatic posts and warming start again.', onSelect: () => handlers.toggleHold(profile) }
-      : { label: 'Put on hold…', icon: <Hand className={icon} />, hint: 'Stops posts, warming and cloud jobs, e.g. before changing the proxy.', onSelect: () => handlers.toggleHold(profile) },
+      ? { label: 'Release hold', icon: <Play className={icon} />, hint: 'Automatic posts and warming start again.', onSelect: () => handlers.toggleHold(profile), divider: true }
+      : { label: 'Put on hold…', icon: <Hand className={icon} />, hint: 'Stops posts, warming and cloud jobs, e.g. before changing the proxy.', onSelect: () => handlers.toggleHold(profile), divider: true },
     { label: 'Clear old failures…', icon: <Eraser className={icon} />, hint: 'Removes failed-before-posting items. Unconfirmed posts are never removed.', onSelect: () => handlers.clearFailures(profile, failureCutoff) },
     { ...changeProxyItem(profile, handlers), divider: true },
     renameItem(profile, handlers),
-    { label: 'Edit settings', icon: <Settings2 className={icon} />, onSelect: () => handlers.open(profile.id, 'settings') },
     { label: 'Move to folder…', icon: <FolderInput className={icon} />, onSelect: () => handlers.moveToGroup([profile]) },
     { label: 'Copy account ID', icon: <Copy className={icon} />, onSelect: () => handlers.copyId(profile) },
     { label: 'Export to another PC…', icon: <Download className={icon} />, disabled: browserOpen(profile),

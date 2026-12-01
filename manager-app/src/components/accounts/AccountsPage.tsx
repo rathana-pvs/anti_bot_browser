@@ -203,7 +203,9 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
   const singleMenu = (profile: Profile) => {
     const entry = entryOf(profile);
     const items = accountMenu(profile, handlers, { failureCutoff: periodStart(period), onScreen: isOnScreen(profile, devices) });
-    if (entry) items.push(...deviceMenu(entry, { selectAccounts: false }).map((item, index) => index === 0 ? { ...item, divider: true } : item));
+    // The account menu keeps only "Open <device> folder"; going to the device lives on the device's own menu.
+    const folderItems = entry ? deviceMenu(entry, { selectAccounts: false }).filter(item => !item.label.endsWith(' on Devices')) : [];
+    if (folderItems.length) items.push(...folderItems.map((item, index) => index === 0 ? { ...item, divider: true } : item));
     return items;
   };
   const rowMenu = (profile: Profile) => selected.has(profile.id) && selected.size > 1

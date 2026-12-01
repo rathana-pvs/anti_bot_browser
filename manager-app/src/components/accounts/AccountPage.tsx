@@ -98,7 +98,7 @@ export function AccountPage({ active = true, profile, devices, tab: requestedTab
             title={poppedOut ? 'Bring this account’s screen window to the front' : 'Show this account’s screen in its own window'}>
             <ExternalLink className="h-3 w-3" />{poppedOut ? 'Show window' : 'Pop out'}</Button>}
           <ActionMenu ariaLabel={`More actions for ${profile.name}`}
-            items={accountMenu(profile, handlers, { includeOpen: false, onScreen: isOnScreen(profile, devices) }).filter(item => !['Start', 'Stop', 'Pause', 'Resume', 'Edit settings'].includes(item.label))} />
+            items={accountMenu(profile, handlers, { includeOpen: false, onScreen: isOnScreen(profile, devices) }).filter(item => !['Start', 'Stop', 'Pause', 'Resume'].includes(item.label))} />
         </div>
       </div>
       <nav role="tablist" aria-label="Account sections" className="mt-2 flex gap-1">
