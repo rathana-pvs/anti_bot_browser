@@ -395,6 +395,26 @@ def adopt_proxy(profile_id: str, proxy: dict, surface: str = "pc") -> dict:
         return dict(entry)
 
 
+def held_proxy_id(profile_id: str) -> str | None:
+    """The pool entry the account holds, if any."""
+    return next((p.get("id") for p in load_proxy_pool() if profile_id in holders(p)), None)
+
+
+def restore_hold(profile_id: str, proxy_id: str | None) -> None:
+    """Puts the account back on the entry it held before a reservation that didn't work out.
+    The slot was the account's own, so the per-proxy limit isn't checked again."""
+    with _proxy_assignment_lock:
+        pool = load_proxy_pool()
+        entry = next((p for p in pool if p.get("id") == proxy_id), None) if proxy_id else None
+        if entry is not None:
+            _add_holder(pool, entry, profile_id)
+        else:
+            for proxy in pool:
+                if profile_id in holders(proxy):
+                    _set_holders(proxy, [pid for pid in holders(proxy) if pid != profile_id])
+        save_proxy_pool(pool)
+
+
 def release_proxy(profile_id: str) -> bool:
     with _proxy_assignment_lock:
         pool = load_proxy_pool()

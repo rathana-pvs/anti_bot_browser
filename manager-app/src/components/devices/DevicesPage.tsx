@@ -81,7 +81,8 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
   const [selected, setSelected] = useState<string>(THIS_PC);
   const [scanning, setScanning] = useState<string | null>(null);
   const [fullScanning, setFullScanning] = useState<string | null>(null);
-  const [taking, setTaking] = useState(false);
+  // Phones being taken over; each phone has its own lock, so several can be taken over at once.
+  const [taking, setTaking] = useState<ReadonlySet<string>>(() => new Set());
   const [viewingUser, setViewingUser] = useState<AndroidUserRow | null>(null);
   // Send files to phone, opened over the screen popup, with any files dropped on the screen.
   const [sendingFiles, setSendingFiles] = useState<{ files?: PhoneDrop[] } | null>(null);
@@ -132,6 +133,7 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
   useEffect(() => { if (focus) setSelected(data?.devices.find(d => d.serial === focus.serial || d.aliases?.includes(focus.serial ?? ''))?.serial ?? focus.serial ?? THIS_PC); }, [focus]);
 
   const device = data?.devices.find(d => d.serial === selected) ?? null;
+  const takingSelected = !!device && taking.has(device.serial);
 
   const scan = useCallback(async (serial: string, automatic = false, full = false): Promise<AndroidDevice | null> => {
     if (scansInFlight.current.has(serial)) return null;
@@ -157,7 +159,7 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
 
   useEffect(() => {
     const delay = Number(pollInterval);
-    if (!active || !device || device.state !== 'device' || !delay || viewingUser !== null || taking || switching) return;
+    if (!active || !device || device.state !== 'device' || !delay || viewingUser !== null || takingSelected || switching) return;
     const serial = device.serial;
     let stopped = false;
     let polling = false;
@@ -184,7 +186,7 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [active, device?.serial, device?.state, pollInterval, viewingUser, taking, switching, scan]);
+  }, [active, device?.serial, device?.state, pollInterval, viewingUser, takingSelected, switching, scan]);
 
   const switchTo = async (serial: string, user: AndroidUserRow) => {
     setSwitching({ serial, userId: user.user_id });
@@ -301,19 +303,19 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
       forgotPin = !pin;
     } else if (!await showConfirm(`Manage ${target.label} from this PC? Its accounts and their proxies (with passwords) are copied from the `
       + 'phone, and the other PC sees this phone as managed by another PC.', { title: 'Make this PC primary', confirmLabel: 'Make primary' })) return;
-    setTaking(true);
+    setTaking(current => new Set(current).add(target.serial));
     try {
       const result = await makeDevicePrimary(target.serial, { pin, forgotPin });
       const waiting = result.accounts.filter(account => account.status === 'needs_proxy');
       await Promise.all([onAccountsChanged?.(), scan(target.serial)]);
       await load();
       if (waiting.length) await showAlert(`${waiting.length} ${waiting.length === 1 ? 'account needs' : 'accounts need'} a proxy from this PC: `
-        + `${waiting.map(account => account.reason).filter(Boolean)[0] ?? ''} Open each account and choose a proxy.`, { title: 'This PC is primary', variant: 'warning' });
+        + `${waiting.map(account => account.reason).filter(Boolean)[0] ?? ''} Open each account and choose a proxy.`, { title: `This PC is primary for ${target.label}`, variant: 'warning' });
       else showToast(`${target.label} is managed from this PC`, 'success');
     } catch (error) {
-      await showAlert(error instanceof Error ? error.message : 'Could not take the phone over', { title: 'Not made primary', variant: 'danger' });
+      await showAlert(error instanceof Error ? error.message : 'Could not take the phone over', { title: `${target.label} not made primary`, variant: 'danger' });
     } finally {
-      setTaking(false);
+      setTaking(current => { const next = new Set(current); next.delete(target.serial); return next; });
     }
   };
 
@@ -421,7 +423,7 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
             <div className="flex flex-wrap items-center gap-2">
               <span className="min-w-0 flex-1">{device.primary_name || 'Another PC'} set this phone up. Its accounts work here, but only that PC can change them.
                 Make this PC primary to manage it from here, for example when the other PC is gone.</span>
-              <Button size="sm" variant="outline" loading={taking} disabled={device.state !== 'device'} onClick={() => void takeOver(device)}>Make this PC primary</Button>
+              <Button size="sm" variant="outline" loading={takingSelected} disabled={device.state !== 'device'} onClick={() => void takeOver(device)}>Make this PC primary</Button>
             </div>
           </Alert></div>}
           {device.role === 'primary' && <div className="flex flex-wrap items-center gap-2 px-4 pt-3 text-xs text-zinc-300">

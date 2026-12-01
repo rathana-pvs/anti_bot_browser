@@ -417,6 +417,46 @@ def test_forgot_pin_with_a_wrong_pool_password_keeps_the_phone_working(taken, tm
     assert taken.agents[11].proxy["password"] == "secret"
 
 
+def test_forgot_pin_never_switches_the_phone_to_a_proxy_another_account_just_took(taken, tmp_path):
+    # Another phone, taken over at the same time, reserved this proxy first (limit 1 per proxy).
+    pool = json.loads((tmp_path / "pool.json").read_text())
+    pool[0].update(password="secret", held_by_phone=False, profile_ids=["profile_other"], profile_id="profile_other")
+    (tmp_path / "pool.json").write_text(json.dumps(pool))
+    result = android_ownership.make_primary("PIXEL", forgot_pin=True)
+    assert result["accounts"][0]["status"] == "needs_proxy"
+    assert proxy_service.holders(proxy_service.find_proxy("9.142.198.36", 5703, "u1")) == ["profile_other"]
+    assert taken.agents[11].pin == "1234"  # Nothing on the phone was changed for this account.
+
+
+def test_forgot_pin_reserves_the_proxy_before_the_phone_switches_to_it(taken, tmp_path, monkeypatch):
+    # Phones are taken over in parallel: checking room first and reserving after the switch
+    # would let two phones' accounts end up on one proxy.
+    pool = json.loads((tmp_path / "pool.json").read_text())
+    pool[0].update(password="secret", held_by_phone=False)
+    (tmp_path / "pool.json").write_text(json.dumps(pool))
+    taken.agents[11].proxy = {**taken.agents[11].proxy, "password": "other"}  # So the phone must switch.
+    order = []
+    hold, call = proxy_service.hold_phone_proxy, FakeAgent.call
+    monkeypatch.setattr(proxy_service, "hold_phone_proxy", lambda *a, **k: (order.append("reserve"), hold(*a, **k))[1])
+    monkeypatch.setattr(FakeAgent, "call", lambda self, phone, uid, method, arg:
+                        (order.append(method) if method in ("same_proxy", "try_config") else None, call(self, phone, uid, method, arg))[1])
+    result = android_ownership.make_primary("PIXEL", forgot_pin=True)
+    assert result["accounts"][0]["status"] == "ok"
+    assert order[:3] == ["reserve", "same_proxy", "try_config"]
+
+
+def test_forgot_pin_gives_back_the_reservation_when_the_phone_cannot_use_the_proxy(taken, tmp_path):
+    pool = json.loads((tmp_path / "pool.json").read_text())
+    pool[0].update(password="old", held_by_phone=False, profile_ids=[], profile_id=None, assigned=False)
+    pool.append({"id": "proxy_before", "host": "5.5.5.5", "port": 1080, "username": "x", "password": "y",
+                 "profile_ids": ["profile_020"], "profile_id": "profile_020", "assigned": True})
+    (tmp_path / "pool.json").write_text(json.dumps(pool))
+    result = android_ownership.make_primary("PIXEL", forgot_pin=True)
+    assert result["accounts"][0]["status"] == "needs_proxy"
+    assert proxy_service.held_proxy_id("profile_020") == "proxy_before"
+    assert proxy_service.holders(proxy_service.find_proxy("9.142.198.36", 5703, "u1")) == []
+
+
 def test_a_proxy_held_by_another_account_is_refused(phone):
     with pytest.raises(ValueError, match="limit per proxy"):
         proxy_service.hold_phone_proxy("profile_999", "9.142.198.36", 5703, "u1", None)

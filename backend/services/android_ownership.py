@@ -388,18 +388,30 @@ def _take_over_account(client: AdbClient, serial: str, user_id: int, info: dict,
         return result
     proxy = info.get("proxy")
     match = proxy_service.find_proxy(proxy["host"], proxy["port"], proxy["username"]) if proxy else None
-    if not match or not match.get("password") or not proxy_service.has_room(match, profile_id):
-        return {**result, "status": "needs_proxy",
+    no_match = {**result, "status": "needs_proxy",
                 "reason": "This PC's pool has no matching proxy. Choose a proxy for this account."}
-    same = _with_user(client, serial, user_id, lambda: agent_call(
-        client, serial, user_id, "same_proxy", STATUS_TIMEOUT_S, _proxy_args(match)))
-    if not same.get("same"):
-        tried = _with_user(client, serial, user_id, lambda: _try_proxy(client, serial, user_id, match))
-        if not tried.get("applied"):
-            return {**result, "status": "needs_proxy",
-                    "reason": "This PC's version of the proxy did not work, so the phone kept its old one. Choose another proxy."}
-    entry = proxy_service.hold_phone_proxy(profile_id, match["host"], match["port"], match.get("username") or "",
-                                           match["password"], account.get("exit_ip"), account.get("timezone"))
+    if not match or not match.get("password"):
+        return no_match
+    # Reserve the proxy before the phone switches to it. Phones are taken over in parallel, so a
+    # check now and a reservation after the switch could hand one proxy to two accounts.
+    previous = proxy_service.held_proxy_id(profile_id)
+    try:
+        entry = proxy_service.hold_phone_proxy(profile_id, match["host"], match["port"], match.get("username") or "",
+                                               match["password"], account.get("exit_ip"), account.get("timezone"))
+    except ValueError:
+        return no_match
+    try:
+        same = _with_user(client, serial, user_id, lambda: agent_call(
+            client, serial, user_id, "same_proxy", STATUS_TIMEOUT_S, _proxy_args(match)))
+        applied = same.get("same") or _with_user(
+            client, serial, user_id, lambda: _try_proxy(client, serial, user_id, match)).get("applied")
+    except BaseException:
+        proxy_service.restore_hold(profile_id, previous)
+        raise
+    if not applied:
+        proxy_service.restore_hold(profile_id, previous)
+        return {**result, "status": "needs_proxy",
+                "reason": "This PC's version of the proxy did not work, so the phone kept its old one. Choose another proxy."}
     _link_proxy(profile_id, entry)
     # The PIN protected this proxy, which this PC now holds; clear it with proof of the proxy.
     try:
