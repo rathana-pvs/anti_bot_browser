@@ -245,13 +245,18 @@ def _link_proxy(profile_id: str, entry: dict, previous: dict | None = None) -> N
     path = PROFILES_DIR / profile_id / "config.json"
     with android_network._write_lock:
         config = json.loads(path.read_text(encoding="utf-8"))
+        # A Direct account that already used Facebook moves from the phone's own place to the proxy's.
+        was_direct_in_use = (android_network.is_direct(config) and
+                             ((config.get("android_setup") or {}).get("steps", {}).get("login") or {}).get("status") == "passed")
         config["network"] = android_devices._reserved_network(entry)
-        if previous and previous.get("id") != entry.get("id"):
-            pool = {previous.get("id"): previous, entry.get("id"): entry}
+        if (previous and previous.get("id") != entry.get("id")) or (previous is None and was_direct_in_use):
+            pool = {entry.get("id"): entry, **({previous.get("id"): previous} if previous else {})}
+            before = (account_hold.place_of({"mode": "pool", "proxy_id": previous.get("id")}, pool, previous.get("timezone"))
+                      if previous else account_hold.place_of({"mode": "direct"}, pool,
+                                                             (config.get("android_network") or {}).get("exit_timezone")))
             now = datetime.now(timezone.utc)
             account_hold.note_proxy_change(
-                config, now,
-                account_hold.place_of({"mode": "pool", "proxy_id": previous.get("id")}, pool, previous.get("timezone")),
+                config, now, before,
                 account_hold.place_of({"mode": "pool", "proxy_id": entry.get("id")}, pool, entry.get("timezone")),
                 account_activity.last_active(profile_id, config, now, phone_on_screen=lambda: _on_screen(config)))
         atomic_write_json(path, config)
@@ -387,6 +392,8 @@ def _take_over_account(client: AdbClient, serial: str, user_id: int, info: dict,
         _link_proxy(profile_id, entry)
         return result
     proxy = info.get("proxy")
+    if not proxy and not (export or {}).get("proxy"):
+        return result  # A Direct account: the phone has no proxy for it, so there is none to take over.
     match = proxy_service.find_proxy(proxy["host"], proxy["port"], proxy["username"]) if proxy else None
     no_match = {**result, "status": "needs_proxy",
                 "reason": "This PC's pool has no matching proxy. Choose a proxy for this account."}
@@ -437,6 +444,8 @@ def replace_proxy(profile_id: str, proxy_id: str) -> dict:
         raise ValueError("Selected proxy already serves as many accounts as the limit per proxy allows.")
     if not proxy_sources.allowed_on(entry, "phone"):
         raise ValueError(proxy_sources.surface_message(entry, "phone"))
+    if android_network.is_direct(config):
+        return _direct_to_proxy(profile_id, proxy_id)
     with android_devices.phone_lock(serial):
         tried = _with_user(client, serial, user_id, lambda: _try_proxy(client, serial, user_id, entry))
     if not tried.get("applied"):
@@ -448,6 +457,19 @@ def replace_proxy(profile_id: str, proxy_id: str) -> dict:
         proxy_service.delete_proxy(previous["id"])
     try_sync_details(profile_id)
     return android_network.verify(profile_id)
+
+
+def _direct_to_proxy(profile_id: str, proxy_id: str) -> dict:
+    """A Direct account gets its first proxy. Its VPN isn't running, so the proxy can't be tried
+    first: setup runs again instead, sending the proxy, turning the kill switch on and checking the
+    network. From then on the account never reaches the internet without its proxy."""
+    from backend.services import android_setup  # it imports this module
+    entry = proxy_service.assign_proxy_by_id(profile_id, proxy_id, surface="phone")
+    _link_proxy(profile_id, entry)
+    try_sync_details(profile_id)
+    android_setup.start(profile_id)
+    return {"status": "not_set_up", "reason": "Setting up the proxy and kill switch on the phone…",
+            "checked_at": None, "exit_ip": None, "exit_timezone": None}
 
 
 # --- PIN -----------------------------------------------------------------------------------------

@@ -66,14 +66,17 @@ export function PhoneSetupCard({ active = true, profile, onOpenScreen, onChanged
     onClick={() => void act(() => startAccountSetup(profile.id), 'recheck')}><RefreshCw className="mr-1.5 h-3.5 w-3.5" />Recheck</Button>;
   return <section className={card} aria-labelledby="overview-phone-setup">
     <h3 id="overview-phone-setup" className="mb-1 text-sm font-semibold text-zinc-100">Set up on the phone</h3>
-    <p className="mb-3 text-[11px] text-zinc-500">Installs the companion app, sends the proxy, turns on the kill switch and checks the
-      network before Facebook is installed. Steps that are already done are skipped, so Retry and Recheck are always safe.</p>
+    <p className="mb-3 text-[11px] text-zinc-500">{profile.network.mode === 'direct'
+      ? 'Installs the companion app and checks the phone’s internet before Facebook is installed. This account has no proxy, so no kill switch is used.'
+      : 'Installs the companion app, sends the proxy, turns on the kill switch and checks the network before Facebook is installed.'}
+      {' '}Steps that are already done are skipped, so Retry and Recheck are always safe.</p>
     {progress && <ol className="space-y-1.5">
       {progress.steps.map(step => <li key={step.key} className="flex items-start gap-2">
         <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">{ICON[step.status]}</span>
         <span className="min-w-0">
           <span className={cn(step.status === 'pending' ? 'text-zinc-500' : 'text-zinc-200')}>{step.label}</span>
           {step.status === 'failed' && step.reason && <span className="block break-words text-[11px] text-red-300">{step.reason}</span>}
+          {step.status === 'passed' && step.reason && <span className="block break-words text-[11px] text-zinc-500">{step.reason}</span>}
         </span>
       </li>)}
     </ol>}

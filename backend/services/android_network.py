@@ -1,6 +1,9 @@
 """A phone account's network: reads the companion app in its Android user and verifies, from
 inside that user, that traffic leaves through the account's reserved proxy.
 
+An account created without a proxy is Direct: it uses the phone's own internet, with no VPN and
+no kill switch. An account with a proxy always runs behind the kill switch.
+
 Only a passing check marks the account verified. The companion app is installed and configured
 by `android_setup`.
 """
@@ -48,8 +51,19 @@ def _account(profile_id: str) -> tuple[dict, dict, dict | None]:
     return config, runtime, proxy
 
 
-def evaluate_status(status: dict, proxy: dict | None) -> tuple[str, str | None]:
-    """(state, reason) from the companion app's status. "tunnel_on" means set up but not yet verified."""
+def is_direct(config: dict) -> bool:
+    """The account was created without a proxy, so it uses the phone's own internet."""
+    return (config.get("network") or {}).get("mode") == "direct"
+
+
+def evaluate_status(status: dict, proxy: dict | None, direct: bool = False) -> tuple[str, str | None]:
+    """(state, reason) from the companion app's status. "tunnel_on" (or "direct") means set up
+    but not yet verified."""
+    if direct:
+        if status.get("lockdown"):
+            return "blocked", ("The kill switch is on for this user, which blocks its internet without a proxy. "
+                               "Run setup again, or choose a proxy for this account.")
+        return "direct", None
     if not proxy:
         return "no_proxy", "This account has no proxy reserved."
     if not status.get("service_running") or not status.get("tunnel_up") or not status.get("engine_running"):
@@ -81,15 +95,22 @@ def evaluate_check(check: dict, proxy: dict) -> tuple[str, str | None]:
     return "verified", None
 
 
+def evaluate_direct_check(check: dict) -> tuple[str, str | None]:
+    """A Direct account needs only to reach the internet; its exit is the phone's own IP."""
+    if not (check.get("exit") or {}).get("ip"):
+        return "blocked", f"The phone couldn't reach the internet: {(check.get('exit') or {}).get('error') or 'no reply'}."
+    return "verified", None
+
+
 def network_status(profile_id: str) -> dict:
     """Quick read of the companion app (under a second). Nothing is saved."""
-    _, runtime, proxy = _account(profile_id)
+    config, runtime, proxy = _account(profile_id)
     client = _client()
     try:
         status = agent_call(client, runtime["device_serial"], runtime["android_user_id"], "status", STATUS_TIMEOUT_S)
     except AdbError as exc:
         return {"state": "not_set_up", "reason": str(exc), "agent": None}
-    state, reason = evaluate_status(status, proxy)
+    state, reason = evaluate_status(status, proxy, is_direct(config))
     return {"state": state, "reason": reason, "agent": _safe_status(status)}
 
 
@@ -98,16 +119,18 @@ def verify(profile_id: str) -> dict:
     config, runtime, proxy = _account(profile_id)
     client = _client()
     serial, user_id = runtime["device_serial"], runtime["android_user_id"]
-    result: dict[str, Any] = {"checked_at": utc_now(), "exit_ip": None, "exit_timezone": None}
+    direct = is_direct(config)
+    result: dict[str, Any] = {"checked_at": utc_now(), "exit_ip": None, "exit_timezone": None,
+                              "mode": "direct" if direct else "proxy"}
     try:
         status = agent_call(client, serial, user_id, "status", STATUS_TIMEOUT_S)
-        state, reason = evaluate_status(status, proxy)
+        state, reason = evaluate_status(status, proxy, direct)
         result["agent_version"] = status.get("version")
-        if state == "tunnel_on":
+        if state in ("tunnel_on", "direct"):
             check = agent_call(client, serial, user_id, "check", CHECK_TIMEOUT_S)
             exit_info = check.get("exit") or {}
             result.update(exit_ip=exit_info.get("ip"), exit_timezone=exit_info.get("timezone"))
-            state, reason = evaluate_check(check, proxy)
+            state, reason = evaluate_direct_check(check) if direct else evaluate_check(check, proxy)
     except AdbError as exc:
         state, reason = "not_set_up", str(exc)
     result.update(status=state, reason=reason)
@@ -127,7 +150,8 @@ def open_account(profile_id: str, job: bool = False, progress: Callable[[str], N
     config, runtime, proxy = _account(profile_id)
     serial, user_id = runtime["device_serial"], runtime["android_user_id"]
     language = ((config or {}).get("requested_environment") or {}).get("language") or "en-US"
-    if job and not proxy:
+    direct = is_direct(config)
+    if job and not proxy and not direct:
         # Automation never reaches Facebook through the phone's own internet: that is this PC's
         # real IP and location.
         return {"ready": False, "reason": "This account has no proxy, so it would use the phone's own internet. Choose a proxy for it first.",
@@ -152,7 +176,8 @@ def open_account(profile_id: str, job: bool = False, progress: Callable[[str], N
                 if user.running and user.user_id not in (CONTROL_USER_ID, user_id):
                     client.stop_user(serial, user.user_id)
                     stopped.append(user.user_id)
-        zone = (proxy or {}).get("timezone")
+        # A Direct account is where the phone is: the zone its own internet measured, else this PC's.
+        zone = (proxy or {}).get("timezone") or (_direct_zone(config) if direct else None)
         if zone:
             phone = client.timezone_state(serial)
             if phone["zone"] != zone or phone["auto"] is not False:
@@ -179,12 +204,18 @@ def open_account(profile_id: str, job: bool = False, progress: Callable[[str], N
             # Fail closed: automation never runs Facebook while it could still learn the real location.
             return {"ready": False, "reason": privacy["blocking"], "switch": switch, "stopped_users": stopped,
                     "timezone_set": zone_set, "network": None, "privacy": privacy}
-        if proxy:
-            report("Checking the account’s proxy…")
-        network = _verify_until_ready(profile_id, report) if proxy else {"status": "no_proxy", "reason": None}
+        if proxy or direct:
+            report("Checking the account’s proxy…" if proxy else "Checking the phone’s internet…")
+        network = _verify_until_ready(profile_id, report) if proxy or direct else {"status": "no_proxy", "reason": None}
     ready = network["status"] in ("verified", "no_proxy")
     return {"ready": ready, "reason": None if ready else network.get("reason"), "switch": switch,
             "stopped_users": stopped, "timezone_set": zone_set, "network": network, "privacy": privacy}
+
+
+def _direct_zone(config: dict) -> str | None:
+    from backend.config import get_host_timezone
+    measured = (config.get("android_network") or {}).get("exit_timezone")
+    return measured or get_host_timezone()
 
 
 def apply_privacy(profile_id: str, client, serial: str, user_id: int, language: str = "en-US") -> dict:

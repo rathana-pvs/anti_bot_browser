@@ -238,12 +238,15 @@ def test_a_running_visit_ends_for_work_on_its_phone_only(monkeypatch):
     assert asked == [("phone_2", "post_needs_phone", None)]
 
 
-def test_a_phone_account_without_a_proxy_gets_no_visit(monkeypatch):
+def test_a_phone_account_missing_its_proxy_gets_no_visit_but_a_direct_one_does(monkeypatch):
     from backend.services import android_jobs
     monkeypatch.setattr(android_jobs, "can_take_auto_visit", lambda cfg: True)
-    own_network = config("phone_1", runtime=PHONE, automation={"enabled": False, "reason": "android_automation_unavailable"},
-                         network={"mode": "direct", "proxy_id": None})
-    assert candidates(queue(), {"phone_1": own_network}, {"phone_1": {"stage": "ready"}}, {}, NOW_MS) == []
+    phone = dict(runtime=PHONE, automation={"enabled": False, "reason": "android_automation_unavailable"})
+    missing = config("phone_1", **phone, network={"mode": "pool", "proxy_id": None})
+    assert candidates(queue(), {"phone_1": missing}, {"phone_1": {"stage": "ready"}}, {}, NOW_MS) == []
+    # Created without a proxy on purpose: it uses the phone's own internet.
+    direct = config("phone_1", **phone, network={"mode": "direct", "proxy_id": None})
+    assert candidates(queue(), {"phone_1": direct}, {"phone_1": {"stage": "ready"}}, {}, NOW_MS) != []
 
 
 class _Store:

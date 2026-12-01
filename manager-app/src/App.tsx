@@ -510,8 +510,9 @@ export const App: React.FC = () => {
     // Android user names are short; the account keeps its full name.
     const user = userId ?? (await createDeviceUser(serial, request.name.slice(0, 40))).user_id;
     const profile = await importDeviceUser(serial, user, request.name, request.group, request.proxyId);
-    // Setup runs in the background; the account page shows its progress.
-    if (request.proxyId) await startAccountSetup(profile.id).catch(() => undefined);
+    // Setup runs in the background; the account page shows its progress. Without a proxy the account
+    // uses the phone's own internet, so it is set up the same way, minus the proxy and kill switch.
+    await startAccountSetup(profile.id).catch(() => undefined);
     showToast(`${profile.name} added to Accounts`, 'success');
     setPhoneRescan({ serial });
     await Promise.all([loadData(), reloadDevices()]);

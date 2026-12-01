@@ -140,8 +140,10 @@ def candidates(queue: dict, configs: dict, health: dict, history: dict, now_ms: 
         if account_hold.travelling_until(config, datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)):
             # Between places after a proxy change: no visit until the trip is over.
             continue
-        if phone and not (config.get("network") or {}).get("proxy_id"):
-            # Without a proxy a visit would use the phone's own internet; opening refuses it anyway.
+        network = config.get("network") or {}
+        if phone and not network.get("proxy_id") and network.get("mode") != "direct":
+            # A proxy account missing its proxy would use the phone's own internet; opening refuses it
+            # anyway. A Direct account was created to use it.
             continue
         if phone:
             from backend.services import android_jobs

@@ -9,6 +9,7 @@ import { Button } from '../ui/Button';
 import { Select } from '../ui/Select';
 import { useProxyLocationFilter } from '../ProxyLocationFilter';
 import { useProxySourceFilter } from '../ProxySourceFilter';
+import { useAppDialog } from '../ui/AppDialogProvider';
 import { cn } from '../ui/cn';
 import { formatUtcOffset, phoneZone, sameTime } from './phoneTime';
 
@@ -21,6 +22,8 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
   canChangeProxy?: boolean;
 }) {
   const proxy = profile.network.mode === 'pool' ? proxies.find(p => p.id === profile.network.proxy_id) : undefined;
+  const direct = profile.network.mode === 'direct';
+  const { showConfirm } = useAppDialog();
   const [live, setLive] = useState<AccountNetworkStatus | null>(null);
   const [liveError, setLiveError] = useState('');
   const [verifying, setVerifying] = useState(false);
@@ -44,7 +47,7 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
     setLiveError('');
     fetchAccountNetwork(profile.id).then(setLive).catch(error => setLiveError(error instanceof Error ? error.message : 'Could not read the phone'));
   }, [profile.id]);
-  useEffect(() => { if (proxy) readLive(); }, [proxy, readLive]);
+  useEffect(() => { if (proxy || direct) readLive(); }, [proxy, direct, readLive]);
 
   const verify = async () => {
     setVerifying(true);
@@ -76,6 +79,9 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
 
   const replace = async () => {
     if (!replacement) return;
+    if (direct && !await showConfirm('The phone sends this account’s traffic through the proxy and turns the kill switch on: if the proxy '
+      + 'stops working, the account goes offline instead of using the phone’s own internet. Setup runs again to do this; Facebook stays logged in. '
+      + 'Posts rest for a while first, as for any move to a new place.', { title: 'Use a proxy for this account?', confirmLabel: 'Use this proxy' })) return;
     setReplacing(true);
     setReplaceError('');
     try {
@@ -93,6 +99,7 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
   const agent = live?.agent;
   const companion = !live ? (liveError ? liveError : 'Reading…')
     : live.state === 'tunnel_on' ? `Tunnel on · kill switch on · ${agent?.version}`
+      : live.state === 'direct' ? `No VPN · the phone’s own internet · ${agent?.version}`
       : live.reason || 'Not set up';
   const result = check?.status === 'verified' ? { text: 'Verified', tone: 'text-emerald-300' }
     : check?.status === 'blocked' ? { text: 'Blocked', tone: 'text-red-300' }
@@ -100,7 +107,25 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
 
   return <section className={card} aria-labelledby="overview-phone-network">
     <h3 id="overview-phone-network" className="mb-3 text-sm font-semibold text-zinc-100">Network on the phone</h3>
-    {!proxy ? <p className="text-zinc-400">This account has no proxy, so it uses the phone’s own internet.</p> : <>
+    {direct ? <>
+      <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-y-2 text-zinc-400">
+        <dt>Connection</dt><dd className="text-zinc-200">Direct · the phone’s own internet, no kill switch</dd>
+        <dt>Companion app</dt><dd className={cn('break-words', live?.state === 'direct' ? 'text-emerald-300' : live ? 'text-amber-300' : 'text-zinc-500')}>{companion}</dd>
+        <dt>Last check</dt>
+        <dd><span className={result.tone}>{result.text}</span>
+          {check?.checked_at && <span className="ml-2 text-zinc-500">{new Date(check.checked_at).toLocaleString()}</span>}
+          {check?.status !== 'verified' && check?.reason && <p className="mt-0.5 break-words text-[11px] text-zinc-400">{check.reason}</p>}</dd>
+        {check?.exit_ip && <><dt>Phone’s IP</dt><dd className="text-zinc-200">{check.exit_ip}{check.exit_timezone ? ` · ${check.exit_timezone}` : ''}</dd></>}
+      </dl>
+      <PhonePrivacy privacy={profile.android_privacy} />
+      <div className="mt-3 flex items-center gap-2">
+        <button type="button" onClick={() => void verify()} disabled={verifying}
+          className="flex items-center gap-1.5 rounded border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-50">
+          {verifying ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />}{verifying ? 'Checking inside the phone…' : 'Verify now'}</button>
+        <span className="text-[11px] text-zinc-500">{verifying ? 'About 15 seconds.' : 'Checks this Android user reaches the internet.'}</span>
+      </div>
+      {verifyError && <p role="alert" className="mt-2 break-words text-[11px] text-red-300">{verifyError}</p>}
+    </> : !proxy ? <p className="text-zinc-400">This account’s proxy isn’t in this PC’s pool. Choose a proxy for it.</p> : <>
       <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-y-2 text-zinc-400">
         <dt>Proxy</dt><dd className="break-all text-zinc-200">{proxy.host}:{proxy.port}{proxy.exit_ip && proxy.exit_ip !== proxy.host ? ` · exit ${proxy.exit_ip}` : ''}</dd>
         <dt>Companion app</dt><dd className={cn('break-words', live?.state === 'tunnel_on' ? 'text-emerald-300' : live ? 'text-amber-300' : 'text-zinc-500')}>{companion}</dd>
@@ -133,7 +158,7 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
       {testError && <p role="alert" className="mt-2 break-words text-[11px] text-red-300">{testError}</p>}
     </>}
     {canChangeProxy && choices.length > 0 && <div className="mt-4 space-y-2 border-t border-zinc-800 pt-3">
-      <p className="font-medium text-zinc-300">{proxy && !proxy.held_by_phone ? 'Change proxy' : 'Choose a proxy'}</p>
+      <p className="font-medium text-zinc-300">{proxy && !proxy.held_by_phone ? 'Change proxy' : direct ? 'Use a proxy' : 'Choose a proxy'}</p>
       {sourceFilter.controls({ icon: true })}
       {location.controls({ icon: true })}
       <div className="flex flex-wrap items-center gap-2">
@@ -141,7 +166,9 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
           placeholder="Pick a free proxy" options={location.filtered.map(item => ({ value: item.id, label: [proxyOptionLabel(item), nearnessLabel(proxy, item)].filter(Boolean).join(' · ') }))} /></div>
         <Button size="sm" loading={replacing} disabled={!replacement} onClick={() => void replace()}>Use this proxy</Button>
       </div>
-      <p className="text-[11px] text-zinc-500">The phone tries it first and keeps its current proxy if traffic doesn’t get through.</p>
+      <p className="text-[11px] text-zinc-500">{direct
+        ? 'Turns the kill switch on: from then on this account never uses the phone’s own internet.'
+        : 'The phone tries it first and keeps its current proxy if traffic doesn’t get through.'}</p>
       {replaceError && <p role="alert" className="break-words text-[11px] text-red-300">{replaceError}</p>}
     </div>}
   </section>;

@@ -157,7 +157,9 @@ def _proxy_args(proxy: dict) -> dict:
             "username": proxy.get("username") or "", "password": proxy.get("password") or ""}
 
 
-def _proxy(ctx: _Context) -> None:
+def _proxy(ctx: _Context) -> str | None:
+    if android_network.is_direct(ctx.config):
+        return "No proxy: this account uses the phone’s own internet."
     proxy = ctx.proxy
     if not proxy:
         raise StepFailed("This account has no proxy. Choose one, then retry.")
@@ -179,7 +181,14 @@ def _kill_switch_on(status: dict) -> bool:
     return bool(status.get("service_running") and status.get("always_on") and status.get("lockdown"))
 
 
-def _kill_switch(ctx: _Context) -> None:
+def _kill_switch(ctx: _Context) -> str | None:
+    if android_network.is_direct(ctx.config):
+        # Without a proxy the kill switch would block all of this user's internet.
+        if (ctx.client.setting(ctx.serial, "secure", "always_on_vpn_lockdown", ctx.user_id) == "1"
+                or ctx.status().get("lockdown")):
+            raise StepFailed("The kill switch is on for this user, so it has no internet without a proxy. Choose a "
+                             "proxy for this account, or turn off Always-on VPN in this user's VPN settings and retry.")
+        return "Off: there is no proxy to protect."
     if _kill_switch_on(ctx.status()):
         return
     serial, user_id = ctx.serial, ctx.user_id
@@ -314,14 +323,22 @@ def progress(profile_id: str) -> dict:
     return {"profile_id": profile_id, "state": state, "steps": steps, "updated_at": setup.get("updated_at")}
 
 
+def _claim(profile_id: str) -> bool:
+    """Marks the account's setup as running; False when a run already is."""
+    with _running_lock:
+        if profile_id in _running:
+            return False
+        _running.add(profile_id)
+        return True
+
+
 def start(profile_id: str) -> dict:
     """Starts or resumes setup in the background; returns progress at once."""
     ctx = _Context(profile_id)
     android_ownership.ensure_primary(ctx.serial, ctx.client)
-    with _running_lock:
-        if profile_id in _running:
-            return progress(profile_id)
-        _running.add(profile_id)
+    # `progress` takes `_running_lock` too, and the lock isn't reentrant: call it only after release.
+    if not _claim(profile_id):
+        return progress(profile_id)
     try:
         _update(profile_id, lambda setup: setup.update(state="running"))
         threading.Thread(target=_run, args=(ctx,), name=f"android-setup-{profile_id}", daemon=True).start()
@@ -339,8 +356,8 @@ def _run(ctx: _Context) -> None:
             for key, _ in STEPS[:LOGIN_INDEX]:
                 _set_step(ctx.profile_id, key, "running")
                 ctx.reload()
-                ACTIONS[key](ctx)
-                _set_step(ctx.profile_id, key, "passed")
+                note = ACTIONS[key](ctx)
+                _set_step(ctx.profile_id, key, "passed", note if isinstance(note, str) else None)
         _update(ctx.profile_id, lambda setup: (
             setup.update(state="done" if (setup["steps"].get("login") or {}).get("status") == "passed" else "waiting_login"),
             setup["steps"].setdefault("login", {"status": "pending", "reason": None, "at": utc_now()})))
@@ -369,10 +386,8 @@ def confirm_login(profile_id: str) -> dict:
 
 def start_get_ready(profile_id: str) -> dict:
     """Runs the "Get Facebook ready" step in the background (also its retry)."""
-    with _running_lock:
-        if profile_id in _running:
-            return progress(profile_id)
-        _running.add(profile_id)
+    if not _claim(profile_id):
+        return progress(profile_id)
     _set_step(profile_id, "facebook_ready", "running")
     threading.Thread(target=_get_ready, args=(profile_id,), name=f"android-ready-{profile_id}", daemon=True).start()
     return progress(profile_id)

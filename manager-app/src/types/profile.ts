@@ -174,7 +174,10 @@ export interface AccountHealth {
 
 /** A phone account's network, from the last check run inside its Android user. */
 export interface AndroidNetwork {
-  status: 'not_set_up' | 'no_proxy' | 'tunnel_on' | 'blocked' | 'verified';
+  /** `direct`: no proxy, the phone's own internet (live status only). */
+  status: 'not_set_up' | 'no_proxy' | 'tunnel_on' | 'direct' | 'blocked' | 'verified';
+  /** How the last check reached the internet. */
+  mode?: 'direct' | 'proxy';
   reason?: string | null;
   checked_at?: string;
   exit_ip?: string | null;

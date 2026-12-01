@@ -113,7 +113,7 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
                   {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanLine className="h-3.5 w-3.5" />}Scan phone</button>}
             </label>
           </div>}
-        {!newUser && user?.facebook_installed === false && <p className="rounded border border-amber-900/50 bg-amber-950/20 p-2 text-amber-300">Facebook is not installed for this Android user yet. Setup installs it once the proxy is proven.</p>}
+        {!newUser && user?.facebook_installed === false && <p className="rounded border border-amber-900/50 bg-amber-950/20 p-2 text-amber-300">Facebook is not installed for this Android user yet. Setup installs it once the network is checked.</p>}
 
         <label className="block text-zinc-400">
           <span className="mb-1.5 block font-medium">Account name</span>
@@ -131,7 +131,7 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
             options={[
               ...location.filtered.map(proxy => ({ value: proxy.id,
                 label: zone && proxy.timezone ? `${proxyOptionLabel(proxy)} · ${matchesPhone(proxy) ? 'phone time ✓' : 'other time'}` : proxyOptionLabel(proxy) })),
-              { value: OWN_NETWORK, label: 'No proxy for now' },
+              { value: OWN_NETWORK, label: 'No proxy · the phone’s own internet' },
             ]} />
           {selectedProxy && <SavedProxyCheck proxy={selectedProxy} disabled={saving} onRetested={onProxiesChanged} />}
           {selectedProxy && zone && selectedProxy.timezone && !matchesPhone(selectedProxy) && (phone?.one_account_at_a_time !== false
@@ -144,7 +144,8 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
           {selectedProxy && isPoorProxy(selectedProxy) && <p className="text-[11px] text-amber-300">This proxy failed its last speed check (below 1 Mbps or the test failed). Pick a Good one if you can.</p>}
           <p className="text-[11px] text-zinc-500">{selectedProxy
             ? 'Only free proxies are listed, best first. This one is reserved for this account and used once the companion app is set up on the phone.'
-            : 'The phone uses its own network, so the account can’t be set up on the phone until it has a proxy.'}</p>
+            : 'The account uses the phone’s own internet and IP, with no kill switch. Other accounts on this phone without a proxy '
+              + 'share that IP. You can choose a proxy later; the kill switch then turns on and stays on.'}</p>
         </div>
         {error && <p className="rounded border border-red-900/50 bg-red-950/30 p-2 text-red-300">{error}</p>}
         <p className="text-[11px] text-zinc-500">After you create it, the app sets the account up on the phone. You log in to Facebook at the end, on the phone screen.</p>

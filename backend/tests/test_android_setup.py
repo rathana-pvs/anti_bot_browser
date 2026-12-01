@@ -50,6 +50,11 @@ class FakeAgent:
                 self.proxy, self.active = arg, f"{arg['host']}:{arg['port']}"
                 return {"ok": True, "applied": True}
             return {"ok": True, "applied": False, "reverted": True}
+        if method == "check" and not self.proxy and not phone.vpn_running(user_id):
+            # No proxy and no VPN: the phone's own internet, unless the kill switch blocks it.
+            blocked = phone.settings.get((user_id, "secure", "always_on_vpn_lockdown")) == "1"
+            return {"ok": True, "exit": {"error": "no network"} if blocked else {"ip": "203.0.113.7", "timezone": "Asia/Phnom_Penh"},
+                    "trace_ipv4": {"ip": None if blocked else "203.0.113.7"}, "trace_ipv6": {"error": "unreachable"}}
         if method == "check":
             exit_ip = self.proxy["host"] if self.proxy and key(self.proxy) in self.reachable else None
             return {"ok": True, "exit": {"ip": exit_ip, "timezone": "America/Los_Angeles"} if exit_ip else {"error": "timeout"},
@@ -259,6 +264,84 @@ def test_setup_runs_every_step_then_waits_for_the_login(phone):
     assert android_ownership.role_of(json.loads(phone.files[android_ownership.PHONE_FILE])) == "primary"
     assert android_setup.confirm_login("profile_020")["state"] == "done"
     assert phone.get_ready_runs == ["profile_020"]  # Facebook's first screens, in the background
+
+
+def make_direct(profile_id="profile_020"):
+    path = android_setup.PROFILES_DIR / profile_id / "config.json"
+    config = json.loads(path.read_text())
+    proxy_service.release_proxy(profile_id)
+    config["network"] = android_devices._reserved_network(None)
+    path.write_text(json.dumps(config))
+
+
+def test_a_direct_account_is_set_up_without_a_proxy_or_kill_switch(phone):
+    make_direct()
+    progress = run_setup()
+    assert progress["state"] == "waiting_login"
+    steps = {step["key"]: step for step in progress["steps"]}
+    assert steps["proxy"]["status"] == "passed" and "own internet" in steps["proxy"]["reason"]
+    assert steps["kill_switch"]["status"] == "passed" and steps["network"]["status"] == "passed"
+    assert phone.agents[11].proxy is None
+    assert phone.settings.get((11, "secure", "always_on_vpn_lockdown")) is None
+    saved = json.loads((android_setup.PROFILES_DIR / "profile_020" / "config.json").read_text())
+    assert saved["android_network"]["exit_ip"] == "203.0.113.7"
+
+
+def test_choosing_a_proxy_for_a_direct_account_turns_the_kill_switch_on(phone, monkeypatch):
+    make_direct()
+    run_setup()
+    android_setup.confirm_login("profile_020")
+    runs = []
+    monkeypatch.setattr(android_setup, "start", runs.append)
+    result = android_ownership.replace_proxy("profile_020", "la")
+    assert result["status"] == "not_set_up" and runs == ["profile_020"]
+    progress = run_setup()  # what `start` runs in the background
+    assert statuses(progress)["network"] == "passed"
+    assert phone.agents[11].proxy["host"] == "9.142.198.36"
+    assert phone.settings[(11, "secure", "always_on_vpn_lockdown")] == "1"
+    saved = json.loads((android_setup.PROFILES_DIR / "profile_020" / "config.json").read_text())
+    assert saved["network"]["mode"] == "pool" and saved["android_network"]["exit_ip"] == "9.142.198.36"
+    assert saved["account"]["proxy_restart"]  # it moved from the phone's own place to the proxy's
+    assert statuses(progress)["login"] == "passed"  # still logged in
+
+
+def test_another_pc_takes_over_a_direct_account_as_direct(phone, tmp_path, monkeypatch):
+    make_direct()
+    run_setup()
+    monkeypatch.setattr(android_ownership, "IDENTITY_FILE", tmp_path / "other.json")
+    (tmp_path / "pool.json").write_text("[]")
+    shutil.rmtree(tmp_path / "profiles" / "profile_020")
+    android_devices.scan_device("PIXEL")
+    assert android_ownership.import_from_phone("PIXEL", 11)["network"]["mode"] == "direct"
+    assert android_ownership.make_primary("PIXEL")["accounts"][0]["status"] == "ok"
+    assert json.loads((tmp_path / "pool.json").read_text()) == []  # no placeholder proxy was made
+
+
+def test_a_direct_account_whose_kill_switch_is_on_fails_clearly(phone):
+    make_direct()
+    phone.settings[(11, "secure", "always_on_vpn_lockdown")] = "1"
+    progress = run_setup()
+    assert statuses(progress)["kill_switch"] == "failed"
+
+
+REAL_START_GET_READY = android_setup.start_get_ready  # the `phone` fixture replaces it
+
+
+def test_starting_setup_again_while_it_runs_answers_at_once(phone):
+    """It used to wait forever: `start` held its lock while `progress` took it again."""
+    import threading
+    android_setup._running.add("profile_020")
+    try:
+        results = []
+        for call in (android_setup.start, REAL_START_GET_READY):
+            thread = threading.Thread(target=lambda c=call: results.append(c("profile_020")), daemon=True)
+            thread.start()
+            thread.join(timeout=5)
+            assert not thread.is_alive(), f"{call.__name__} deadlocked"
+        assert all(r["profile_id"] == "profile_020" for r in results)
+        assert android_setup.progress("profile_020")["profile_id"] == "profile_020"  # the lock was released
+    finally:
+        android_setup._running.discard("profile_020")
 
 
 def test_camera_microphone_and_notifications_are_denied_for_good(phone):

@@ -280,6 +280,47 @@ def test_automation_never_opens_a_phone_account_without_a_proxy(monkeypatch):
 
 
 
+DIRECT_STATUS = {**STATUS, "service_running": False, "tunnel_up": False, "engine_running": False,
+                 "proxy": None, "always_on": False, "lockdown": False}
+DIRECT_CHECK = {**CHECK, "exit": {"ip": "203.0.113.7", "timezone": "Asia/Phnom_Penh"},
+                "trace_ipv4": {"ip": "203.0.113.7"}, "trace_ipv6": {"ip": "2001:db8::7"}}
+
+
+def make_direct(config):
+    data = json.loads(config.read_text())
+    config.write_text(json.dumps({**data, "network": {"mode": "direct", "proxy_id": None}}))
+
+
+def test_a_direct_account_verifies_the_phone_s_own_internet(account):
+    phone, config = account
+    make_direct(config)
+    phone.replies.update(status=reply(DIRECT_STATUS), check=reply(DIRECT_CHECK))
+    assert android_network.network_status("profile_020")["state"] == "direct"
+    result = android_network.verify("profile_020")
+    assert (result["status"], result["mode"], result["exit_ip"]) == ("verified", "direct", "203.0.113.7")
+    phone.replies["check"] = reply({**DIRECT_CHECK, "exit": {"error": "timeout"}})
+    assert android_network.verify("profile_020")["status"] == "blocked"
+
+
+def test_a_direct_account_with_the_kill_switch_on_is_blocked(account):
+    phone, config = account
+    make_direct(config)
+    phone.replies["status"] = reply({**DIRECT_STATUS, "lockdown": True})
+    result = android_network.verify("profile_020")
+    assert result["status"] == "blocked" and "kill switch" in result["reason"]
+
+
+def test_automation_opens_a_direct_account_on_the_phone_s_own_time(two_users, account):
+    _, config = account
+    make_direct(config)
+    data = json.loads(config.read_text())
+    config.write_text(json.dumps({**data, "android_network": {"status": "verified", "exit_timezone": "Asia/Phnom_Penh"}}))
+    two_users.replies.update(status=reply(DIRECT_STATUS), check=reply(DIRECT_CHECK))
+    result = android_network.open_account("profile_020", job=True)
+    assert result["ready"] is True and result["network"]["status"] == "verified"
+    assert two_users.zone == "Asia/Phnom_Penh"
+
+
 def test_opening_an_account_turns_off_what_could_reveal_the_real_place(two_users, account):
     result = android_network.open_account("profile_020")
     assert two_users.privacy_applied == 1
