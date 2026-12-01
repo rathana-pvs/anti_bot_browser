@@ -1,3 +1,20 @@
+# Version 2.5.6
+
+- Phone accounts can be created with **No proxy**: the account uses the
+  phone's own internet and IP, with no kill switch. Setup checks that the
+  phone reaches the internet, and posts and warm-ups run as usual. Other
+  accounts on the same phone without a proxy share its IP.
+- Such an account can get a proxy later: **Use a proxy** on its page, or
+  **Change proxy…** in its menu. Setup runs again to send the proxy and turn
+  the kill switch on; Facebook stays logged in. From then on the account
+  never uses the phone's own internet.
+- Fixed: the phone setup card could keep loading forever, for every account,
+  after setup was started again while it was already running. Restarting the
+  app was the only way out.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 2.5.5
 
 - Queue → Needs you: tick items or use **Select all**, then **Delete** to
