@@ -3,6 +3,7 @@ import { QueueExecutionItem } from '../../types/automation';
 import { getSharedMediaUrl } from '../../services/api';
 import { NetworkRecoveryStatus } from '../NetworkRecoveryStatus';
 import { Button } from '../ui/Button';
+import { Checkbox } from '../ui/Checkbox';
 import { cn } from '../ui/cn';
 import {
   ACTIVE_STATUSES, FAILED_STATUSES, UNCERTAIN_STATUSES, commentNeedsRetry, describe, timeParts,
@@ -40,9 +41,18 @@ export function QueueThumb({ item, onPreview, size = 'sm' }: { item: QueueExecut
 }
 
 
-export function QueueRow({ item, profileName, selected, actions, busy, onContextMenu, onMenuKey }: {
+/** A tick box at the start of the row, for choosing rows to act on together. */
+export interface QueueRowPick {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  /** Why this row can't be picked, e.g. it is running or unresolved. */
+  disabledReason?: string;
+}
+
+export function QueueRow({ item, profileName, selected, actions, busy, onContextMenu, onMenuKey, pick }: {
   item: QueueExecutionItem; profileName: string; selected: boolean; actions: QueueRowActions; busy?: boolean;
   onContextMenu?: (event: React.MouseEvent) => void; onMenuKey?: (event: React.KeyboardEvent) => void;
+  pick?: QueueRowPick;
 }) {
   const kind = itemKind(item);
   const KindIcon = KIND_ICON[kind];
@@ -87,8 +97,13 @@ export function QueueRow({ item, profileName, selected, actions, busy, onContext
       onMenuKey?.(e);
       if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); actions.open(item); }
     }}
-    className={cn('grid cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 grid-cols-[4.5rem_2.5rem_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2.5 transition-colors',
-      selected ? 'bg-blue-950/30' : 'hover:bg-zinc-900/60')}>
+    className={cn('grid cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 items-center gap-3 px-3 py-2.5 transition-colors',
+      pick ? 'grid-cols-[1rem_4.5rem_2.5rem_minmax(0,1fr)_auto]' : 'grid-cols-[4.5rem_2.5rem_minmax(0,1fr)_auto]',
+      selected ? 'bg-blue-950/30' : pick?.checked ? 'bg-zinc-900/70' : 'hover:bg-zinc-900/60')}>
+    {pick && <span className="flex items-center" title={pick.disabledReason} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <Checkbox checked={pick.checked} onCheckedChange={pick.onChange} disabled={!!pick.disabledReason}
+        ariaLabel={`Select ${profileName}, ${kindLabel(item)}`} />
+    </span>}
     <span className={cn('whitespace-nowrap font-mono text-xs', timeTone)}>
       {active ? 'now' : (() => {
         // A waiting item shows when it is expected to start, not when it was due.

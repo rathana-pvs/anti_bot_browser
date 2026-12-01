@@ -948,6 +948,44 @@ def delete_batch(batch_id: str):
         return {"success": True, "message": f"Batch {batch_id} removed"}
     return with_queue_claim_lock(remove)
 
+@router.post("/executions/delete")
+def delete_executions(payload: dict = Body(...)):
+    """Remove several queue items in one save. Running or unresolved items are
+    kept and reported, the same rule as removing one item."""
+    raw_ids = payload.get("execution_ids")
+    if not isinstance(raw_ids, list) or not all(isinstance(i, str) for i in raw_ids):
+        raise HTTPException(status_code=400, detail="execution_ids must be a list of strings")
+    wanted = set(raw_ids)
+
+    def remove():
+        queue = load_posting_queue()
+        removed: list[str] = []
+        locked: list[str] = []
+        for batch in queue.get("daily_batches", []):
+            for post in batch.get("posts", []):
+                kept = []
+                for ex in post.get("executions", []):
+                    eid = ex.get("execution_id")
+                    if eid not in wanted:
+                        kept.append(ex)
+                    elif is_execution_deletion_locked(ex):
+                        locked.append(eid)
+                        kept.append(ex)
+                    else:
+                        removed.append(eid)
+                post["executions"] = kept
+        if removed and not save_posting_queue(queue):
+            raise HTTPException(status_code=500, detail="Could not save the queue")
+        found = set(removed) | set(locked)
+        return {
+            "success": True,
+            "removed": removed,
+            "locked": locked,
+            "not_found": [i for i in raw_ids if i not in found],
+        }
+    return with_queue_claim_lock(remove)
+
+
 @router.delete("/execution/{execution_id}")
 def delete_execution(execution_id: str):
     queue = load_posting_queue()

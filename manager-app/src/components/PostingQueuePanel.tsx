@@ -15,6 +15,7 @@ import { ActionMenu, ActionMenuItem } from './ui/ActionMenu';
 import { useContextMenu } from './ui/ContextMenu';
 import { writeHostClipboardText } from '../services/clipboard';
 import { Button } from './ui/Button';
+import { Checkbox } from './ui/Checkbox';
 import { EmptyState } from './ui/EmptyState';
 import { Input } from './ui/Input';
 import { Select } from './ui/Select';
@@ -27,7 +28,7 @@ import {
   isInterruptedRetry, itemKind, kindLabel, matchesSearch, sectionOf,
 } from './queue/queueModel';
 import {
-  backfillExecutionPermalink, cancelAllQueuePosts, cancelNetworkRecovery, deleteBatch, deleteExecution, fetchQueue,
+  backfillExecutionPermalink, cancelAllQueuePosts, cancelNetworkRecovery, deleteBatch, deleteExecution, deleteExecutions, fetchQueue,
   getSharedMediaUrl, rerunBatch, resolveUncertainExecution, retryExecutionComment, runExecutionNow, setBatchPaused,
 } from '../services/api';
 import { setVisibleInterval } from '../services/visibleInterval';
@@ -104,6 +105,8 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
   const [editBatch, setEditBatch] = useState<QueueListBatch | null>(null);
   const [editJob, setEditJob] = useState<QueueExecutionItem | null>(null);
   const [report, setReport] = useState<{ open: boolean; item: QueueExecutionItem | null; batch?: QueueListBatch }>({ open: false, item: null });
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
   const lastAttention = useRef(0);
   const menu = useContextMenu();
 
@@ -168,6 +171,11 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
     result.finished.sort((a, b) => sortTime(b) - sortTime(a));
     return result;
   }, [filtered]);
+
+  // Only "Needs you" items that aren't running or awaiting an outcome can be removed together.
+  const removableAttention = useMemo(() => sections.attention.filter(item => !removeBlockedReason(item)), [sections.attention]);
+  const pickedAttention = removableAttention.filter(item => picked.has(item.execution_id));
+  const allPicked = removableAttention.length > 0 && pickedAttention.length === removableAttention.length;
 
   // The tab badge and warning toast always count the whole queue, not the current filter.
   const attentionTotal = useMemo(() => executions.filter(item => sectionOf(item) === 'attention').length, [executions]);
@@ -274,6 +282,24 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
       setSelectedId(null);
     } catch (err) { fail(err, 'Couldn’t remove this item.'); }
     await loadQueue();
+  };
+
+  const removePicked = async () => {
+    const ids = pickedAttention.map(item => item.execution_id);
+    if (ids.length === 0) return;
+    if (!await showConfirm(`Remove ${ids.length} item${ids.length === 1 ? '' : 's'} from the queue? This can’t be undone.`,
+      { title: 'Remove selected items', confirmLabel: `Remove ${ids.length}`, variant: 'danger' })) return;
+    setBulkBusy(true);
+    try {
+      const result = await deleteExecutions(ids);
+      setPicked(new Set());
+      if (selectedId && result.removed.includes(selectedId)) setSelectedId(null);
+      const kept = result.locked.length;
+      showToast(kept > 0
+        ? `Removed ${result.removed.length}. ${kept} kept because ${kept === 1 ? 'it is' : 'they are'} running or awaiting an outcome.`
+        : `Removed ${result.removed.length} item${result.removed.length === 1 ? '' : 's'}.`, kept > 0 ? 'warning' : 'success');
+    } catch (err) { fail(err, 'Couldn’t remove these items.'); }
+    finally { setBulkBusy(false); await loadQueue(); }
   };
 
   const preview = (item: QueueExecutionItem) => {
@@ -404,9 +430,19 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
     return items;
   };
 
-  const renderRows = (items: QueueExecutionItem[]) => <div className="divide-y divide-zinc-800/70">
+  const pickFor = (item: QueueExecutionItem) => ({
+    checked: picked.has(item.execution_id),
+    disabledReason: removeBlockedReason(item),
+    onChange: (checked: boolean) => setPicked(current => {
+      const next = new Set(current);
+      if (checked) next.add(item.execution_id); else next.delete(item.execution_id);
+      return next;
+    }),
+  });
+  const renderRows = (items: QueueExecutionItem[], pickable = false) => <div className="divide-y divide-zinc-800/70">
     {items.map(item => <QueueRow key={item.execution_id} item={item} profileName={profileName(item.profile_id)}
       selected={item.execution_id === selectedId} actions={rowActions} busy={busyId === item.execution_id}
+      pick={pickable ? pickFor(item) : undefined}
       onContextMenu={(e) => menu.open(e, itemMenu(item), `${profileName(item.profile_id)} · ${kindLabel(item)}`)}
       onMenuKey={menu.keyboardTrigger(() => itemMenu(item), `${profileName(item.profile_id)} · ${kindLabel(item)}`)} />)}
   </div>;
@@ -469,7 +505,20 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
 
             {sections.attention.length > 0 && <Section title="Needs you" count={sections.attention.length} tone="warning" icon={<AlertTriangle className="h-3.5 w-3.5" />}
               collapsible open={attentionOpen} onToggle={() => setAttentionOpen(!attentionOpen)}>
-              {renderRows(sections.attention)}
+              <div className="flex items-center gap-3 border-b border-zinc-800/70 bg-zinc-900/40 px-3 py-2">
+                <Checkbox checked={allPicked ? true : pickedAttention.length > 0 ? 'indeterminate' : false}
+                  disabled={removableAttention.length === 0 || bulkBusy} ariaLabel="Select all items that need you"
+                  onCheckedChange={() => setPicked(allPicked ? new Set() : new Set(removableAttention.map(item => item.execution_id)))} />
+                <span className="text-xs text-zinc-400">
+                  {pickedAttention.length > 0 ? `${pickedAttention.length} selected` : 'Select all'}
+                  {removableAttention.length < sections.attention.length && <span className="text-zinc-600"> · {sections.attention.length - removableAttention.length} awaiting an outcome can’t be removed</span>}
+                </span>
+                <Button size="sm" variant="outline" className="ml-auto border-red-900 text-red-300 hover:bg-red-950/40"
+                  disabled={pickedAttention.length === 0} loading={bulkBusy} onClick={removePicked}>
+                  <Trash2 className="h-3.5 w-3.5" />Delete{pickedAttention.length > 0 ? ` ${pickedAttention.length}` : ''}
+                </Button>
+              </div>
+              {renderRows(sections.attention, true)}
             </Section>}
 
             {sections.now.length > 0 && <Section title="Now" count={sections.now.length} tone="accent" icon={<Loader2 className="h-3.5 w-3.5 animate-spin" />}>
@@ -529,6 +578,12 @@ function useRememberedOpen(key: string): [boolean, (open: boolean) => void] {
   };
   return [open, change];
 }
+
+/** Running items and ones whose publication outcome is unknown stay until resolved. */
+const removeBlockedReason = (item: QueueExecutionItem): string | undefined =>
+  ACTIVE_STATUSES.has(item.status) ? 'Running items can’t be removed.'
+    : UNCERTAIN_STATUSES.has(item.status) ? 'Record whether it was posted before removing it.'
+      : undefined;
 
 const isLiveBatch = (batch: QueueListBatch) => batch.posts.length > 0 && batch.posts.every(post => post.type === 'live');
 

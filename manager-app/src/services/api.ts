@@ -1154,6 +1154,17 @@ export async function deleteExecution(executionId: string): Promise<{ success: b
   return res.json();
 }
 
+/** Removes several queue items at once; running or unresolved ones are kept and listed in `locked`. */
+export async function deleteExecutions(executionIds: string[]): Promise<{ success: boolean; removed: string[]; locked: string[]; not_found: string[] }> {
+  const res = await fetch(`${API_BASE}/queue/executions/delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ execution_ids: executionIds }),
+  });
+  if (!res.ok) throw await apiError(res, 'Could not remove these items');
+  return res.json();
+}
+
 export async function cancelNetworkRecovery(executionId: string): Promise<{ success: boolean; message: string }> {
   const res = await fetch(`${API_BASE}/queue/network-recovery/${encodeURIComponent(executionId)}/cancel`, { method: 'POST' });
   if (!res.ok) throw await apiError(res, 'Could not cancel network recovery');
