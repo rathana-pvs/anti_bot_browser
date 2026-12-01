@@ -12,7 +12,7 @@ import { QueueThumb } from './QueueRow';
 import { EvidenceViewer } from './EvidenceViewer';
 import {
   ACTIVE_STATUSES, FAILED_STATUSES, UNCERTAIN_STATUSES, commentNeedsRetry, describe, formatTime,
-  humanStage, isInterruptedRetry, kindLabel, recoveryCancellable, statusLabel, waitText,
+  humanStage, isInterruptedRetry, isWarmingInProgress, kindLabel, recoveryCancellable, statusLabel, waitText,
 } from './queueModel';
 
 export interface DrawerActions {
@@ -22,6 +22,7 @@ export interface DrawerActions {
   runNow: (item: QueueExecutionItem) => void;
   retryComment: (item: QueueExecutionItem) => void;
   stopLive: (item: QueueExecutionItem) => void;
+  stopWarming: (item: QueueExecutionItem) => void;
   cancelRecovery: (item: QueueExecutionItem) => void;
   addPermalink: (item: QueueExecutionItem) => void;
   resolve: (item: QueueExecutionItem, outcome: 'published' | 'not_published') => Promise<void>;
@@ -97,6 +98,7 @@ export function QueueDetailDrawer({ item, profile, profileName, actions, onClose
         {canRerun && <Button size="sm" variant="outline" onClick={() => actions.runNow(item)}><RotateCcw className="h-3.5 w-3.5" />{failed || isInterruptedRetry(item) ? 'Retry' : uncertain ? 'Re-run anyway' : 'Re-run now'}</Button>}
         {commentNeedsRetry(item) && <Button size="sm" variant="outline" onClick={() => actions.retryComment(item)} loading={item.comment_retry_status === 'running'}><MessageCircle className="h-3.5 w-3.5" />Retry comment only</Button>}
         {item.post_type === 'live' && item.status === 'running' && <Button size="sm" variant="outline" onClick={() => actions.stopLive(item)}><Square className="h-3 w-3" />Stop Live</Button>}
+        {isWarmingInProgress(item) && <Button size="sm" variant="outline" onClick={() => actions.stopWarming(item)}><Square className="h-3 w-3" />Stop warm-up</Button>}
         {item.post_url && <a href={item.post_url} target="_blank" rel="noreferrer" className="inline-flex min-h-8 items-center gap-1.5 rounded-control border border-border px-3 text-blue-300 hover:bg-elevated"><ExternalLink className="h-3.5 w-3.5" />View on Facebook</a>}
         {item.status === 'published' && !item.post_url && <Button size="sm" variant="outline" onClick={() => actions.addPermalink(item)}><Link2 className="h-3.5 w-3.5" />Add post link</Button>}
         {recoveryCancellable(item) && <Button size="sm" variant="ghost" onClick={() => actions.cancelRecovery(item)}>Cancel recovery</Button>}

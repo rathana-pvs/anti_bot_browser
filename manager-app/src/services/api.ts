@@ -875,6 +875,13 @@ export async function fetchExecutionDetails(executionId: string): Promise<{ exec
   return res.json();
 }
 
+/** Stops one job that is warming up (a warm-up, or a post before it posts) and cancels it. */
+export async function stopExecutionWarming(executionId: string): Promise<{ success: boolean; message: string }> {
+  const res = await fetch(`${API_BASE}/queue/execution/${encodeURIComponent(executionId)}/stop-warming`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not stop the warm-up');
+  return res.json();
+}
+
 export async function cancelAllQueuePosts(batchId?: string): Promise<{ success: boolean; cancelled: number; message: string }> {
   const endpoint = batchId === undefined ? '/queue/cancel-all' : `/queue/batch/${encodeURIComponent(batchId)}/cancel`;
   const res = await fetch(`${API_BASE}${endpoint}`, { method: 'POST' });
@@ -1154,12 +1161,12 @@ export async function deleteExecution(executionId: string): Promise<{ success: b
   return res.json();
 }
 
-/** Removes several queue items at once; running or unresolved ones are kept and listed in `locked`. */
-export async function deleteExecutions(executionIds: string[]): Promise<{ success: boolean; removed: string[]; locked: string[]; not_found: string[] }> {
+/** Removes several queue items at once; running ones (and, unless `includeUnconfirmed`, unconfirmed posts) are kept and listed in `locked`. */
+export async function deleteExecutions(executionIds: string[], includeUnconfirmed = false): Promise<{ success: boolean; removed: string[]; locked: string[]; not_found: string[] }> {
   const res = await fetch(`${API_BASE}/queue/executions/delete`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ execution_ids: executionIds }),
+    body: JSON.stringify({ execution_ids: executionIds, include_unconfirmed: includeUnconfirmed }),
   });
   if (!res.ok) throw await apiError(res, 'Could not remove these items');
   return res.json();

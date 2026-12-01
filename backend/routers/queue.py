@@ -61,6 +61,7 @@ from backend.services.automation_service import (
     execute_queue_comment_retry,
     dispatch_pending_queue,
     cancel_all_local_posts,
+    stop_warming_execution,
 )
 
 router = APIRouter(prefix="/api/queue", tags=["queue"])
@@ -84,6 +85,18 @@ async def cancel_recovery(execution_id: str):
 async def cancel_all_posts():
     try:
         return await cancel_all_local_posts()
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@router.post("/execution/{execution_id}/stop-warming")
+async def stop_execution_warming(execution_id: str):
+    try:
+        return await stop_warming_execution(execution_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Execution not found") from error
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except OSError as error:
@@ -951,8 +964,14 @@ def delete_batch(batch_id: str):
 @router.post("/executions/delete")
 def delete_executions(payload: dict = Body(...)):
     """Remove several queue items in one save. Running or unresolved items are
-    kept and reported, the same rule as removing one item."""
+    kept and reported, the same rule as removing one item.
+
+    With `include_unconfirmed`, posts whose outcome is unknown are removed too, once the
+    user has been warned they may already be on Facebook. Removing a record never posts
+    or retries anything. Running work, a held scheduler lease and cloud-owned attempts
+    are always kept."""
     raw_ids = payload.get("execution_ids")
+    include_unconfirmed = payload.get("include_unconfirmed") is True
     if not isinstance(raw_ids, list) or not all(isinstance(i, str) for i in raw_ids):
         raise HTTPException(status_code=400, detail="execution_ids must be a list of strings")
     wanted = set(raw_ids)
@@ -968,7 +987,8 @@ def delete_executions(payload: dict = Body(...)):
                     eid = ex.get("execution_id")
                     if eid not in wanted:
                         kept.append(ex)
-                    elif is_execution_deletion_locked(ex):
+                    elif (is_execution_deletion_locked(ex) if not include_unconfirmed
+                          else _always_kept(ex)):
                         locked.append(eid)
                         kept.append(ex)
                     else:
@@ -984,6 +1004,11 @@ def delete_executions(payload: dict = Body(...)):
             "not_found": [i for i in raw_ids if i not in found],
         }
     return with_queue_claim_lock(remove)
+
+
+def _always_kept(execution: dict) -> bool:
+    return bool(execution.get("status") in ("running", "preparing")
+                or execution.get("scheduler_lease") or execution.get("cloud_attempt_id"))
 
 
 @router.delete("/execution/{execution_id}")

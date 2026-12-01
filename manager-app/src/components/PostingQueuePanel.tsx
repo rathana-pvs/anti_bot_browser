@@ -25,11 +25,11 @@ import { QueueDetailDrawer, DrawerActions } from './queue/QueueDetailDrawer';
 import { SupportReportDialog } from './queue/SupportReportDialog';
 import {
   ACTIVE_STATUSES, QueueSectionKey, QueueTypeFilter, UNCERTAIN_STATUSES, WAITING_STATUSES, commentNeedsRetry, hasOpenRecovery, isVideoFile,
-  isInterruptedRetry, itemKind, kindLabel, matchesSearch, sectionOf,
+  isInterruptedRetry, isWarmingInProgress, itemKind, kindLabel, matchesSearch, sectionOf,
 } from './queue/queueModel';
 import {
   backfillExecutionPermalink, cancelAllQueuePosts, cancelNetworkRecovery, deleteBatch, deleteExecution, deleteExecutions, fetchQueue,
-  getSharedMediaUrl, rerunBatch, resolveUncertainExecution, retryExecutionComment, runExecutionNow, setBatchPaused,
+  getSharedMediaUrl, rerunBatch, resolveUncertainExecution, retryExecutionComment, runExecutionNow, setBatchPaused, stopExecutionWarming,
 } from '../services/api';
 import { setVisibleInterval } from '../services/visibleInterval';
 
@@ -244,6 +244,14 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
     try { await stopLive(item.profile_id, item.execution_id); } catch (err) { fail(err, 'Couldn’t stop Live.'); }
   });
 
+  const stopWarming = async (item: QueueExecutionItem) => {
+    if (!await showConfirm(`Stop ${profileName(item.profile_id)}’s warm-up? This job is cancelled${item.post_type === 'warming' ? '' : ' and won’t be posted'}. You can re-run it later.`,
+      { title: 'Stop warm-up', confirmLabel: 'Stop warm-up', variant: 'danger' })) return;
+    await withBusy(item, async () => {
+      try { showToast((await stopExecutionWarming(item.execution_id)).message, 'success'); } catch (err) { fail(err, 'Couldn’t stop the warm-up.'); }
+    });
+  };
+
   const cancelRecovery = (item: QueueExecutionItem) => withBusy(item, async () => {
     try { await cancelNetworkRecovery(item.execution_id); } catch (err) { fail(err, 'Couldn’t cancel recovery.'); }
   });
@@ -287,16 +295,19 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
   const removePicked = async () => {
     const ids = pickedAttention.map(item => item.execution_id);
     if (ids.length === 0) return;
-    if (!await showConfirm(`Remove ${ids.length} item${ids.length === 1 ? '' : 's'} from the queue? This can’t be undone.`,
+    const unconfirmed = pickedAttention.filter(item => UNCERTAIN_STATUSES.has(item.status)).length;
+    const warning = unconfirmed === 0 ? '' : ` ${unconfirmed === ids.length ? (unconfirmed === 1 ? 'It' : 'They') : `${unconfirmed} of them`} may already be on Facebook: `
+      + 'removing the record doesn’t delete the post there, and you won’t be asked about it again. Check the page first if you’re not sure.';
+    if (!await showConfirm(`Remove ${ids.length} item${ids.length === 1 ? '' : 's'} from the queue? This can’t be undone.${warning}`,
       { title: 'Remove selected items', confirmLabel: `Remove ${ids.length}`, variant: 'danger' })) return;
     setBulkBusy(true);
     try {
-      const result = await deleteExecutions(ids);
+      const result = await deleteExecutions(ids, unconfirmed > 0);
       setPicked(new Set());
       if (selectedId && result.removed.includes(selectedId)) setSelectedId(null);
       const kept = result.locked.length;
       showToast(kept > 0
-        ? `Removed ${result.removed.length}. ${kept} kept because ${kept === 1 ? 'it is' : 'they are'} running or awaiting an outcome.`
+        ? `Removed ${result.removed.length}. ${kept} kept because ${kept === 1 ? 'it is' : 'they are'} still running or being checked.`
         : `Removed ${result.removed.length} item${result.removed.length === 1 ? '' : 's'}.`, kept > 0 ? 'warning' : 'success');
     } catch (err) { fail(err, 'Couldn’t remove these items.'); }
     finally { setBulkBusy(false); await loadQueue(); }
@@ -354,7 +365,7 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
 
   const rowActions: QueueRowActions = {
     open: (item) => setSelectedId(current => current === item.execution_id ? null : item.execution_id),
-    runNow, retryComment, stopLive: stopLiveItem, preview,
+    runNow, retryComment, stopLive: stopLiveItem, stopWarming, preview,
     watch: (item) => onWatchProfile?.(item.profile_id),
   };
   const drawerActions: DrawerActions = {
@@ -366,7 +377,7 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
       setSelectedId(null);
       onWatchProfile(item.profile_id);
     } : undefined,
-    runNow, retryComment, stopLive: stopLiveItem, cancelRecovery, addPermalink, resolve, remove, preview,
+    runNow, retryComment, stopLive: stopLiveItem, stopWarming, cancelRecovery, addPermalink, resolve, remove, preview,
     edit: (item) => setEditJob(item),
     report: (item) => setReport({ open: true, item }),
     openImage: (url, label) => setLightbox({ url, type: 'photo', name: label }),
@@ -414,6 +425,7 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
     if (uncertain && item.post_type !== 'live') items.push({ label: 'Re-run anyway', icon: <RotateCcw className={icon} />, onSelect: () => runNow(item) });
     if (item.status.startsWith('skipped')) items.push({ label: 'Re-run', icon: <RotateCcw className={icon} />, onSelect: () => runNow(item) });
     if (commentNeedsRetry(item)) items.push({ label: 'Retry comment only', icon: <MessageCircle className={icon} />, onSelect: () => retryComment(item) });
+    if (isWarmingInProgress(item)) items.push({ label: 'Stop warm-up', icon: <Square className={icon} />, danger: true, onSelect: () => stopWarming(item) });
     if (item.post_type === 'live' && item.status === 'running') items.push({ label: 'Stop Live', icon: <Square className={icon} />, onSelect: () => stopLiveItem(item) });
     if (item.post_url) {
       const url = item.post_url;
@@ -511,7 +523,7 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
                   onCheckedChange={() => setPicked(allPicked ? new Set() : new Set(removableAttention.map(item => item.execution_id)))} />
                 <span className="text-xs text-zinc-400">
                   {pickedAttention.length > 0 ? `${pickedAttention.length} selected` : 'Select all'}
-                  {removableAttention.length < sections.attention.length && <span className="text-zinc-600"> · {sections.attention.length - removableAttention.length} awaiting an outcome can’t be removed</span>}
+                  {removableAttention.length < sections.attention.length && <span className="text-zinc-600"> · {sections.attention.length - removableAttention.length} running can’t be removed</span>}
                 </span>
                 <Button size="sm" variant="outline" className="ml-auto border-red-900 text-red-300 hover:bg-red-950/40"
                   disabled={pickedAttention.length === 0} loading={bulkBusy} onClick={removePicked}>
@@ -579,11 +591,9 @@ function useRememberedOpen(key: string): [boolean, (open: boolean) => void] {
   return [open, change];
 }
 
-/** Running items and ones whose publication outcome is unknown stay until resolved. */
+/** Running items can't be removed; unconfirmed posts can, after a warning. */
 const removeBlockedReason = (item: QueueExecutionItem): string | undefined =>
-  ACTIVE_STATUSES.has(item.status) ? 'Running items can’t be removed.'
-    : UNCERTAIN_STATUSES.has(item.status) ? 'Record whether it was posted before removing it.'
-      : undefined;
+  ACTIVE_STATUSES.has(item.status) ? 'Running items can’t be removed.' : undefined;
 
 const isLiveBatch = (batch: QueueListBatch) => batch.posts.length > 0 && batch.posts.every(post => post.type === 'live');
 

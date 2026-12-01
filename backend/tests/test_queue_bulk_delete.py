@@ -33,6 +33,23 @@ def test_removes_failed_items_and_keeps_running_and_unresolved(monkeypatch):
     save.assert_called_once()
 
 
+def test_unconfirmed_posts_are_removed_only_when_asked(monkeypatch):
+    queue, _ = setup_queue(monkeypatch, [
+        {"execution_id": "unsure", "status": "uncertain", "network_recovery": {"state": "waiting_review"}},
+        {"execution_id": "clicked", "status": "failed", "stage": "publish_clicked"},
+        {"execution_id": "run", "status": "running"},
+        {"execution_id": "leased", "status": "needs_review", "scheduler_lease": {"lease_id": "l"}},
+        {"execution_id": "cloud", "status": "uncertain", "cloud_attempt_id": "a"},
+    ])
+    ids = ["unsure", "clicked", "run", "leased", "cloud"]
+    assert router.delete_executions({"execution_ids": ids})["removed"] == []
+    result = router.delete_executions({"execution_ids": ids, "include_unconfirmed": True})
+    assert result["removed"] == ["unsure", "clicked"]
+    assert sorted(result["locked"]) == ["cloud", "leased", "run"]
+    left = [e["execution_id"] for e in queue["daily_batches"][0]["posts"][0]["executions"]]
+    assert left == ["run", "leased", "cloud"]
+
+
 def test_nothing_removed_does_not_save(monkeypatch):
     _, save = setup_queue(monkeypatch, [{"execution_id": "run", "status": "running"}])
     assert router.delete_executions({"execution_ids": ["run"]})["removed"] == []

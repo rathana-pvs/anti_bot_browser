@@ -7,7 +7,7 @@ import { Checkbox } from '../ui/Checkbox';
 import { cn } from '../ui/cn';
 import {
   ACTIVE_STATUSES, FAILED_STATUSES, UNCERTAIN_STATUSES, commentNeedsRetry, describe, timeParts,
-  hasOpenRecovery, isInterruptedRetry, isVideoFile, itemKind, kindLabel, statusLabel, waitText,
+  hasOpenRecovery, isInterruptedRetry, isVideoFile, isWarmingInProgress, itemKind, kindLabel, statusLabel, waitText,
 } from './queueModel';
 
 export interface QueueRowActions {
@@ -15,6 +15,7 @@ export interface QueueRowActions {
   runNow: (item: QueueExecutionItem) => void;
   retryComment: (item: QueueExecutionItem) => void;
   stopLive: (item: QueueExecutionItem) => void;
+  stopWarming: (item: QueueExecutionItem) => void;
   watch: (item: QueueExecutionItem) => void;
   preview: (item: QueueExecutionItem) => void;
 }
@@ -76,7 +77,11 @@ export function QueueRow({ item, profileName, selected, actions, busy, onContext
     action = <Button size="sm" variant="outline" className="border-rose-800 text-rose-200" onClick={() => actions.stopLive(item)}
       loading={busy} disabled={['stopping', 'ending', 'ended'].includes(item.stage || '')}><Square className="w-3 h-3" />Stop Live</Button>;
   } else if (active) {
-    action = <Button size="sm" variant="ghost" onClick={() => actions.watch(item)}><Eye className="w-3.5 h-3.5" />Watch</Button>;
+    action = <div className="flex items-center gap-1">
+      <Button size="sm" variant="ghost" onClick={() => actions.watch(item)}><Eye className="w-3.5 h-3.5" />Watch</Button>
+      {isWarmingInProgress(item) && <Button size="sm" variant="outline" className="border-rose-800 text-rose-200" loading={busy}
+        onClick={() => actions.stopWarming(item)}><Square className="w-3 h-3" />Stop</Button>}
+    </div>;
   } else if (item.status === 'pending') {
     action = <Button size="sm" variant="ghost" onClick={() => actions.runNow(item)} loading={busy}><Play className="w-3 h-3" />Run now</Button>;
   } else if (item.status === 'ready') {

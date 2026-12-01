@@ -162,3 +162,44 @@ def test_live_stop_is_not_signalled_when_cancellation_cannot_be_saved(monkeypatc
     with pytest.raises(OSError, match="persist"):
         asyncio.run(svc.cancel_all_local_posts())
     live.stop_live.assert_not_called()
+
+
+@pytest.mark.parametrize("post_type,status,stage", [("warming", "running", "warming"), ("photo", "preparing", "preparing")])
+def test_stop_warming_cancels_only_that_job(monkeypatch, post_type, status, stage):
+    execution = {"execution_id": "e", "profile_id": "p", "status": "pending", "stage": stage}
+    other = {"execution_id": "other", "status": "pending"}
+    setup_queue(monkeypatch, [{"type": post_type, "executions": [execution, other]}])
+
+    async def run():
+        started = asyncio.Event()
+
+        async def warming(execution_id):
+            execution.update(status=status, container_owner_token=svc.lifecycle.OWNER_TOKEN.get(), scheduler_lease={"lease_id": "lease"})
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(svc._run_owned_queue("e", warming))
+        await started.wait()
+        result = await svc.stop_warming_execution("e")
+        assert result["cancelled"] == 1
+        assert task.cancelled()
+
+    asyncio.run(run())
+    assert execution["status"] == "cancelled"
+    assert other["status"] == "pending"
+
+
+@pytest.mark.parametrize("post_type,status", [("photo", "running"), ("warming", "pending"), ("photo", "uncertain")])
+def test_stop_warming_refuses_jobs_that_are_not_warming(monkeypatch, post_type, status):
+    execution = {"execution_id": "e", "profile_id": "p", "status": status}
+    setup_queue(monkeypatch, [{"type": post_type, "executions": [execution]}])
+    with pytest.raises(RuntimeError, match="isn't warming"):
+        asyncio.run(svc.stop_warming_execution("e"))
+    assert execution["status"] == status
+    svc.save_posting_queue.assert_not_called()
+
+
+def test_stop_warming_unknown_job(monkeypatch):
+    setup_queue(monkeypatch, [])
+    with pytest.raises(KeyError):
+        asyncio.run(svc.stop_warming_execution("missing"))

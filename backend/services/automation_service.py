@@ -136,8 +136,25 @@ active_automation_tasks: dict[str, dict] = {}
 _queue_execution_tasks: dict[str, asyncio.Task] = {}
 
 
-async def cancel_all_local_posts(batch_id: str | None = None) -> dict:
-    """Cancel local work, ending active Live broadcasts through their stop flow."""
+def is_warming_in_progress(execution: dict, post_type: str | None) -> bool:
+    """A local job warming its account: a warm-up item, or a post warming up before it posts.
+    Stopping either can't leave a post half-published."""
+    if execution.get("cloud_attempt_id"):
+        return False
+    status = execution.get("status")
+    return status == "preparing" or (status == "running" and post_type == "warming")
+
+
+async def stop_warming_execution(execution_id: str) -> dict:
+    """Stop one job's warm-up and cancel the job; other work keeps going."""
+    result = await cancel_all_local_posts(execution_id=execution_id, warming_only=True)
+    return {**result, "message": "Stopped the warm-up and cancelled this job."}
+
+
+async def cancel_all_local_posts(batch_id: str | None = None, execution_id: str | None = None,
+                                 warming_only: bool = False) -> dict:
+    """Cancel local work, ending active Live broadcasts through their stop flow.
+    `execution_id` narrows it to that one job; `warming_only` refuses unless it is warming up."""
     live_execution_ids = set()
     def cancel_schedule():
         queue = load_posting_queue()
@@ -147,9 +164,17 @@ async def cancel_all_local_posts(batch_id: str | None = None) -> dict:
             if not batches:
                 raise KeyError("Batch not found")
         selected = []
+        found = []
         for batch in batches:
             for post in batch.get("posts", []):
                 for execution in post.get("executions", []):
+                    if execution_id is not None:
+                        if execution.get("execution_id") != execution_id:
+                            continue
+                        found.append(execution)
+                        # Checked under the claim lock so a job that just moved on to posting isn't stopped.
+                        if warming_only and not is_warming_in_progress(execution, post.get("type")):
+                            raise RuntimeError("This job isn't warming up right now.")
                     if post.get("type") == "live":
                         live_execution_ids.add(execution["execution_id"])
                     if (not execution.get("cloud_attempt_id")
@@ -160,6 +185,8 @@ async def cancel_all_local_posts(batch_id: str | None = None) -> dict:
                             selected.append(execution)
                     if not execution.get("cloud_attempt_id") and execution.get("status") in ("pending", "ready", "running", "preparing"):
                         selected.append(execution)
+        if execution_id is not None and not found:
+            raise KeyError("Execution not found")
         if any(e.get("status") in ("running", "preparing") and e["execution_id"] not in _queue_execution_tasks for e in selected):
             raise RuntimeError("An interrupted execution is awaiting recovery. Refresh the queue and try again.")
         now = datetime.now(timezone.utc).isoformat()

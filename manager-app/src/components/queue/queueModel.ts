@@ -7,6 +7,9 @@ export const FAILED_STATUSES = new Set(['failed', 'failed_before_publish', 'fail
 export const UNCERTAIN_STATUSES = new Set(['uncertain', 'needs_review']);
 export const ACTIVE_STATUSES = new Set(['running', 'preparing']);
 export const WAITING_STATUSES = new Set(['pending', 'ready']);
+/** A warm-up item running, or a post warming up before it posts: safe to stop, nothing gets posted. */
+export const isWarmingInProgress = (item: { status: string; post_type?: string }) =>
+  item.status === 'preparing' || (item.status === 'running' && item.post_type === 'warming');
 const OPEN_RECOVERY_STATES = new Set(['waiting_network', 'confirming_network', 'waiting_review', 'ready', 'retrying']);
 
 export const isInterruptedRetry = (item: QueueExecutionItem) => item.status === 'cancelled'
