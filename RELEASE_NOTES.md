@@ -1,3 +1,21 @@
+# Version 2.5.5
+
+- Queue → Needs you: tick items or use **Select all**, then **Delete** to
+  remove them together. Posts marked "Was it posted?" can be removed too,
+  after a warning that they may already be on Facebook; removing the record
+  doesn't delete the post there. Running jobs are kept.
+- Stop a warm-up in progress: a **Stop** button on the queue row (also in the
+  right-click menu and the details panel) for a warm-up job, or a post still
+  warming up before it posts. Only that job is cancelled.
+- Devices: **Make this PC primary** now works on several phones at the same
+  time; one phone no longer waits for another to finish. With **Forgot PIN**,
+  two phones can no longer end up giving one proxy to two accounts.
+- The account menu is shorter: Show in queue, Edit settings and Go to … on
+  Devices are gone.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 2.5.4
 
 - Fixed: creating a batch failed with an internal error when it was made after
