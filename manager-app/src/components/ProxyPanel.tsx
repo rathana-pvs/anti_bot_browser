@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { accountLimit, formatProxyGeography, hasRoom, PROXY_FOLDERS, PROXY_USE_LABEL, ProxyItem, ProxySource, proxyHolders, proxyIpListText, qualityRank } from '../types/proxy';
-import { checkProxyGeography, fetchProxySettings, fetchProxySources, importProxies, moveProxiesIntoSource, syncProxySource, refreshProxyStatuses, testProxyPing, deleteSelectedProxies, saveProxyList, updateAccountsPerProxy } from '../services/api';
+import { checkProxyGeography, fetchProxySettings, fetchProxySources, importProxies, moveProxiesIntoSource, syncCentralSource, syncProxySource, refreshProxyStatuses, testProxyPing, deleteSelectedProxies, saveProxyList, updateAccountsPerProxy } from '../services/api';
 import type { ProxyElsewhere } from '../services/api';
 import { Download, Globe, Plus, Trash2, Activity, MapPin, X, Loader2, Search, Lock, Folder, Gauge, Monitor, Smartphone, Users, RefreshCw, Settings2 } from 'lucide-react';
 import { useAppDialog } from './ui/AppDialogProvider';
@@ -13,6 +13,7 @@ import { useWebshare, WebshareRunBar } from './WebshareReplace';
 import { ALL_FOLDERS } from './accounts/FolderList';
 import { ALL_SOURCES, ProxySourceList } from './ProxySourceList';
 import { ProxySourceDialog } from './ProxySourceDialog';
+import { CentralLeaseDialog } from './CentralLeaseDialog';
 import { isAndroid } from './accounts/accountModel';
 import { Profile } from '../types/profile';
 
@@ -41,6 +42,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
   const [sources, setSources] = useState<ProxySource[]>([]);
   // null: closed · 'new': adding one · otherwise the source being edited.
   const [editing, setEditing] = useState<ProxySource | 'new' | null>(null);
+  const [leasing, setLeasing] = useState<ProxySource | null>(null);
   const loadSources = () => fetchProxySources().then(setSources).catch(() => {});
   useEffect(() => { if (active) void loadSources(); }, [active, proxies]);
   const source = sources.find(s => s.id === sourceId) ?? null;
@@ -150,8 +152,28 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
     }
   };
 
+  /** Central server sources: mark leases the server ended, and add back active ones this PC is missing. */
+  const handleCentralSync = async () => {
+    if (!source) return;
+    setIsSyncing(true);
+    try {
+      const r = await syncCentralSource(source.id);
+      onRefresh();
+      await showAlert(`The central server has ${r.active} active ${r.active === 1 ? 'lease' : 'leases'} for this PC.`
+        + (r.added ? ` Added back ${r.added}.` : '')
+        + (r.ended ? ` ${r.ended} ${r.ended === 1 ? 'lease was' : 'leases were'} ended by the server and moved to Poor proxy; give their accounts another proxy, then delete them.` : '')
+        + (r.restored ? ` ${r.restored} came back into use.` : '')
+        + (!r.added && !r.ended && !r.restored ? ' Everything was already up to date.' : ''), { title: 'Central server sync complete' });
+    } catch (err: any) {
+      await showAlert(`Sync failed: ${err.message}`, { title: 'Central server sync failed', variant: 'danger' });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   const handleSync = async () => {
     if (!source) return;
+    if (source.provider === 'central') return handleCentralSync();
     setIsSyncing(true);
     try {
       const result = await syncProxySource(source.id);
@@ -265,6 +287,10 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
       } else if (result.deleted_ids.length) {
         await showAlert(`Deleted ${result.deleted_ids.length} ${result.deleted_ids.length === 1 ? 'proxy' : 'proxies'}.`, { variant: 'success' });
       }
+      if (result.leases_returned?.failed.length) {
+        await showAlert(`${result.leases_returned.failed.length} central server ${result.leases_returned.failed.length === 1 ? 'lease' : 'leases'} could not be given back right now. `
+          + 'The server still counts them for your user; ask its admin to revoke them, or try again once the server is reachable.', { title: 'Leases not returned', variant: 'warning' });
+      }
     } catch (err: any) {
       await showAlert(err.message || 'Could not delete the selected proxies.', { title: 'Proxy deletion failed', variant: 'danger' });
     } finally {
@@ -338,7 +364,18 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
             {isRefreshingStatus ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5" />}
             {isRefreshingStatus ? 'Checking…' : 'Check status'}
           </button>
-          {source?.uses_api ? <button onClick={() => void handleSync()} disabled={busy}
+          {source?.provider === 'central' ? <>
+            <button onClick={() => void handleSync()} disabled={busy}
+              title="Checks which leases the central server still gives this PC. Ended ones move to Poor proxy."
+              className="flex items-center gap-1.5 rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40">
+              {isSyncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              {isSyncing ? 'Syncing…' : 'Sync'}
+            </button>
+            <button onClick={() => setLeasing(source)} disabled={busy}
+              className="flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-40">
+              <Plus className="h-3.5 w-3.5" />Get proxies
+            </button>
+          </> : source?.uses_api ? <button onClick={() => void handleSync()} disabled={busy}
             title={`Adds the proxies in this Webshare account that aren't in the pool yet. Proxies of ${source.name} come only from its API.`}
             className="flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-40">
             {isSyncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
@@ -515,7 +552,9 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
                 <tr><td colSpan={7} className="py-16 text-center">
                   <p className="text-xs text-zinc-400">{proxies.length === 0 ? 'Your proxy pool is empty.' : sourceProxies.length === 0 ? `${source?.name ?? 'This source'} has no proxies yet.` : folder !== ALL_FOLDERS ? 'No proxies in this folder match your filters.' : 'No proxies match your search.'}</p>
                   {sourceProxies.length === 0 ? (
-                    source?.uses_api
+                    source?.provider === 'central'
+                      ? <button onClick={() => setLeasing(source)} disabled={busy} className="mt-3 text-xs text-blue-300 hover:text-blue-200">Get proxies from the central server</button>
+                    : source?.uses_api
                       ? <button onClick={() => void handleSync()} disabled={busy} className="mt-3 text-xs text-blue-300 hover:text-blue-200">Sync {source.name} from Webshare</button>
                       : <button onClick={openImport} disabled={busy || !importable.length} className="mt-3 text-xs text-blue-300 hover:text-blue-200">{source ? `Import proxies into ${source.name}` : 'Import your first proxies'}</button>
                   ) : <button onClick={() => { setSearch(''); setFilter('all'); location.reset(); setFolder(ALL_FOLDERS); }} className="mt-3 text-xs text-blue-300 hover:text-blue-200">Clear filters</button>}
@@ -538,6 +577,14 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
           if (saved && editing === 'new') { setSourceId(saved.id); setFolder(ALL_FOLDERS); }
           void loadSources(); onRefresh();
         }} />}
+      {leasing && <CentralLeaseDialog source={leasing} onClose={() => setLeasing(null)} onLeased={async (r) => {
+        onRefresh();
+        void loadSources();
+        await showAlert(`Leased ${r.added} of ${r.requested} ${r.requested === 1 ? 'proxy' : 'proxies'}.`
+          + (r.stopped ? ` Stopped early: ${r.stopped}` : '')
+          + (r.added ? ` Online: ${r.online}; offline: ${r.offline}; locations found: ${r.geo_checked}.` : ''),
+          { title: 'Proxies from the central server', variant: r.stopped ? 'warning' : 'success' });
+      }} />}
       {/* Import Modal */}
       {isImportOpen && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">

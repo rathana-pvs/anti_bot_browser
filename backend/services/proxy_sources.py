@@ -4,7 +4,8 @@ A source is one provider account or one batch of proxies, such as "Webshare resi
 "Manual list". Every pool proxy belongs to exactly one source (`source_id` on the proxy). A
 source sets:
 
-- `provider`: `manual`, or `webshare` (its API key can replace proxies).
+- `provider`: `manual`, `webshare` (its API key can replace proxies), or `central`: proxies leased
+  from the central server this PC is connected to (see central_server). Central sources are SOCKS5.
 
 A source with a provider API key (`uses_api`) gets its proxies only from that API: they are
 synced from the provider, and pasted proxies can't be imported into it.
@@ -29,13 +30,13 @@ from pathlib import Path
 from backend.config import DATA_DIR
 
 DEFAULT_ID = "default"
-PROVIDERS = ("manual", "webshare")
+PROVIDERS = ("manual", "webshare", "central")
 PROTOCOLS = ("socks5", "http")
 USE_ON = ("both", "pc", "phone")
 MAX_NAME = 60
 MAX_KEY = 200
 LEGACY_KEY_FILE = DATA_DIR / "webshare.json"
-PROVIDER_LABEL = {"manual": "Manual", "webshare": "Webshare"}
+PROVIDER_LABEL = {"manual": "Manual", "webshare": "Webshare", "central": "Central server"}
 
 _lock = threading.RLock()
 _cache: dict = {"key": None, "sources": []}
@@ -84,6 +85,8 @@ def _clean(source: dict) -> dict:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
         limit = None
     protocol = source.get("protocol") if source.get("protocol") in PROTOCOLS else "socks5"
+    if source.get("provider") == "central":
+        protocol = "socks5"  # the server's relay speaks SOCKS5
     use_on = source.get("use_on") if source.get("use_on") in USE_ON else "both"
     if protocol != "socks5":
         use_on = "pc"
@@ -189,10 +192,15 @@ def surface_message(proxy: dict, surface: str) -> str:
 
 def uses_api(source: dict) -> bool:
     """True when the source's proxies come from its provider's API, not from pasted lists."""
+    if source["provider"] == "central":
+        return True
     return source["provider"] != "manual" and bool(api_key(source["id"]))
 
 
 def import_message(source: dict) -> str:
+    if source["provider"] == "central":
+        return (f"{source['name']} gets its proxies from the central server, so proxies can't be pasted into it. "
+                "Use Get proxies, or import them into a manual source.")
     return (f"{source['name']} gets its proxies from the {PROVIDER_LABEL[source['provider']]} API, so proxies can't be "
             "pasted into it. Use Sync from Webshare, or import them into a manual source.")
 
@@ -239,7 +247,9 @@ def _validated(changes: dict, current: dict | None, sources: list[dict], has_pro
         raise SourceError("Give the source a name.")
     if "provider" in changes:
         if changes["provider"] not in PROVIDERS:
-            raise SourceError("Choose Manual or Webshare.")
+            raise SourceError("Choose Manual, Webshare or Central server.")
+        if has_proxies and changes["provider"] != merged.get("provider") and "central" in (changes["provider"], merged.get("provider")):
+            raise SourceError("A source with proxies can't switch to or from the central server. Add a new source instead.")
         merged["provider"] = changes["provider"]
     if "protocol" in changes and changes["protocol"] != merged.get("protocol"):
         if changes["protocol"] not in PROTOCOLS:
@@ -257,6 +267,8 @@ def _validated(changes: dict, current: dict | None, sources: list[dict], has_pro
         if changes["use_on"] not in USE_ON:
             raise SourceError("Choose PC and phone, PC only, or phone only.")
         merged["use_on"] = changes["use_on"]
+    if merged["provider"] == "central":
+        merged["protocol"] = "socks5"
     if merged["protocol"] != "socks5" and merged["use_on"] != "pc":
         raise SourceError("Phones only use SOCKS5 proxies, so an HTTP source is for PC accounts only.")
     return merged
@@ -268,12 +280,12 @@ def create(changes: dict, verify=None) -> dict:
         sources = _load()
         source = _validated(changes, None, sources, False)
         source["id"] = f"src_{uuid.uuid4().hex[:10]}"
-        if key and source["provider"] != "manual":
+        if key and source["provider"] == "webshare":
             _check_key(key)
             _verify(source["provider"], key, verify)
         sources.append(_clean(source))
         _save(sources)
-        if key and source["provider"] != "manual":
+        if key and source["provider"] == "webshare":
             _set_key(source["id"], key)
         return public(get(source["id"]))
 
@@ -289,13 +301,13 @@ def update(source_id: str, changes: dict, verify=None) -> dict:
         has_proxies = any((p.get("source_id") or DEFAULT_ID) == source_id for p in proxy_service.load_proxy_pool())
         merged = _validated(changes, current, sources, has_proxies)
         key = changes.get("api_key")
-        if isinstance(key, str) and key.strip() and merged["provider"] != "manual":
+        if isinstance(key, str) and key.strip() and merged["provider"] == "webshare":
             key = key.strip()
             _check_key(key)
             _verify(merged["provider"], key, verify)
         sources = [_clean(merged) if s["id"] == source_id else s for s in sources]
         _save(sources)
-        if merged["provider"] == "manual" or key == "":
+        if merged["provider"] != "webshare" or key == "":
             _set_key(source_id, None)
         elif isinstance(key, str) and key.strip():
             _set_key(source_id, key.strip())

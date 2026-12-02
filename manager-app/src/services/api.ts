@@ -563,6 +563,65 @@ export async function syncProxySource(id: string): Promise<ProxySyncResult> {
   return res.json();
 }
 
+/** What syncing a central server source did: leases the server ended here, and active ones added back. */
+export type CentralSyncResult = Omit<ProxyImportResult, 'skipped' | 'total'> & { active: number; ended: number; restored: number };
+
+export async function syncCentralSource(id: string): Promise<CentralSyncResult> {
+  const res = await fetch(`${API_BASE}/proxies/sources/${encodeURIComponent(id)}/sync`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not sync with the central server');
+  return res.json();
+}
+
+export type CentralLeaseResult = Omit<ProxyImportResult, 'skipped' | 'total'> & { requested: number; stopped: string | null };
+
+/** Leases `count` new proxies from the central server into this source. Keeps what came if the server runs out. */
+export async function leaseCentralProxies(id: string, count: number, country?: string): Promise<CentralLeaseResult> {
+  const res = await fetch(`${API_BASE}/proxies/sources/${encodeURIComponent(id)}/lease`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ count, ...(country ? { country } : {}) }),
+  });
+  if (!res.ok) throw await apiError(res, 'Could not get proxies from the central server');
+  return res.json();
+}
+
+/** This PC's link to the central server. The device token never reaches the page, except through fetchCentralGemini. */
+export interface CentralStatus {
+  connected: boolean;
+  url: string;
+  user: { id: number; name: string } | null;
+  device: { id: number; name: string } | null;
+  /** Set when the saved link no longer works, e.g. the server removed this device. */
+  error: string | null;
+}
+
+export async function fetchCentralStatus(): Promise<CentralStatus> {
+  const res = await fetch(`${API_BASE}/central`);
+  if (!res.ok) throw await apiError(res, 'Could not read the central server link');
+  return res.json();
+}
+
+export async function connectCentral(url: string, code: string, name?: string): Promise<CentralStatus> {
+  const res = await fetch(`${API_BASE}/central/connect`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, code, ...(name ? { name } : {}) }),
+  });
+  if (!res.ok) throw await apiError(res, 'Could not connect to the central server');
+  return res.json();
+}
+
+export async function disconnectCentral(): Promise<CentralStatus> {
+  const res = await fetch(`${API_BASE}/central/disconnect`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not disconnect');
+  return res.json();
+}
+
+/** The server address and this PC's device token, to send Gemini calls through the server. */
+export async function fetchCentralGemini(): Promise<{ base_url: string; token: string }> {
+  const res = await fetch(`${API_BASE}/central/gemini`);
+  if (!res.ok) throw await apiError(res, 'Could not read the central server login');
+  return res.json();
+}
+
 /** Moves proxies into this Webshare source. Only their source changes: accounts keep them, nothing is replaced. */
 export async function moveProxiesIntoSource(id: string, proxyIds: string[]): Promise<{ moved: number; kept: ProxyElsewhere[]; not_movable: number }> {
   const res = await fetch(`${API_BASE}/proxies/sources/${encodeURIComponent(id)}/move-proxies`, {
@@ -778,6 +837,8 @@ export interface ProxyDeletionResult {
   deleted_ids: string[];
   blocked_ids: string[];
   missing_ids: string[];
+  /** Deleted central server proxies, given back to the server. */
+  leases_returned?: { returned: number; failed: string[] };
 }
 
 export async function deleteSelectedProxies(proxyIds: string[]): Promise<ProxyDeletionResult> {

@@ -19,7 +19,7 @@ from backend.services.proxy_service import (
     limit_of,
     set_account_limit,
 )
-from backend.services import proxy_check, proxy_sources, webshare_service
+from backend.services import central_server, proxy_check, proxy_sources, webshare_service
 
 router = APIRouter(prefix="/api/proxies", tags=["proxies"])
 
@@ -256,11 +256,37 @@ def sync_proxy_source(source_id: str):
         raise HTTPException(status_code=409, detail="Wait for the Webshare replacement to finish first.")
     if proxy_check.runner.status().get("state") == "running":
         raise HTTPException(status_code=409, detail="Wait for the proxy check to finish first.")
+    if proxy_sources.exists(source_id) and proxy_sources.get(source_id)["provider"] == "central":
+        try:
+            return _with_status(central_server.sync_source(source_id))
+        except central_server.CentralError as exc:
+            raise HTTPException(status_code=_central_status(exc), detail=str(exc)) from exc
     try:
         result = webshare_service.sync_source(source_id)
     except webshare_service.WebshareError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _with_status(result)
+
+
+def _central_status(exc: central_server.CentralError) -> int:
+    return 400 if exc.status in (401, 403) else exc.status if 400 <= exc.status < 600 else 400
+
+
+class LeaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    count: int = Field(ge=1, le=central_server.MAX_LEASES_PER_REQUEST)
+    country: str | None = Field(default=None, max_length=2)
+
+
+@router.post("/sources/{source_id}/lease")
+def lease_central_proxies(source_id: str, request: LeaseRequest):
+    """Leases new proxies for this PC from the central server into a central source, then checks them."""
+    if proxy_check.runner.status().get("state") == "running":
+        raise HTTPException(status_code=409, detail="Wait for the proxy check to finish first.")
+    try:
+        return _with_status(central_server.lease_proxies(source_id, request.count, request.country))
+    except central_server.CentralError as exc:
+        raise HTTPException(status_code=_central_status(exc), detail=str(exc)) from exc
 
 
 class ProxyMove(BaseModel):

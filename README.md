@@ -445,6 +445,15 @@ the current schema with a versioned `config.json.v*.bak` backup; browser data is
 ### Configuring Proxies
 Copy `proxies/proxy_pool.example.json` to `proxies/proxy_pool.json` to manage rotating SOCKS5 residential proxies.
 
+#### Proxies from the central server
+This PC can lease proxies from your central server (Gemini Key Router) instead of holding provider logins itself.
+
+1. On the server's admin page, open **Users & devices**, pick the user and create an **Enrollment code** (one PC, valid for 24 hours).
+2. In the app, open **Settings → Central server**, enter the server address and the code, and choose **Connect**. The device token is saved in `data/central_server.json`, readable only by this user.
+3. On **Proxies**, add a source with the provider **Central server**, then use **Get proxies** (how many, and optionally a country).
+
+Each proxy is leased to your user only and reached through the server's SOCKS5 relay; the real proxy login stays on the server. Accounts get these proxies like any other pool proxy. **Sync** marks proxies whose lease the server ended (they move to Poor proxy), and deleting a proxy gives its lease back. **Use the server for Gemini** on the same settings page sends Gemini calls through the server with this PC's token.
+
 ### Guarded Semantic Fallback
 
 Semantic candidate ranking is in shadow mode by default. It receives only local

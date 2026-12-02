@@ -7,10 +7,11 @@ import { PostingPlanControl } from './PostingPlanControl';
 import { StorageControl } from './StorageControl';
 import { WebsiteConnectionsSettings } from './WebsiteConnectionsSettings';
 import { WebAccessSettings } from './WebAccessSettings';
+import { CentralServerSettings } from './CentralServerSettings';
 import { MANAGE_WEBSITE_CONNECTIONS } from '../services/websites';
 import { GEMINI_MODELS, MAX_KEYS, loadAISettings, newKeyRow, providerConfig, saveAISettings, type AISettings, type GeminiKey, type GeminiKeyStatus } from '../services/aiSettings';
 import { reelApi } from '../services/reelCreator';
-import { Check, CircleAlert, Cpu, Eye, EyeOff, Globe, HardDrive, KeyRound, Loader2, MonitorSmartphone, Plus, Settings, Trash2, X } from 'lucide-react';
+import { Check, CircleAlert, Cpu, Eye, EyeOff, Globe, HardDrive, KeyRound, Loader2, MonitorSmartphone, Plus, Server, Settings, Trash2, X } from 'lucide-react';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -19,10 +20,11 @@ interface SettingsModalProps {
   onRequestOpen?: () => void;
 }
 
-type Section = 'api-keys' | 'updates' | 'resources' | 'storage' | 'websites' | 'web-access';
+type Section = 'api-keys' | 'central' | 'updates' | 'resources' | 'storage' | 'websites' | 'web-access';
 
 const SECTION_COPY: Record<Section, { title: string; description: string }> = {
   'api-keys': { title: 'AI models', description: 'Your Gemini keys, used in turn: when one hits a limit, the next one takes over.' },
+  central: { title: 'Central server', description: 'Connect this PC to your central server for leased proxies and shared Gemini keys.' },
   updates: { title: 'App updates', description: 'Check published versions and update the whole app.' },
   resources: { title: 'Resources', description: 'Control how much automation runs at once and which OCR engine it uses.' },
   websites: { title: 'Websites', description: 'Connect websites once, then select them when posting.' },
@@ -220,6 +222,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             <button type="button" onClick={() => setSection('api-keys')} className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${section === 'api-keys' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}`}>
               <KeyRound className="h-4 w-4" /> AI models
             </button>
+            <button type="button" onClick={() => setSection('central')} className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${section === 'central' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}`}>
+              <Server className="h-4 w-4" /> Central server
+            </button>
             <button type="button" onClick={() => setSection('websites')} className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${section === 'websites' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}`}>
               <Globe className="h-4 w-4" /> Websites
             </button>
@@ -281,7 +286,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                   <button type="button" onClick={saveKeys} className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500">Save settings</button>
                 </div>
               </div>
-            ) : section === 'websites' ? <WebsiteConnectionsSettings /> : section === 'resources' ? (
+            ) : section === 'central' ? <CentralServerSettings onGeminiLinked={(next) => { setApiKeys(next); setSaved(false); }} />
+            : section === 'websites' ? <WebsiteConnectionsSettings /> : section === 'resources' ? (
               <div className="max-w-xl space-y-4">
                 <p className="text-xs leading-5 text-zinc-400">Resource mode sets how many browsers can run, warm up, and post at the same time. Auto picks a level from this computer’s memory and CPU.</p>
                 <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4"><ResourceModeControl /></div>
