@@ -1,4 +1,4 @@
-"""This PC's link to the central server: connect with an enrollment code, check it, disconnect."""
+"""This PC's link to the central server: connect with an enrollment code, check it, send its report, disconnect."""
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -37,6 +37,15 @@ def connect_central(request: ConnectRequest):
 def disconnect_central():
     central_server.disconnect()
     return central_server.status()
+
+
+@router.post("/report")
+def central_report():
+    """Sends this PC's report (accounts on leased proxies, their phones, lease use) to the server now."""
+    try:
+        return central_server.report_inventory()
+    except central_server.CentralError as exc:
+        raise _fail(exc) from exc
 
 
 @router.get("/gemini")

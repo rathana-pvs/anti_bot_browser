@@ -1,12 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Check, CircleAlert, Loader2, Server } from 'lucide-react';
-import { connectCentral, disconnectCentral, fetchCentralGemini, fetchCentralStatus, type CentralStatus } from '../services/api';
+import { Check, CircleAlert, Loader2, RefreshCw, Server } from 'lucide-react';
+import { connectCentral, disconnectCentral, fetchCentralGemini, fetchCentralStatus, reportCentralNow, type CentralReport, type CentralStatus } from '../services/api';
 import { loadAISettings, newKeyRow, saveAISettings, type AISettings } from '../services/aiSettings';
 import { useAppDialog } from './ui/AppDialogProvider';
 
 const card = 'space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4';
 const input = 'w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs text-zinc-100 outline-none placeholder:text-zinc-600 focus:border-blue-500';
 const GEMINI_LABEL = 'Central server';
+
+const ago = (at: number) => {
+  const s = Math.max(0, Math.round((Date.now() - at) / 1000));
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : new Date(at).toLocaleTimeString();
+};
+const reportText = (r: CentralReport) =>
+  `${r.accounts} account${r.accounts === 1 ? '' : 's'} on its proxies · ${r.phones} phone${r.phones === 1 ? '' : 's'} · ${r.leases} lease${r.leases === 1 ? '' : 's'}`;
 
 /**
  * Connects this PC to the central server with a one-time enrollment code from the server's Users & devices page.
@@ -64,6 +71,17 @@ export const CentralServerSettings: React.FC<{ onGeminiLinked: (settings: AISett
     setNotice('Gemini calls now go through the central server. Your own Google keys were replaced on this PC.');
   });
 
+  /** Sends the report now, so the server's Users & devices page is current without waiting 5 minutes. */
+  const reportNow = () => void run(async () => {
+    try {
+      const report = await reportCentralNow();
+      setNotice(`Report sent: ${reportText(report)}.`);
+    } finally {
+      // The status carries the last report, failed or not.
+      setStatus(await fetchCentralStatus());
+    }
+  });
+
   const geminiLinked = !!status?.connected && loadAISettings().gemini_base_url === status.url;
 
   if (!status) {
@@ -90,6 +108,23 @@ export const CentralServerSettings: React.FC<{ onGeminiLinked: (settings: AISett
           <p className="text-xs font-semibold text-zinc-100">Proxies</p>
           <p className="mt-1 text-[11px] leading-5 text-zinc-500">On the Proxies page, add a source with the provider Central server, then use Get proxies. Each proxy is leased to your user only and reached through the server's relay; deleting it gives it back.</p>
         </div>
+      </div>
+      <div className={card}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-zinc-100">Report to the server</p>
+            <p className="mt-1 text-[11px] leading-5 text-zinc-500">This PC tells the server about the accounts that use its proxies, the phones they run on, and their health. It reports every 5 minutes, and after leasing or syncing.</p>
+          </div>
+          <button type="button" disabled={busy} onClick={reportNow}
+            className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50">
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />Send report now
+          </button>
+        </div>
+        {status.last_report
+          ? <p className={`text-[11px] ${status.last_report.ok ? 'text-zinc-400' : 'text-amber-300'}`}>
+              Last report {ago(status.last_report.at)}: {status.last_report.ok ? reportText(status.last_report) : `failed. ${status.last_report.error ?? ''}`}
+            </p>
+          : <p className="text-[11px] text-zinc-500">No report sent since the app started.</p>}
       </div>
       <div className={card}>
         <div>

@@ -592,6 +592,25 @@ export interface CentralStatus {
   device: { id: number; name: string } | null;
   /** Set when the saved link no longer works, e.g. the server removed this device. */
   error: string | null;
+  /** The last report this app sent since it started; null before the first. */
+  last_report: CentralReport | null;
+}
+
+/** What one report to the server held: accounts on its proxies, their phones, and leases in this PC's pool. */
+export interface CentralReport {
+  at: number;
+  ok: boolean;
+  error: string | null;
+  accounts: number;
+  phones: number;
+  leases: number;
+}
+
+/** Sends this PC's report to the central server now, instead of waiting for the next 5-minute one. */
+export async function reportCentralNow(): Promise<CentralReport> {
+  const res = await fetch(`${API_BASE}/central/report`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not send the report to the central server');
+  return res.json();
 }
 
 export async function fetchCentralStatus(): Promise<CentralStatus> {

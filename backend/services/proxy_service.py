@@ -617,7 +617,9 @@ def lookup_proxy_geography(proxy: dict) -> dict:
         endpoint_ip = ipaddress.ip_address(host)
     except ValueError:
         endpoint_ip = None
-    if endpoint_ip is not None and not endpoint_ip.is_global:
+    # A central server lease points at the server's relay, which may be on this network; its exit is
+    # still the real proxy behind the relay, so the lookup through it is meaningful.
+    if endpoint_ip is not None and not endpoint_ip.is_global and not proxy.get("lease_id"):
         raise ValueError("Private or reserved proxy endpoints cannot be geolocated")
 
     proxy_url = f"socks5h://{host}:{port}"

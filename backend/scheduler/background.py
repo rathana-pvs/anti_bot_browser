@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from backend.services.docker_service import (
     sample_cpu,
@@ -15,6 +16,7 @@ from backend.services.adaptive_runtime import tick as adaptive_resource_tick
 from backend.services.queue_network_recovery import check_network_recovery
 from backend.services.auto_warming import tick as auto_warming_tick
 from backend.services.storage_housekeeping import tick as storage_housekeeping_tick
+from backend.services.central_server import report_tick as central_report_tick
 
 scheduler = AsyncIOScheduler()
 
@@ -40,6 +42,9 @@ def setup_background_tasks():
                       max_instances=1, coalesce=True)
     scheduler.add_job(check_network_recovery, "interval", seconds=15, id="check_network_recovery", replace_existing=True, max_instances=1, coalesce=True)
     scheduler.add_job(cleanup_orphaned_automation_containers, "interval", seconds=15, id="cleanup_orphaned_automation_containers", replace_existing=True)
+    # The first report goes 20 seconds after start, so the server never keeps an older app's report for 5 minutes.
+    scheduler.add_job(central_report_tick, "interval", minutes=5, id="central_inventory_report", replace_existing=True,
+                      max_instances=1, coalesce=True, next_run_time=datetime.now() + timedelta(seconds=20))
 
     scheduler.start()
     asyncio.create_task(cleanup_orphaned_automation_containers())
