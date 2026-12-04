@@ -1,3 +1,20 @@
+# Version 2.5.7
+
+- Queue: each row now shows whether the account is on a **Phone** or the
+  **PC**.
+- Phone reels: Facebook's **New reel** screen, which can open after Next or
+  straight from the video picker, is now shared from with its Share now.
+  Before, the job stopped with "settings" and nothing was posted.
+- Phone reels: once Facebook's upload bar has come and gone, the reel counts
+  as published right away. The profile is checked only when the bar never
+  showed. An **Upload error** bar now marks the reel for review, as Facebook
+  may retry it on its own, and a long upload no longer looks stuck.
+- PC reels: the Reel click waits for the profile to finish loading, and the
+  profile is reloaded once when the Reel button does not show.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 2.5.6
 
 - Phone accounts can be created with **No proxy**: the account uses the
