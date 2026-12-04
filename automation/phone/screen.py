@@ -63,6 +63,15 @@ def same_screen(before: list[Line], after: list[Line], tolerance: float = 15.0) 
 _UPLOAD_BAR = ("posting", "uploading", "finishingup", "processing", "keepfacebookopen")
 
 
+# Facebook's bar when an upload failed, such as "Upload error. Retrying..."; it may retry on its own.
+_UPLOAD_ERROR_BAR = ("uploaderror", "couldntupload", "couldntpost", "postfailed", "uploadfailed")
+
+
+def upload_failed(lines: list[Line]) -> bool:
+    """Facebook's bar saying an upload failed. A longer line is a post in the feed."""
+    return any(len(key) <= 40 and key.startswith(_UPLOAD_ERROR_BAR) for key in (squash(line.text) for line in lines))
+
+
 def uploading(lines: list[Line]) -> bool:
     """Facebook's upload bar, such as "Posting... Keep Facebook open." A longer line is a post in the feed."""
     return any(len(key) <= 40 and key.startswith(_UPLOAD_BAR) for key in (squash(line.text) for line in lines))

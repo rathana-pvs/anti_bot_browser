@@ -51,6 +51,11 @@ COMMENT_WAITS = (30, 25, 25)
 REEL_COMMENT_WAITS = (30, 60, 120, 120)
 
 
+def _reel_composer_shown(lines: list[Line]) -> bool:
+    """A reel composer with its empty caption field: the step after the editor, or in place of it."""
+    return any(match(lines, prompt) for prompt in REEL_CAPTION_PROMPTS)
+
+
 def comment_waits(kind: str) -> tuple[float, ...]:
     """Seconds before each look for the post: the first from the publish, the rest from the look before."""
     return REEL_COMMENT_WAITS if kind == "reel" else COMMENT_WAITS
@@ -77,9 +82,14 @@ UPLOAD_TIMEOUT_S = 900
 UPLOAD_GONE_S = 20
 # How long a reel waits on its result screen when the bar was never seen.
 UPLOAD_NEVER_SEEN_S = 60
+# While the bar stays, a line this often tells the manager the runner is alive, not stuck.
+UPLOAD_PROGRESS_S = 60
 CAPTION_TRIES = 2  # pastes into a caption field that stays empty: one more after a paste that went nowhere
 KEYBOARD_WAIT_S = 3.0  # for the keyboard after a tap on a text field, before typing or pasting
-CAPTION_PROMPTS = [FEED_PROMPT, PHOTO_PROMPT, "Describe your reel", "Add a description"]  # an empty caption field
+# A reel composer's empty caption field. "Add a caption..." is the "New reel" screen that Facebook may open
+# straight from the picker, with no editor (and so no Next) before it.
+REEL_CAPTION_PROMPTS = ["Describe your reel", "Add a description", "Add a caption"]
+CAPTION_PROMPTS = [FEED_PROMPT, PHOTO_PROMPT, *REEL_CAPTION_PROMPTS]  # an empty caption field
 # The comment box's placeholder: "Write a comment..." on posts, "Add a comment" in the reel player, and
 # "Comment as NAME" under the "Get the ball rolling" sheet of a post with no comments yet.
 COMMENT_BOX = ["Write a comment", "Add a comment", "Comment as"]
@@ -177,6 +187,8 @@ class Flows:
     def __init__(self, device, log: Callable[..., None]):
         self.device = device
         self.log = log
+        # Set by wait_published: the reel's upload bar was seen, then stayed gone.
+        self.upload_seen = False
 
     # --- waiting ------------------------------------------------------------------------------
     async def wait_for(self, step: str, any_of: list[str], timeout: float = 20.0, exact: bool = False,
@@ -681,8 +693,7 @@ class Flows:
             raise NotAReel("reel: Facebook opened a plain video post, not a reel; the video may not be 9:16")
         if found == "Next":
             await dev.tap(nxt)
-        await self.wait_for("composer with media", [FEED_PROMPT, PHOTO_PROMPT, "Describe your reel",
-                                                    "Add a description"], timeout=30)
+        await self.wait_for("composer with media", CAPTION_PROMPTS, timeout=30)
 
     async def _compose_from_create_reel(self) -> None:
         """From the feed: the profile's Create reel button, the newest video in its picker, then Next."""
@@ -714,7 +725,9 @@ class Flows:
         await self._pick_reel()
 
     async def _pick_reel(self) -> None:
-        """From the reel picker: the newest video, then Next, to the composer."""
+        """From the reel picker: the newest video, then Next, to the composer. Facebook may skip the editor
+        and open the composer ("New reel", Add a caption, Share now) straight from the picker; nothing is
+        tapped then, as the caption comes next."""
         dev = self.device
         # The first cell, from the "Gallery" title (whether or not a Drafts row sits above the grid), or, in
         # the layout without that title, from the "Recents" chip in the filter row right above the grid.
@@ -748,6 +761,9 @@ class Flows:
                 button, lines = await self._wait_reel_editor()
                 if button:
                     break
+                if _reel_composer_shown(lines):
+                    self.log(event="reel editor", layout="caption first", action="none, the composer is open")
+                    return
                 await self._discard_unfinished_reel(lines)
         else:
             raise StepFailed(f"reel picker: an unfinished reel keeps coming back; {texts(lines)}")
@@ -757,14 +773,13 @@ class Flows:
             self.log(event="reel editor next", label=button.label or "(icon)", attempt=attempt)
             await dev.tap(button.point)
             try:
-                await self.wait_for("composer with media", ["Describe your reel", "Add a description"],
-                                    timeout=10, evidence=attempt == 3)
+                await self.wait_for("composer with media", REEL_CAPTION_PROMPTS, timeout=10, evidence=attempt == 3)
                 return
             except StepFailed:
                 if attempt == 3:
                     raise
                 after = await dev.read()
-                if any(match(after, prompt) for prompt in ("Describe your reel", "Add a description")):
+                if _reel_composer_shown(after):
                     return  # it opened just as the wait ran out
                 again = self._editor_button(after)
                 if not again:
@@ -793,13 +808,15 @@ class Flows:
                          f"forward ({', '.join(screen.FORWARD_LABELS)}); nothing was tapped")
 
     async def _wait_reel_editor(self, timeout: float = 30.0) -> tuple[screen.ActionButton | None, list[Line]]:
-        """Until the editor's step-forward button shows (returned) or the unfinished-reel prompt (None)."""
+        """Until the editor's step-forward button shows (returned), or None: the unfinished-reel prompt, or the
+        composer opened with no editor before it. The composer is checked before the button, as its own
+        Share now is blue and must not be taken for an editor that would post."""
         dev = self.device
         deadline = dev.now() + timeout
         lines: list[Line] = []
         while dev.now() < deadline:
             lines = await dev.read()
-            if match(lines, screen.LEFT_UNFINISHED):
+            if match(lines, screen.LEFT_UNFINISHED) or _reel_composer_shown(lines):
                 return None, lines
             button = self._editor_button(lines)
             if button:
@@ -991,7 +1008,9 @@ class Flows:
         found, nxt, _ = await self.wait_for("composer next", ["Next", "Share now", "POST"], exact=True)
         if found == "Next":
             await dev.tap(nxt)
-            found, _, _ = await self.wait_for("settings", ["Post settings", "Reel settings", "Post audience"], timeout=20)
+            # A video from the post composer can land on "New reel", which has Share now on it, not a settings screen.
+            found, _, _ = await self.wait_for("settings", ["Post settings", "Reel settings", "Post audience", "New reel"],
+                                              timeout=20)
         button = {"Post settings": "SHARE", "POST": "POST", "Post audience": "Post"}.get(found, "Share now")
         # The title shows before the button has finished drawing.
         _, point, _ = await self.wait_for(f"settings {button}", [button], exact=True, timeout=10,
@@ -1053,17 +1072,26 @@ class Flows:
         prompt in view, so the prompt is not required. A reel made with Create reel lands back on
         the profile, on whichever tab it last showed, told by its followers line or Create reel."""
         dev = self.device
+        self.upload_seen = False
         last_uploading = None
+        last_progress = tapped
         while dev.now() < tapped + PUBLISH_CONFIRM_TIMEOUT_S or (
                 last_uploading is not None and dev.now() - last_uploading < UPLOAD_GONE_S + 5  # time to confirm it gone
                 and dev.now() < tapped + UPLOAD_TIMEOUT_S):
             lines = await dev.read()
             if await self.close_interruption(lines):
                 continue
+            if screen.upload_failed(lines):
+                raise self._upload_error(lines, tapped)
             if screen.uploading(lines):
                 if last_uploading is None:
                     dev.snapshot("upload_showing")
                     self.log(event="upload", state="showing", seconds=round(dev.now() - tapped), screen=texts(lines, 6))
+                    last_progress = dev.now()
+                elif dev.now() - last_progress >= UPLOAD_PROGRESS_S:
+                    # The manager stops a runner silent for 12 min after the tap; an upload may take 15.
+                    self.log(event="upload", state="still showing", seconds=round(dev.now() - tapped))
+                    last_progress = dev.now()
                 last_uploading = dev.now()
             elif match(lines, "Create post"):
                 self.log(event="leftover", screen="empty composer", action="back")
@@ -1077,7 +1105,8 @@ class Flows:
                 if item.kind == "reel" and (dev.now() - tapped > UPLOAD_NEVER_SEEN_S if last_uploading is None
                                             else dev.now() - last_uploading >= UPLOAD_GONE_S):
                     dev.snapshot("publish_confirmed")
-                    self.log(event="upload", state="gone", seen=last_uploading is not None,
+                    self.upload_seen = last_uploading is not None
+                    self.log(event="upload", state="gone", seen=self.upload_seen,
                              seconds=round(dev.now() - tapped), screen=texts(lines, 6))
                     return dev.now() - tapped
             await dev.sleep(1.5)
@@ -1164,6 +1193,24 @@ class Flows:
         """Profile, Posts, newest first: this job's post, then its comment icon. A few looks with a
         refresh between them (more for a reel); then the comment is skipped. Returns the look that
         found the post. Each look that misses keeps a screenshot of the profile it saw."""
+        attempt = await self._look_for_post(item, published_at, waits, max_age_minutes, "comment")
+        await self.write_comment(item)
+        return attempt
+
+    async def confirm_on_profile(self, item: PostItem, tapped: float) -> int:
+        """A reel counts as published only once it shows on the profile: its "Uploading" bar can go and
+        Facebook still fail it later ("Upload error. Retrying..."). The same looks as the first comment's,
+        from the publish tap; nothing is tapped on the post. Returns the look that found it; raises
+        PublishUncertain when it never showed or Facebook showed an upload error."""
+        try:
+            return await self._look_for_post(item, tapped, None, None, "confirm")
+        except StepFailed as unseen:
+            raise PublishUncertain(str(unseen)) from unseen
+
+    async def _look_for_post(self, item: PostItem, published_at: float, waits, max_age_minutes: float | None,
+                             purpose: str) -> int:
+        """The looks for this job's post on the profile. For "comment" a found post's comment sheet is
+        opened; for "confirm" the post is only seen."""
         dev = self.device
         waits = comment_waits(item.kind) if waits is None else waits
         last_miss = None
@@ -1180,6 +1227,10 @@ class Flows:
                     if attempt > 1:
                         self.log(event="reopen profile", attempt=attempt)
                     await self.open_feed()
+                    if purpose == "confirm":
+                        feed = await dev.read()
+                        if screen.upload_failed(feed):
+                            raise self._upload_error(feed, published_at)
                     await self.open_profile()
                 else:
                     await self.refresh_profile()
@@ -1191,14 +1242,21 @@ class Flows:
             # The tab tap can leave the list with this job's post header under the sticky tab bar, so
             # each look scans down from the top of the profile, where that header passes in view.
             await self.profile_to_top()
-            if await self.scan_profile(item, allowed, attempt):
-                await self.write_comment(item)
+            if await self.scan_profile(item, allowed, attempt, open_comment=purpose == "comment"):
                 return attempt
             last_miss = None
-            self.log(event="retry", step="find post", attempt=attempt, next_wait=next_wait)
+            self.log(event="retry", step="find post", purpose=purpose, attempt=attempt, next_wait=next_wait)
+        what = "comment skipped" if purpose == "comment" else f"{item.kind} not confirmed"
         if last_miss:
-            raise StepFailed(f"comment skipped: the profile did not open on the last look; {last_miss}")
-        raise StepFailed(f"comment skipped: the post did not show on the profile after {len(waits)} looks")
+            raise StepFailed(f"{what}: the profile did not open on the last look; {last_miss}")
+        raise StepFailed(f"{what}: the post did not show on the profile after {len(waits)} looks")
+
+    def _upload_error(self, lines: list[Line], tapped: float) -> PublishUncertain:
+        """Facebook's "Upload error" bar: not published, yet Facebook may retry on its own, so uncertain."""
+        self.device.snapshot("upload_error")
+        bar = next((line.text for line in lines if screen.upload_failed([line])), "")
+        self.log(event="upload", state="error", seconds=round(self.device.now() - tapped), bar=bar)
+        return PublishUncertain(f"Facebook showed {bar!r} after the publish tap; it may retry on its own")
 
     async def on_profile(self) -> bool:
         """The account's own profile shows: its tabs or its followers/friends line, and not the feed's
@@ -1230,14 +1288,15 @@ class Flows:
         if tab:
             await dev.tap(tab)
 
-    async def scan_profile(self, item: PostItem, allowed_minutes: float, attempt: int) -> bool:
+    async def scan_profile(self, item: PostItem, allowed_minutes: float, attempt: int,
+                           open_comment: bool = True) -> bool:
         """Scrolls the Posts list for the newest post by its time label. Pinned posts are skipped; a post
         older than this job ends the look, since this job's post would be above it. The list can still
         sit with only this job's media in view, its header under the sticky tab bar and the older post
         below, so before an older post ends the look the list is dragged back down by that older post's
         time label (a drag that starts on autoplaying video may not scroll). Each back-up logs how far
         the label moved. Scans down with slow drags that do not fling past a header. True once the
-        comment sheet is open."""
+        comment sheet is open, or without `open_comment` once the post and its comment button are seen."""
         dev = self.device
         backed_up = 0
         dragged: Line | None = None  # the older post's label a back-up dragged, to measure the move
@@ -1261,6 +1320,11 @@ class Flows:
             anchor = fresh[0] if fresh else None
             if anchor:
                 icon = dev.find_icon("comment", below=anchor[1])
+                if icon and not open_comment:
+                    # A post drawn with its comment button is on Facebook, not a placeholder still posting.
+                    self.log(event="found", step="post", purpose="confirm", attempt=attempt, scroll=scroll)
+                    dev.snapshot("publish_post_found")
+                    return True
                 if icon:
                     self.log(event="found", step="post", attempt=attempt, scroll=scroll)
                     dev.snapshot("comment_post_found")

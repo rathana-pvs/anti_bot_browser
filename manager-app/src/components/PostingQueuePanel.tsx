@@ -21,6 +21,7 @@ import { Input } from './ui/Input';
 import { Select } from './ui/Select';
 import { cn } from './ui/cn';
 import { QueueRow, QueueRowActions } from './queue/QueueRow';
+import { isAndroid } from './accounts/accountModel';
 import { QueueDetailDrawer, DrawerActions } from './queue/QueueDetailDrawer';
 import { SupportReportDialog } from './queue/SupportReportDialog';
 import {
@@ -149,6 +150,10 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
 
   const profileById = useMemo(() => new Map(profiles.map(p => [p.id, p])), [profiles]);
   const profileName = useCallback((id: string) => profileById.get(id)?.name || id, [profileById]);
+  const deviceOf = useCallback((id: string) => {
+    const profile = profileById.get(id);
+    return profile ? (isAndroid(profile) ? 'phone' as const : 'pc' as const) : undefined;
+  }, [profileById]);
   const executions = queueData?.executions || [];
 
   const filtered = useMemo(() => {
@@ -453,6 +458,7 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
   });
   const renderRows = (items: QueueExecutionItem[], pickable = false) => <div className="divide-y divide-zinc-800/70">
     {items.map(item => <QueueRow key={item.execution_id} item={item} profileName={profileName(item.profile_id)}
+      device={deviceOf(item.profile_id)}
       selected={item.execution_id === selectedId} actions={rowActions} busy={busyId === item.execution_id}
       pick={pickable ? pickFor(item) : undefined}
       onContextMenu={(e) => menu.open(e, itemMenu(item), `${profileName(item.profile_id)} · ${kindLabel(item)}`)}

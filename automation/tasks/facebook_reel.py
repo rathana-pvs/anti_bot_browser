@@ -27,7 +27,7 @@ from modules.reel_top_post import (
     first_header_region, retry_unreadable_header, profile_feed_is_loading, profile_placeholder_tiles,
 )
 from modules.reel_post_click_verifier import ReelPostClickVerifier
-from modules.reel_profile_readiness import wait_for_profile_ready
+from modules.reel_profile_readiness import browser_navigation_state, wait_for_profile_ready
 from modules.post_timestamp import parse_header_timestamp
 from skills.session import facebook_identity
 from .base_task import BaseTask
@@ -721,6 +721,7 @@ class FacebookReelTask(BaseTask):
 
         deadline = time.time() + timeout
         local_misses = 0
+        screen = None
         while time.time() < deadline:
             screen = self.client.screenshot()
             use_fallback = fallback_locator is not None and local_misses >= 2
@@ -736,6 +737,9 @@ class FacebookReelTask(BaseTask):
                 return "error", None, screen
             time.sleep(2.0)
         finish("timeout")
+        # The frame the search judged last, so a miss shows what was on screen.
+        if screen is not None:
+            self.capture_evidence(f"{label}_timeout", screen)
         return "timeout", None, None
 
     # Once a dialog has opened over the profile, Reel Studio may take this
@@ -1726,6 +1730,25 @@ class FacebookReelTask(BaseTask):
     # card may not be drawn yet. Hold the search still this long before
     # scrolling; placeholders that never clear must not block it forever.
     PROFILE_LOADING_SCROLL_HOLD_S = 15.0
+    # Chrome's loading cross is waited out this long before the Reel click. Facebook can leave a
+    # request hanging, so past it the click goes ahead.
+    PAGE_LOAD_WAIT_S = 15.0
+    # The second search for the Reel button, after one reload of the profile.
+    RELOADED_REEL_SEARCH_S = 20.0
+
+    def _wait_for_page_loaded(self) -> bool:
+        """Waits while Chrome shows its loading cross; True when it had to wait."""
+        started = time.monotonic()
+        waited = False
+        while browser_navigation_state(self.client.screenshot()) == "loading":
+            if time.monotonic() - started >= self.PAGE_LOAD_WAIT_S:
+                self.log("INFO", f"Chrome still shows loading after {self.PAGE_LOAD_WAIT_S:g} s; clicking Reel anyway.")
+                break
+            if not waited:
+                self.log("INFO", "The profile is still loading; waiting before clicking Reel.")
+                waited = True
+            time.sleep(0.5)
+        return waited
 
     def _step_open_reel_entry(self):
         self.log("STEP", "Locating Reel button on profile page...")
@@ -1763,6 +1786,22 @@ class FacebookReelTask(BaseTask):
             timeout=35.0,
             label="profile_reel_button_ready",
         )
+        if reel_btn_status == "timeout":
+            # Seen once on a Page: for the whole search the composer area held two words and never
+            # changed while Chrome kept loading, then the full profile drew. A fresh load of the
+            # profile gets one more search before the Reels-tab fallback. Nothing is posted yet.
+            self.log("INFO", "The Reel button did not show; reloading the profile once and looking again.")
+            if not self.verify_logged_in(target_url="https://www.facebook.com/me"):
+                return self.skip_unverified_session()
+            self.human.key_press("ctrl+home", check=False)
+            scrolls = 0
+            search_started = time.monotonic()
+            hold_logged = False
+            reel_btn_status, reel_button, self._screen = self._wait_for_target(
+                locate_reel_button,
+                timeout=self.RELOADED_REEL_SEARCH_S,
+                label="profile_reel_button_after_reload",
+            )
         if reel_btn_status == "error":
             return self._fail("profile_error", "Facebook displayed an error dialog on the profile page.", self._screen)
         # Reels are posted only as a Page, never on the personal profile behind it.
@@ -1784,6 +1823,23 @@ class FacebookReelTask(BaseTask):
                     "Neither the Reel button nor the Reels tab's Create reel could be located on the Page.",
                 )
             return None
+
+        # A click while the page still loads opens the file chooser, but the load that finishes behind
+        # it can replace the uploader, so the picked video goes nowhere and the page scrolls (seen on a
+        # Page). The load is waited out, then the button is found again where the page now has it.
+        if self._wait_for_page_loaded():
+            self.human.key_press("ctrl+home", check=False)
+            scrolls = 0
+            _, reel_button, self._screen = self._wait_for_target(
+                locate_reel_button,
+                timeout=15.0,
+                label="profile_reel_button_after_load",
+            )
+            if not reel_button:
+                return self._fail(
+                    "profile_reel_button_not_found",
+                    "The Reel button could not be found again after the profile finished loading.",
+                )
 
         self.log_decision(
             "Open Reel Studio",

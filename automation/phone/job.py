@@ -1,7 +1,9 @@
 """One phone job, start to finish: media in, post or reel, confirmation, first comment, cleanup.
 
 Outcomes:
-- ``published``: confirmed on the phone. ``comment`` says what happened to the first comment.
+- ``published``: confirmed on the phone; a reel by its upload bar coming and going, else seen on the
+  account's profile. ``comment`` says what
+  happened to the first comment.
 - ``failed``: stopped before the publish tap; the job may be retried.
 - ``uncertain``: the publish tap happened but the post was not confirmed. Never published again
   automatically; the account's profile is checked first.
@@ -57,6 +59,10 @@ async def run_post(device, item: PostItem, media_path: str, log: Callable[..., N
         tapped = await flows.publish(before_publish)
         result["stage"] = "confirm"
         result["publish_seconds"] = round(await flows.wait_published(item, tapped))
+        if item.kind == "reel" and not flows.upload_seen:
+            # Without the upload bar seen and gone, nothing showed the upload finished: the profile tells.
+            result["stage"] = "confirm_profile"
+            result["confirm_looks"] = await flows.confirm_on_profile(item, tapped)
         result["status"] = "published"
         log(event="published", kind=item.kind, seconds=result["publish_seconds"])
         if item.comment:

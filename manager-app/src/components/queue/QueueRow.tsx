@@ -1,4 +1,4 @@
-import { ExternalLink, Eye, Film, Flame, Image as ImageIcon, Loader2, MessageCircle, Play, Radio, RotateCcw, ShieldAlert, Square, Type } from 'lucide-react';
+import { ExternalLink, Eye, Film, Flame, Image as ImageIcon, Loader2, MessageCircle, Monitor, Play, Radio, RotateCcw, ShieldAlert, Smartphone, Square, Type } from 'lucide-react';
 import { QueueExecutionItem } from '../../types/automation';
 import { getSharedMediaUrl } from '../../services/api';
 import { NetworkRecoveryStatus } from '../NetworkRecoveryStatus';
@@ -50,8 +50,9 @@ export interface QueueRowPick {
   disabledReason?: string;
 }
 
-export function QueueRow({ item, profileName, selected, actions, busy, onContextMenu, onMenuKey, pick }: {
-  item: QueueExecutionItem; profileName: string; selected: boolean; actions: QueueRowActions; busy?: boolean;
+export function QueueRow({ item, profileName, device, selected, actions, busy, onContextMenu, onMenuKey, pick }: {
+  /** Where the account lives; left out when the account is no longer known. */
+  item: QueueExecutionItem; profileName: string; device?: 'phone' | 'pc'; selected: boolean; actions: QueueRowActions; busy?: boolean;
   onContextMenu?: (event: React.MouseEvent) => void; onMenuKey?: (event: React.KeyboardEvent) => void;
   pick?: QueueRowPick;
 }) {
@@ -95,7 +96,7 @@ export function QueueRow({ item, profileName, selected, actions, busy, onContext
     action = <span className="text-[11px] text-zinc-500">{statusLabel(item.status)}</span>;
   }
 
-  return <div tabIndex={0} aria-current={selected || undefined} aria-label={`${profileName}, ${kindLabel(item)}, ${statusLabel(item.status)}`}
+  return <div tabIndex={0} aria-current={selected || undefined} aria-label={`${profileName}, ${kindLabel(item)}${device ? `, ${device === 'phone' ? 'phone' : 'PC'}` : ''}, ${statusLabel(item.status)}`}
     onClick={() => actions.open(item)}
     onContextMenu={onContextMenu}
     onKeyDown={(e) => {
@@ -123,6 +124,8 @@ export function QueueRow({ item, profileName, selected, actions, busy, onContext
       <div className="flex min-w-0 items-center gap-1.5 text-xs">
         <span className="truncate font-medium text-zinc-100">{profileName}</span>
         <span className="flex shrink-0 items-center gap-1 text-zinc-500"><KindIcon className="w-3 h-3" />{kindLabel(item)}</span>
+        {device && <span className="flex shrink-0 items-center gap-1 text-zinc-500">
+          · {device === 'phone' ? <Smartphone className="w-3 h-3" /> : <Monitor className="w-3 h-3" />}{device === 'phone' ? 'Phone' : 'PC'}</span>}
         {item.batch_name && <span className="hidden truncate text-zinc-600 md:inline">· {item.batch_name}</span>}
       </div>
       <p className={cn('mt-0.5 truncate text-xs', failed ? 'text-red-300/90' : uncertain ? 'text-amber-200/90' : 'text-zinc-400')}>

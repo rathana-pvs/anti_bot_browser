@@ -256,7 +256,10 @@ class ReelEditorButtonTests(unittest.TestCase):
         self.assertAlmostEqual([a[1] for a in device.actions if a[0] == "tap"][-1][0], 545, delta=4)
 
     def test_an_icon_without_a_label_or_toolbar_is_not_tapped(self):
-        device, flows = self.flows([Line("Add audio", (244.0, 90.0))], toolbar_image())
+        # No composer after it: the screen stays as it is until the wait runs out.
+        device = FakeDevice([lines(("Gallery", 280)), [Line("Add audio", (244.0, 90.0))]])
+        device.images = [toolbar_image()]
+        flows = Flows(device, lambda **e: None)
         with self.assertRaises(StepFailed):
             run(flows._pick_reel())
         self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)  # the gallery cell only
@@ -267,6 +270,24 @@ class ReelEditorButtonTests(unittest.TestCase):
             run(flows._pick_reel())
         self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)
         self.assertTrue(any(a[0] == "snapshot" and a[1].startswith("fail_reel_editor_button") for a in device.actions))
+
+    def test_a_composer_opened_straight_from_the_picker_is_taken_as_is(self):
+        # Facebook's "New reel" layout: no editor, the caption field first and Share now blue below it.
+        composer = [Line("New reel", (296.0, 100.0)), Line("Add a caption...", (100.0, 574.0)),
+                    Line("Who can see this reel?", (172.0, 689.0)), *toolbar("Share now")]
+        device, flows = self.flows(composer, toolbar_image())
+        run(flows._pick_reel())
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)  # the gallery cell only
+        self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
+
+    def test_next_may_open_the_new_reel_composer_with_add_a_caption(self):
+        # Seen on a phone: the editor's Next opens "New reel" with "Add a caption..." and a blue Share now.
+        composer = [Line("New reel", (296.0, 100.0)), Line("Add a caption...", (100.0, 574.0)), *toolbar("Share now")]
+        device = FakeDevice([lines(("Gallery", 280)), toolbar("Next"), composer])
+        device.images = [toolbar_image()]
+        run(Flows(device, lambda **e: None)._pick_reel())
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)  # the gallery cell, then Next
+        self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
 
     def test_an_unknown_label_stops_with_its_word(self):
         device, flows = self.flows(toolbar("Proceed"), toolbar_image())
@@ -661,6 +682,15 @@ class PublishTests(unittest.TestCase):
         took = run(Flows(device, lambda **e: None).wait_published(PostItem("reel", "Clip"), 0.0))
         self.assertGreater(took, 20)
 
+    def test_reel_marks_its_upload_seen_only_when_the_bar_showed(self):
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+        seen = Flows(FakeDevice([lines(("facebook", 100), ("Posting...", 300)), feed]), lambda **e: None)
+        run(seen.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertTrue(seen.upload_seen)
+        unseen = Flows(FakeDevice([feed]), lambda **e: None)
+        run(unseen.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertFalse(unseen.upload_seen)
+
     def test_long_upload_keeps_waiting_past_the_confirm_limit(self):
         device = FakeDevice([lines(("Posting...", 300))] * 200 + [lines(("facebook", 100))])
         took = run(Flows(device, lambda **e: None).wait_published(PostItem("reel", "Clip"), 0.0))
@@ -672,6 +702,27 @@ class PublishTests(unittest.TestCase):
         with self.assertRaises(PublishUncertain):
             run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
         self.assertGreater(device.now(), 880)
+
+    def test_a_long_upload_logs_often_enough_for_the_silence_limit(self):
+        # The manager stops a runner that prints nothing for 12 minutes after the publish tap.
+        device = FakeDevice([lines(("Posting...", 300))])
+        events = []
+        with self.assertRaises(PublishUncertain):
+            run(Flows(device, lambda **e: events.append((device.now(), e))).wait_published(PostItem("reel", "Clip"), 0.0))
+        times = [0.0] + [t for t, e in events if e.get("event") == "upload"] + [device.now()]
+        self.assertLess(max(b - a for a, b in zip(times, times[1:])), 2 * 60)
+
+    def test_an_upload_error_bar_is_uncertain_not_published(self):
+        device = FakeDevice([lines(("facebook", 100), ("Uploading reel...", 300)),
+                             lines(("facebook", 100), ("Upload error. Retrying...", 300))])
+        with self.assertRaisesRegex(PublishUncertain, "Upload error"):
+            run(Flows(device, lambda **e: None).wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertIn(("snapshot", "upload_error"), device.actions)
+
+    def test_upload_error_bar_is_told_from_a_feed_post(self):
+        self.assertTrue(screen.upload_failed([Line("Upload error. Retrying...", (300.0, 300.0))]))
+        self.assertFalse(screen.upload_failed([Line("Upload error stories from creators this week and more", (300.0, 300.0))]))
+        self.assertFalse(screen.upload_failed([Line("Uploading reel...", (300.0, 300.0))]))
 
     def test_feed_post_mentioning_posting_is_not_the_upload_bar(self):
         device = FakeDevice([lines(("facebook", 100), ("Posting this photo from my trip to the mountains last week", 500))])
@@ -822,6 +873,14 @@ class PublishTests(unittest.TestCase):
         order = []
         run(Flows(device, lambda **e: None).publish(lambda: order.append("recorded")))
         self.assertEqual(device.actions[-1], ("tap", (100.0, 1210.0)))
+        self.assertEqual(order, ["recorded"])
+
+    def test_next_from_the_post_composer_to_new_reel_shares_from_there(self):
+        new_reel = lines(("New reel", 90), ("Who can see this reel?", 870), ("Share now", 1200))
+        device = FakeDevice([lines(("New post", 90), ("Next", 90)), new_reel])
+        order = []
+        run(Flows(device, lambda **e: None).publish(lambda: order.append("recorded")))
+        self.assertEqual(device.actions[-1], ("tap", (100.0, 1200.0)))
         self.assertEqual(order, ["recorded"])
 
     @staticmethod
@@ -1217,6 +1276,29 @@ class FindPostTests(unittest.TestCase):
         self.assertTrue(run(flows.scan_profile(PostItem("photo", "Morning coffee test"), 3, 1)))
         self.assertIn(("tap", (60.0, 600.0)), device.actions)
 
+    def test_confirming_a_reel_sees_its_post_without_tapping_it(self):
+        device = FakeDevice([lines(("All", 90), ("Village Stories", 400), ("Just now", 450))])
+        device.icons["comment"] = (60.0, 600.0)
+        flows = Flows(device, lambda **e: None)
+        self.assertTrue(run(flows.scan_profile(PostItem("reel", "Clip"), 10, 1, open_comment=False)))
+        self.assertFalse(any(a[0] == "tap" for a in device.actions))
+        self.assertIn(("snapshot", "publish_post_found"), device.actions)
+
+    def test_a_fresh_label_without_its_comment_button_is_not_a_confirmed_reel(self):
+        device = FakeDevice([lines(("All", 90), ("Village Stories", 400), ("Just now", 450))])
+        flows = Flows(device, lambda **e: None)
+        self.assertFalse(run(flows.scan_profile(PostItem("reel", "Clip"), 10, 1, open_comment=False)))
+
+    def test_an_upload_error_on_the_feed_ends_the_confirm_looks(self):
+        device = FakeDevice([lines(("facebook", 100), ("Upload error. Retrying...", 300))])
+        flows = Flows(device, lambda **e: None)
+
+        async def noop(*args, **kwargs):
+            return None
+        with patch.object(flows, "open_feed", noop), patch.object(flows, "open_profile", noop):
+            with self.assertRaisesRegex(PublishUncertain, "Upload error"):
+                run(flows.confirm_on_profile(PostItem("reel", "Clip"), 0.0))
+
     def test_caption_is_not_needed_to_find_the_post(self):
         # Job 2's profile: the caption preview cut off under the tab bar, nothing of it readable.
         shown = lines(("All", 90), ("Natalie Smith", 150), ("5m", 180), ("Sticker Mule CEO", 250),
@@ -1333,7 +1415,7 @@ class FindPostTests(unittest.TestCase):
         async def where():
             return on_profile.pop(0)
 
-        async def scan(item, allowed, attempt):
+        async def scan(item, allowed, attempt, open_comment=True):
             order.append("scan")
             return attempt == found_on
         return [patch.object(flows, "open_feed", step("feed")), patch.object(flows, "open_profile", open_profile),
@@ -1387,7 +1469,7 @@ class FindPostTests(unittest.TestCase):
         flows = Flows(device, lambda **e: None)
         limits = []
 
-        async def nothing(item, allowed, attempt):
+        async def nothing(item, allowed, attempt, open_comment=True):
             limits.append(allowed)
             return False
 
@@ -1412,7 +1494,7 @@ class FindPostTests(unittest.TestCase):
         flows = Flows(device, lambda **e: None)
         looks = []
 
-        async def nothing(item, allowed, attempt):
+        async def nothing(item, allowed, attempt, open_comment=True):
             looks.append((attempt, device.t))
             return False
 
@@ -1866,7 +1948,7 @@ class PageHeaderTests(unittest.TestCase):
 
 
 class JobTests(unittest.TestCase):
-    def run_job(self, publish=None, wait=None, start=None, comment=None, comment_now=True):
+    def run_job(self, publish=None, wait=None, start=None, comment=None, comment_now=True, kind="photo", look=None):
         device = FakeDevice()
         events = []
 
@@ -1884,11 +1966,13 @@ class JobTests(unittest.TestCase):
                    patch.object(Flows, "start_post", start or ok), patch.object(Flows, "publish", publish or tapped),
                    patch.object(Flows, "wait_published", wait or published),
                    patch.object(Flows, "find_and_comment", comment or (lambda *a, **k: ok()))]
+        if look:
+            patches.append(patch.object(Flows, "_look_for_post", look))
         for item in patches:
             item.start()
         try:
             with patch.object(job, "media_mime", lambda path: "image/jpeg"):
-                result = run(job.run_post(device, PostItem("photo", "Morning coffee test", "First!"),
+                result = run(job.run_post(device, PostItem(kind, "Morning coffee test", "First!"),
                                           "/media/a.jpg", lambda **e: events.append(e), comment_now=comment_now))
         finally:
             for item in patches:
@@ -1983,6 +2067,43 @@ class JobTests(unittest.TestCase):
         result, _, _ = self.run_job(start=logged_out)
         self.assertEqual(result["status"], "blocked")
         self.assertTrue(result["account_blocked"])
+
+    def test_a_reel_is_published_only_once_seen_on_the_profile(self):
+        looked = []
+
+        async def seen(self_, item, at, waits, max_age, purpose):
+            looked.append((at, purpose))
+            return 2
+        result, _, events = self.run_job(kind="reel", comment_now=False, look=seen)
+        self.assertEqual((result["status"], result["confirm_looks"]), ("published", 2))
+        self.assertEqual(looked, [(10.0, "confirm")])  # the looks are timed from the publish tap
+
+    def test_a_reel_whose_upload_bar_came_and_went_skips_the_profile(self):
+        async def uploaded(self_, item, at):
+            self_.upload_seen = True
+            return 12.0
+
+        async def never(*args):
+            raise AssertionError("the upload bar already confirmed the reel")
+        result, _, _ = self.run_job(kind="reel", comment_now=False, wait=uploaded, look=never)
+        self.assertEqual(result["status"], "published")
+        self.assertNotIn("confirm_looks", result)
+
+    def test_a_reel_missing_from_the_profile_is_uncertain_not_published(self):
+        # Seen on a phone: the upload bar went, then Facebook showed "Upload error. Retrying...".
+        async def missing(self_, item, at, waits, max_age, purpose):
+            raise StepFailed("reel not confirmed: the post did not show on the profile after 4 looks")
+        result, device, events = self.run_job(kind="reel", comment_now=False, look=missing)
+        self.assertEqual((result["status"], result["stage"]), ("uncertain", "confirm_profile"))
+        self.assertIn("did not show on the profile", result["reason"])
+        self.assertEqual(result["media_left"], "content://agent/media/1")
+        self.assertNotIn("published", [e["event"] for e in events])
+
+    def test_a_photo_is_not_looked_for_before_it_counts(self):
+        async def never(*args):
+            raise AssertionError("a photo is confirmed on the feed")
+        result, _, _ = self.run_job(comment_now=False, look=never)
+        self.assertEqual(result["status"], "published")
 
     def test_skipped_comment_keeps_the_post_published(self):
         async def missing(self_, item, at, waits, max_age):

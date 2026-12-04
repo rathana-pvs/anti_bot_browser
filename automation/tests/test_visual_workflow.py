@@ -1847,6 +1847,8 @@ class ReelProfileActionTests(unittest.TestCase):
         task.vision.get_pixel_region.return_value = (230, 216, 1460, 864)
         task.vision.read_text.return_value = ocr_items
         task.vision.find_stable.side_effect = lambda locator, **_: locator()
+        task.verify_logged_in = Mock(return_value=True)  # the reload before the Reels-tab fallback
+        task.capture_evidence = Mock()
         return task
 
     def test_selects_composer_reel_instead_of_reels_navigation_tab(self):
@@ -1946,8 +1948,9 @@ class ReelProfileActionTests(unittest.TestCase):
         task._find_profile_reel_action = Mock(return_value=None)
 
         def wait(locate, **kwargs):
-            for _ in range(8):
-                self.assertIsNone(locate())
+            if kwargs["label"] == "profile_reel_button_ready":  # the search before the reload
+                for _ in range(8):
+                    self.assertIsNone(locate())
             return "timeout", None, None
 
         task._wait_for_target = wait
@@ -1966,6 +1969,8 @@ class ReelProfileActionTests(unittest.TestCase):
         clock = [0.0]
 
         def wait(locate, **kwargs):
+            if kwargs["label"] != "profile_reel_button_ready":  # the search after the reload
+                return "timeout", None, None
             for _ in range(6):
                 self.assertIsNone(locate())
                 clock[0] += 2.0
@@ -2002,6 +2007,7 @@ class ReelEntryFallbackTests(unittest.TestCase):
         task.judged_frame = Mock(return_value=None)
         task._fail = Mock(return_value=False)
         task.skip_unverified_session = Mock(return_value=False)
+        task.verify_logged_in = Mock(return_value=True)  # the reload before the Reels-tab fallback
         task._profile_reel_composer_visible = True
         task._find_profile_reel_action = Mock(return_value=None)
         task._wait_for_target = lambda locate, **kwargs: ("timeout", None, None)
@@ -2021,6 +2027,85 @@ class ReelEntryFallbackTests(unittest.TestCase):
         {"text": "Followers", "center": (871, 277)},
         {"text": "Reels", "center": (582, 357)}, {"text": "Create reel", "center": (1658, 357)},
     ]
+
+    def found_reel_button(self, *places):
+        task = self.make_task([self.PAGE_ALL_TAB])
+        task._find_profile_reel_action = Mock(side_effect=list(places))
+        task._wait_for_target = lambda locate, **kwargs: ("ready", locate(), None)
+        return task
+
+    def test_a_search_that_times_out_keeps_the_frame_it_judged(self):
+        task = self.make_task([self.PAGE_ALL_TAB])
+        del task._wait_for_target  # the real wait
+        frame = np.full((1080, 1920, 3), 7, dtype=np.uint8)
+        task.client.screenshot.return_value = frame
+        task._reel_safety_observation = Mock(return_value=Mock(state=None))
+        clock = [0.0]
+
+        def tick(*_):
+            clock[0] += 2.0
+        with patch("tasks.facebook_reel.time.sleep", side_effect=tick), \
+             patch("tasks.facebook_reel.time.time", side_effect=lambda: clock[0]):
+            status = task._wait_for_target(lambda: None, timeout=5.0, label="profile_reel_button_ready")
+        self.assertEqual(status, ("timeout", None, None))
+        task.capture_evidence.assert_called_once_with("profile_reel_button_ready_timeout", frame)
+
+    def test_a_missed_reel_button_gets_one_reload_and_another_search(self):
+        # Seen on a Page: the composer area held two words and never changed for the whole search,
+        # while the full profile (Reel button included) drew right after it.
+        task = self.make_task([self.PAGE_ALL_TAB])
+        labels = []
+
+        def wait(locate, **kwargs):
+            labels.append(kwargs["label"])
+            return ("timeout", None, None) if len(labels) == 1 else ("ready", (1616, 577), None)
+        task._wait_for_target = wait
+        with patch("tasks.facebook_reel.time.sleep"):
+            self.assertIsNone(task._step_open_reel_entry())
+        self.assertEqual(labels, ["profile_reel_button_ready", "profile_reel_button_after_reload"])
+        task.verify_logged_in.assert_called_once_with(target_url="https://www.facebook.com/me")
+        self.assertEqual(task.click_reversible.call_args.args[0], (1616, 577))
+        self.assertEqual(task.click_reversible.call_args.kwargs["label"], "profile_reel")
+
+    def test_a_reload_that_lands_logged_out_posts_nothing(self):
+        task = self.make_task([self.PAGE_ALL_TAB])
+        task.verify_logged_in.return_value = False
+        with patch("tasks.facebook_reel.time.sleep"):
+            task._step_open_reel_entry()
+        task.click_reversible.assert_not_called()
+        task.skip_unverified_session.assert_called_once()
+
+    def test_reel_is_clicked_only_after_the_page_finishes_loading(self):
+        # Seen on a Page: a click mid-load opened the file chooser, then the load moved the page and the
+        # picked video went nowhere. The button is found again where the loaded page has it.
+        task = self.found_reel_button((1618, 1001), (1616, 577))
+        with patch("tasks.facebook_reel.time.sleep"), \
+             patch("tasks.facebook_reel.browser_navigation_state", side_effect=["loading", "loading", "idle"]):
+            self.assertIsNone(task._step_open_reel_entry())
+        self.assertEqual(task.click_reversible.call_args.args[0], (1616, 577))
+        self.assertEqual([c.args[0] for c in task.human.key_press.call_args_list], ["ctrl+home", "ctrl+home"])
+
+    def test_a_loaded_page_is_clicked_without_waiting(self):
+        task = self.found_reel_button((1618, 1001))
+        with patch("tasks.facebook_reel.time.sleep") as sleep, \
+             patch("tasks.facebook_reel.browser_navigation_state", return_value="idle"):
+            self.assertIsNone(task._step_open_reel_entry())
+        self.assertEqual(task.click_reversible.call_args.args[0], (1618, 1001))
+        self.assertNotIn(0.5, [c.args[0] for c in sleep.call_args_list])
+
+    def test_a_page_that_never_stops_loading_is_clicked_after_the_wait(self):
+        task = self.found_reel_button((1618, 1001), (1618, 1001))
+        clock = [0.0]
+
+        def tick(*_):
+            clock[0] += 1.0
+
+        with patch("tasks.facebook_reel.time.sleep", side_effect=tick), \
+             patch("tasks.facebook_reel.time.monotonic", side_effect=lambda: clock[0]), \
+             patch("tasks.facebook_reel.browser_navigation_state", return_value="loading"):
+            self.assertIsNone(task._step_open_reel_entry())
+        task.click_reversible.assert_called_once()
+        self.assertLessEqual(clock[0], task.PAGE_LOAD_WAIT_S + 5)
 
     def test_page_left_on_reels_tab_clicks_create_reel(self):
         task = self.make_task([self.PAGE_REELS_TAB])
