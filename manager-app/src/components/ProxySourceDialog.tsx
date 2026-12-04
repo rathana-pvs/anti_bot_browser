@@ -29,6 +29,7 @@ export const ProxySourceDialog: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const hasProxies = (source?.proxy_count ?? 0) > 0;
   const needsKey = provider === 'webshare';
+  const central = provider === 'central';
 
   const changeProtocol = (value: string) => {
     setProtocol(value as ProxyProtocol);
@@ -45,7 +46,7 @@ export const ProxySourceDialog: React.FC<{
     const input: ProxySourceInput = {
       name: name.trim(), provider, use_on: useOn,
       accounts_per_proxy: limit === DEFAULT_LIMIT ? null : Number(limit),
-      ...(!hasProxies ? { protocol } : {}),
+      ...(!hasProxies ? { protocol: central ? 'socks5' as ProxyProtocol : protocol } : {}),
       ...(needsKey && key.trim() ? { api_key: key.trim() } : needsKey && removeKey ? { api_key: '' } : {}),
     };
     try {
@@ -87,8 +88,10 @@ export const ProxySourceDialog: React.FC<{
       <div className="space-y-1.5">
         <span className="text-zinc-400">Provider</span>
         <Select value={provider} onValueChange={value => setProvider(value as ProxyProvider)} ariaLabel="Provider" disabled={saving} contentClassName="z-[400]"
-          options={[{ value: 'webshare', label: 'Webshare' }, { value: 'manual', label: 'Manual (no API)' }]} />
+          options={[{ value: 'webshare', label: 'Webshare' }, { value: 'central', label: 'Central server' }, { value: 'manual', label: 'Manual (no API)' }]} />
       </div>
+      {central && <p className="text-[11px] leading-5 text-zinc-500">Proxies leased from the central server this PC is connected to (Settings → Central server).
+        Each one is yours alone and reached through the server's SOCKS5 relay. Use Get proxies to lease them.</p>}
       {needsKey && <div className="space-y-1.5">
         <span className="text-zinc-400">Webshare API key</span>
         {source?.key_set && !removeKey && <p className="text-[11px] text-zinc-500">A key is saved{source.key_hint ? ` (${source.key_hint})` : ''}. Enter a new one to replace it.</p>}
@@ -102,7 +105,7 @@ export const ProxySourceDialog: React.FC<{
       <div className="grid grid-cols-2 gap-2">
         <div className="space-y-1.5">
           <span className="text-zinc-400">Protocol</span>
-          <Select value={protocol} onValueChange={changeProtocol} ariaLabel="Protocol" disabled={saving || hasProxies} contentClassName="z-[400]"
+          <Select value={central ? 'socks5' : protocol} onValueChange={changeProtocol} ariaLabel="Protocol" disabled={saving || hasProxies || central} contentClassName="z-[400]"
             options={[{ value: 'socks5', label: 'SOCKS5' }, { value: 'http', label: 'HTTP' }]} />
         </div>
         <div className="space-y-1.5">
@@ -114,9 +117,9 @@ export const ProxySourceDialog: React.FC<{
       {hasProxies && <p className="text-[11px] text-zinc-500">The protocol is fixed once a source has proxies.</p>}
       <div className="space-y-1.5">
         <span className="text-zinc-400">Use on</span>
-        <Select value={useOn} onValueChange={value => setUseOn(value as ProxyUse)} ariaLabel="Use on" disabled={saving || protocol === 'http'} contentClassName="z-[400]"
+        <Select value={useOn} onValueChange={value => setUseOn(value as ProxyUse)} ariaLabel="Use on" disabled={saving || (protocol === 'http' && !central)} contentClassName="z-[400]"
           options={(['both', 'pc', 'phone'] as ProxyUse[]).map(value => ({ value, label: PROXY_USE_LABEL[value] }))} />
-        {protocol === 'http' && <p className="text-[11px] text-zinc-500">Phones only use SOCKS5, so HTTP proxies are for PC accounts.</p>}
+        {protocol === 'http' && !central && <p className="text-[11px] text-zinc-500">Phones only use SOCKS5, so HTTP proxies are for PC accounts.</p>}
       </div>
       {error && <p role="alert" className="text-red-400">{error}</p>}
       <div className="flex items-center justify-end gap-2 border-t border-zinc-800 pt-3">

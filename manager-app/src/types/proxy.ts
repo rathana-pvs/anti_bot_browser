@@ -2,7 +2,7 @@ export const PROXY_FOLDERS = ['Used', 'Available', 'Poor proxy'] as const;
 
 /** Which accounts a source's proxies may serve. */
 export type ProxyUse = 'both' | 'pc' | 'phone';
-export type ProxyProvider = 'manual' | 'webshare';
+export type ProxyProvider = 'manual' | 'webshare' | 'central';
 export type ProxyProtocol = 'socks5' | 'http';
 
 /** Where a set of proxies comes from: one provider account or one batch. The API key never reaches the page. */
@@ -77,6 +77,9 @@ export interface ProxyItem {
   timezone?: string | null;
   geo_source?: 'unknown' | 'stored' | 'manual' | 'ip_lookup' | 'proxy_exit_lookup';
   exit_ip?: string | null;
+  /** Set on proxies leased from the central server: host and port are then the server's relay. */
+  lease_id?: string | null;
+  lease_ended?: boolean;
   latitude?: number | null;
   longitude?: number | null;
   geo_checked_at?: string | null;

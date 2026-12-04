@@ -272,6 +272,9 @@ def assign_proxy_by_id(profile_id: str, proxy_id: str, surface: str | None = Non
         if selected.get("replaced_by") and profile_id not in holders(selected):
             raise ValueError(f"Proxy {selected.get('host')}:{selected.get('port')} was replaced at Webshare and no "
                              f"longer works. Change to {selected.get('replaced_by_address') or 'another proxy'} instead.")
+        if selected.get("lease_ended") and profile_id not in holders(selected):
+            raise ValueError(f"The central server ended the lease on {selected.get('username')}, so it no longer works. "
+                             "Choose another proxy.")
         if surface and profile_id not in holders(selected) and not proxy_sources.allowed_on(selected, surface):
             raise ValueError(proxy_sources.surface_message(selected, surface))
         limit = account_limit()
@@ -323,7 +326,10 @@ def hold_phone_proxy(profile_id: str, host: str, port: int, username: str, passw
     """
     with _proxy_assignment_lock:
         pool = load_proxy_pool()
-        entry = next((p for p in pool if p.get("host") == host and str(p.get("port")) == str(port)), None)
+        same = [p for p in pool if p.get("host") == host and str(p.get("port")) == str(port)]
+        # Central server entries share the relay's address and differ by username.
+        entry = next((p for p in same if (p.get("username") or "") == (username or "")), None) or \
+            next((p for p in same if not p.get("lease_id")), None)
         limit = account_limit()
         if entry and not has_room(entry, profile_id, limit):
             raise ValueError(_full_message(entry, limit))
@@ -435,7 +441,8 @@ def sync_proxy_assignment(profile_id: str, host: str, port: int | str | None) ->
         modified = False
         matched = None
         if host and port:
-            matched = next((p for p in pool if p.get("host") == host and str(p.get("port")) == str(port)), None)
+            matched = next((p for p in pool if p.get("host") == host and str(p.get("port")) == str(port)
+                            and not p.get("lease_id")), None)
         for proxy in pool:
             if proxy is not matched and profile_id in holders(proxy):
                 _set_holders(proxy, [pid for pid in holders(proxy) if pid != profile_id])
@@ -457,6 +464,7 @@ def delete_proxy(proxy_id: str) -> bool:
 def delete_proxies(proxy_ids: list[str]) -> dict:
     """Remove a selection in one write while protecting profile assignments."""
     wanted = set(proxy_ids)
+    leases = []
     with _proxy_assignment_lock:
         pool = load_proxy_pool(raise_errors=True)
         deleted = []
@@ -474,9 +482,16 @@ def delete_proxies(proxy_ids: list[str]) -> dict:
                 kept.append(proxy)
             else:
                 deleted.append(proxy_id)
+                if proxy.get("lease_id"):
+                    leases.append(proxy["lease_id"])
         if deleted:
             save_proxy_pool(kept, raise_errors=True)
-        return {"deleted_ids": deleted, "blocked_ids": blocked, "missing_ids": sorted(wanted - found)}
+    out = {"deleted_ids": deleted, "blocked_ids": blocked, "missing_ids": sorted(wanted - found)}
+    if leases:
+        # Deleted central server proxies go back to the server, so they stop counting against this user.
+        from backend.services import central_server
+        out["leases_returned"] = central_server.release_leases(leases)
+    return out
 
 def _curl_environment() -> dict[str, str]:
     """Keep PyInstaller's bundled OpenSSL out of the system curl process."""
@@ -602,7 +617,9 @@ def lookup_proxy_geography(proxy: dict) -> dict:
         endpoint_ip = ipaddress.ip_address(host)
     except ValueError:
         endpoint_ip = None
-    if endpoint_ip is not None and not endpoint_ip.is_global:
+    # A central server lease points at the server's relay, which may be on this network; its exit is
+    # still the real proxy behind the relay, so the lookup through it is meaningful.
+    if endpoint_ip is not None and not endpoint_ip.is_global and not proxy.get("lease_id"):
         raise ValueError("Private or reserved proxy endpoints cannot be geolocated")
 
     proxy_url = f"socks5h://{host}:{port}"
