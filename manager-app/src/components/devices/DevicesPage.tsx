@@ -694,7 +694,6 @@ function DeviceWarnings({ device, profiles, proxies, onSetTimezone }: {
       ? `Storage ${gb(health.free_storage_mb)} GB free of ${gb(health.storage_total_mb)} GB`
       : `${gb(health.free_storage_mb)} GB free`),
     health?.facebook_version && `Facebook ${health.facebook_version}`,
-    health?.max_users != null && `Up to ${health.max_users} Android users`,
   ].filter(Boolean);
   return <div className="space-y-2 px-4 pt-3">
     {facts.length > 0 && <p className="text-[11px] text-zinc-500">{facts.join(' · ')}</p>}

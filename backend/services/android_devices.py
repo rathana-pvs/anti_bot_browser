@@ -847,9 +847,8 @@ def create_android_user(serial: str, name: str) -> dict:
         raise ValueError("The Android user's name must be 1-40 characters")
     client = _client()
     android_ownership.ensure_primary(serial, client)
-    limit = client.max_users(serial)
-    if limit is not None and len(client.users(serial)) >= limit:
-        raise ValueError(f"This phone already has its maximum of {limit} Android users.")
+    # No check against `pm get-max-users`: on many phones it is only how many users the switcher shows
+    # (often 4), while `pm create-user` makes far more. The phone says so itself when it can't make one.
     user_id = client.create_user(serial, name)
     scan = scan_device(serial)
     user = next((row for row in scan["last_scan"]["users"] if row["user_id"] == user_id), None)

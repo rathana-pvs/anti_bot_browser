@@ -511,7 +511,8 @@ class AdbClient:
         output = self.shell(serial, "pm", "create-user", shlex.quote(name), timeout=60)
         user_id = parse_created_user(output)
         if user_id is None:
-            raise AdbError(f"The phone did not create the Android user: {output.strip()[:200]}")
+            raise AdbError(f"The phone did not create the Android user: {output.strip()[:200]}"
+                           " (it may have reached the most users it allows; remove an unused Android user first)")
         return user_id
 
     def package_on_phone(self, serial: str, package: str = FACEBOOK_PACKAGE) -> bool:
