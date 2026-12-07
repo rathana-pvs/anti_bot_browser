@@ -2,7 +2,7 @@ export const PROXY_FOLDERS = ['Used', 'Available', 'Poor proxy'] as const;
 
 /** Which accounts a source's proxies may serve. */
 export type ProxyUse = 'both' | 'pc' | 'phone';
-export type ProxyProvider = 'manual' | 'webshare';
+export type ProxyProvider = 'manual' | 'webshare' | 'central';
 export type ProxyProtocol = 'socks5' | 'http';
 
 /** Where a set of proxies comes from: one provider account or one batch. The API key never reaches the page. */
@@ -77,6 +77,14 @@ export interface ProxyItem {
   timezone?: string | null;
   geo_source?: 'unknown' | 'stored' | 'manual' | 'ip_lookup' | 'proxy_exit_lookup';
   exit_ip?: string | null;
+  /** Set on proxies leased from the central server: host and port are then the server's relay. */
+  lease_id?: string | null;
+  lease_ended?: boolean;
+  /** The central server's name for this proxy, such as NY-2. Its IP stays on the server. */
+  central_name?: string | null;
+  central_city?: string | null;
+  /** The central server reports it down: no new account joins until it is back. */
+  central_down?: boolean;
   latitude?: number | null;
   longitude?: number | null;
   geo_checked_at?: string | null;
@@ -249,6 +257,9 @@ export function nearestFirst(proxies: ProxyItem[], from: ProxyItem | undefined):
 export const proxyOfProfile = (profile: { network: { mode?: string; proxy_id?: string | null } }, proxies: ProxyItem[]) =>
   profile.network.mode === 'pool' && profile.network.proxy_id ? proxies.find(p => p.id === profile.network.proxy_id) : undefined;
 
+/** How a proxy is called: its central server name (NY-2), else host:port. */
+export const proxyAddressLabel = (proxy: ProxyItem) => proxy.central_name || `${proxy.host}:${proxy.port}`;
+
 /** One short line for pickers: "Slow · 1.2.3.4:5515 · New York City, US · 1/3 accounts". A plain
  * working proxy has no status word; the timezone shows under the picker instead. */
 export const proxyOptionLabel = (proxy: ProxyItem) => {
@@ -257,7 +268,7 @@ export const proxyOptionLabel = (proxy: ProxyItem) => {
     : [proxy.city, proxy.country_code || proxy.country].filter(Boolean).join(', ') || 'Location unknown';
   return [
     status === 'Working' || status === 'Good' ? null : status === 'Working · slow' ? 'Slow' : status,
-    `${proxy.host}:${proxy.port}`, place,
+    proxyAddressLabel(proxy), proxy.central_down ? 'Down' : null, place,
     accountLimit(proxy) > 1 ? proxyUsageLabel(proxy) : null,
   ].filter(Boolean).join(' · ');
 };

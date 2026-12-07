@@ -73,7 +73,8 @@ def normalize_holders(proxy):
 def is_poor(proxy):
     """A proxy that timed out, cannot be reached or was replaced, whichever folder it is in: one
     with accounts stays in Used, but no further account should join it."""
-    return proxy.get('speed_quality') == 'check_failed' or bool(proxy.get('replaced_by'))
+    return (proxy.get('speed_quality') == 'check_failed' or bool(proxy.get('replaced_by'))
+            or bool(proxy.get('lease_ended')) or bool(proxy.get('central_down')))
 
 
 def normalize_proxy(proxy):
@@ -90,7 +91,9 @@ def normalize_proxy(proxy):
     # Poor proxy holds only proxies that time out or cannot be reached.
     # A proxy Webshare replaced no longer works, whatever its last check said.
     group = ('Used' if proxy['profile_ids'] else
-             'Poor proxy' if quality == 'check_failed' or proxy.get('replaced_by') else 'Available')
+             'Poor proxy' if quality == 'check_failed' or proxy.get('replaced_by') or proxy.get('lease_ended')
+             or proxy.get('central_down')
+             else 'Available')
     old = proxy.get('group')
     if old and old.casefold() not in {name.casefold() for name in FOLDERS}:
         proxy.setdefault('legacy_group', old)
