@@ -9,6 +9,7 @@ import { Button } from '../ui/Button';
 import { Select } from '../ui/Select';
 import { useProxyLocationFilter } from '../ProxyLocationFilter';
 import { useProxySourceFilter } from '../ProxySourceFilter';
+import { isCentralAuto, useCentralAuto } from '../centralAuto';
 import { useAppDialog } from '../ui/AppDialogProvider';
 import { cn } from '../ui/cn';
 import { formatUtcOffset, phoneZone, sameTime } from './phoneTime';
@@ -36,7 +37,10 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
   const choices = nearestFirst(freeProxies(proxies).filter(item => item.password && usableOn(item, 'phone')), proxy)
     .sort((a, b) => Number((b.source_id || 'default') === (proxy?.source_id || 'default')) - Number((a.source_id || 'default') === (proxy?.source_id || 'default')));
   const [replacement, setReplacement] = useState('');
-  const sourceFilter = useProxySourceFilter(choices, replacement);
+  // The central server's cities, offered even when this PC holds no free proxy from it.
+  const central = useCentralAuto('phone');
+  const sourceFilter = useProxySourceFilter(choices, replacement, undefined, central.source);
+  const autoOptions = !sourceFilter.source || sourceFilter.source === central.source?.id ? central.options : [];
   const location = useProxyLocationFilter(sourceFilter.filtered, replacement);
   const [replacing, setReplacing] = useState(false);
   const [replaceError, setReplaceError] = useState('');
@@ -85,7 +89,10 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
     setReplacing(true);
     setReplaceError('');
     try {
-      await replaceAccountProxy(profile.id, replacement);
+      // A "new proxy from the server" choice is leased now, then used.
+      const proxyId = isCentralAuto(replacement) ? await central.resolve(replacement) : replacement;
+      if (proxyId !== replacement) setReplacement(proxyId);
+      await replaceAccountProxy(profile.id, proxyId);
       setReplacement('');
       await onChanged();
       readLive();
@@ -157,13 +164,14 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
         : <p role="alert" className="mt-2 break-words text-[11px] text-red-300">No traffic got through this proxy from this PC.</p>)}
       {testError && <p role="alert" className="mt-2 break-words text-[11px] text-red-300">{testError}</p>}
     </>}
-    {canChangeProxy && choices.length > 0 && <div className="mt-4 space-y-2 border-t border-zinc-800 pt-3">
+    {canChangeProxy && (choices.length > 0 || central.options.length > 0) && <div className="mt-4 space-y-2 border-t border-zinc-800 pt-3">
       <p className="font-medium text-zinc-300">{proxy && !proxy.held_by_phone ? 'Change proxy' : direct ? 'Use a proxy' : 'Choose a proxy'}</p>
       {sourceFilter.controls({ icon: true })}
       {location.controls({ icon: true })}
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-[14rem] flex-1"><Select value={replacement} onValueChange={setReplacement} ariaLabel="New proxy"
-          placeholder="Pick a free proxy" options={location.filtered.map(item => ({ value: item.id, label: [proxyOptionLabel(item), nearnessLabel(proxy, item)].filter(Boolean).join(' · ') }))} /></div>
+          placeholder="Pick a free proxy" options={[...location.filtered.map(item => ({ value: item.id, label: [proxyOptionLabel(item), nearnessLabel(proxy, item)].filter(Boolean).join(' · ') })),
+            ...autoOptions]} /></div>
         <Button size="sm" loading={replacing} disabled={!replacement} onClick={() => void replace()}>Use this proxy</Button>
       </div>
       <p className="text-[11px] text-zinc-500">{direct

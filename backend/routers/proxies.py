@@ -316,6 +316,8 @@ def _with_status(result: dict) -> dict:
     }
     return {
         **result,
+        # The new pool entries, so a form that leased one proxy can use it right away.
+        "added_ids": added_ids,
         "status_checked": status.get("total", 0),
         "online": status["online"],
         "offline": status["offline"],

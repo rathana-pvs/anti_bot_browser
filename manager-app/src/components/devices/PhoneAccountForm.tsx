@@ -3,6 +3,7 @@ import { Globe, Loader2, ScanLine } from 'lucide-react';
 import { AndroidDevice } from '../../types/device';
 import { freeProxies, isPoorProxy, proxyOptionLabel, ProxyItem, usableOn } from '../../types/proxy';
 import { useProxySourceFilter } from '../ProxySourceFilter';
+import { centralAutoCity, isCentralAuto, useCentralAuto } from '../centralAuto';
 import { SavedProxyCheck } from '../SavedProxyCheck';
 import { formatUtcOffset, phoneZone, sameTime } from './phoneTime';
 import { scanDevice } from '../../services/devices';
@@ -43,10 +44,15 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
   const matchesPhone = (proxy: ProxyItem) => Boolean(zone && proxy.timezone && sameTime(proxy.timezone, zone));
   const available = freeProxies(proxies.filter(proxy => usableOn(proxy, 'phone'))).sort((a, b) => Number(matchesPhone(b)) - Number(matchesPhone(a)));
   const [proxyChoice, setProxyChoice] = useState(available.find(proxy => !isPoorProxy(proxy))?.id ?? OWN_NETWORK);
-  const sourceFilter = useProxySourceFilter(available, proxyChoice, inSource => {
+  // The central server's cities, offered even when this PC holds no free proxy from it.
+  const central = useCentralAuto('phone');
+  const sourceFilter = useProxySourceFilter(available, proxyChoice, (inSource, sourceId) => {
     const best = inSource.find(proxy => !isPoorProxy(proxy)) ?? inSource[0];
+    if (!best && sourceId && sourceId === central.source?.id && central.options[0]) { setProxyChoice(central.options[0].value); return; }
     if (best && !inSource.some(proxy => proxy.id === proxyChoice)) setProxyChoice(best.id);
-  });
+  }, central.source);
+  // "New NY proxy from the server" choices: under all sources, or the central one.
+  const autoOptions = !sourceFilter.source || sourceFilter.source === central.source?.id ? central.options : [];
   const location = useProxyLocationFilter(sourceFilter.filtered, proxyChoice);
   const [scanning, setScanning] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -82,7 +88,14 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
     setSaving(true);
     setError(null);
     try {
-      await onCreate(phone.serial, newUser ? null : userId, { name: name.trim(), group: group.trim(), proxyId: proxyChoice === OWN_NETWORK ? null : proxyChoice });
+      let proxyId = proxyChoice === OWN_NETWORK ? null : proxyChoice;
+      if (isCentralAuto(proxyId)) {
+        // Lease it now; keep it chosen, so trying again after an error uses this proxy instead of leasing another.
+        proxyId = await central.resolve(proxyId);
+        setProxyChoice(proxyId);
+        await onProxiesChanged();
+      }
+      await onCreate(phone.serial, newUser ? null : userId, { name: name.trim(), group: group.trim(), proxyId });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not create the account');
       setSaving(false);
@@ -131,8 +144,12 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
             options={[
               ...location.filtered.map(proxy => ({ value: proxy.id,
                 label: zone && proxy.timezone ? `${proxyOptionLabel(proxy)} · ${matchesPhone(proxy) ? 'phone time ✓' : 'other time'}` : proxyOptionLabel(proxy) })),
+              ...autoOptions,
               { value: OWN_NETWORK, label: 'No proxy · the phone’s own internet' },
             ]} />
+          {isCentralAuto(proxyChoice) && <p className="text-[11px] text-zinc-400">
+            When you create the account, the app gets a free {centralAutoCity(proxyChoice)} proxy from the central server and uses it.
+            It is shown by its server name; the server keeps the IP.</p>}
           {selectedProxy && <SavedProxyCheck proxy={selectedProxy} disabled={saving} onRetested={onProxiesChanged} />}
           {selectedProxy && zone && selectedProxy.timezone && !matchesPhone(selectedProxy) && (phone?.one_account_at_a_time !== false
             ? <p className="text-[11px] text-zinc-400">

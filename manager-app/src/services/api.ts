@@ -574,6 +574,8 @@ export async function syncCentralSource(id: string): Promise<CentralSyncResult> 
 
 export type CentralLeaseResult = Omit<ProxyImportResult, 'skipped' | 'total'> & {
   requested: number; stopped: string | null;
+  /** The new pool entries. */
+  added_ids: string[];
   /** Picked names this source already has: they need no second lease. */
   already?: string[];
 };

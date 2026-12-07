@@ -6,6 +6,7 @@ import { fetchProfileDefaults } from '../services/api';
 import { BehaviorMode, ProfileCreateRequest, ReelTemplateSelection, RequestedEnvironment, ResourceLimits } from '../types/profile';
 import { formatProxyGeography, freeProxies, isPoorProxy, proxyOptionLabel, ProxyItem, usableOn } from '../types/proxy';
 import { useProxySourceFilter } from './ProxySourceFilter';
+import { centralAutoCity, isCentralAuto, useCentralAuto } from './centralAuto';
 
 /** Free proxies a PC account may use: its source must allow PC accounts. */
 const pcProxies = (proxies: ProxyItem[]) => freeProxies(proxies.filter(proxy => usableOn(proxy, 'pc')));
@@ -134,11 +135,15 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
     }));
   }, [isOpen, proxies, isSaving]);
 
-  // Choosing a source moves the choice to that source's best free proxy.
-  const sourceFilter = useProxySourceFilter(pcProxies(proxies), networkChoice, (inSource) => {
+  // The central server's cities, offered even when this PC holds no free proxy from it.
+  const central = useCentralAuto('pc', isOpen);
+  // Choosing a source moves the choice to that source's best free proxy (or, for the central server, a new one).
+  const sourceFilter = useProxySourceFilter(pcProxies(proxies), networkChoice, (inSource, sourceId) => {
     const best = inSource.find((proxy) => !isPoorProxy(proxy)) ?? inSource[0];
+    if (!best && sourceId && sourceId === central.source?.id && central.options[0]) { handleNetworkChange(central.options[0].value); return; }
     if (best && !inSource.some((proxy) => proxy.id === networkChoiceRef.current)) handleNetworkChange(best.id);
-  });
+  }, central.source);
+  const autoOptions = !sourceFilter.source || sourceFilter.source === central.source?.id ? central.options : [];
   const location = useProxyLocationFilter(sourceFilter.filtered, networkChoice);
 
   if (!isOpen) return null;
@@ -191,6 +196,13 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
     setCreationStage('timezone');
     setIsSaving(true);
     try {
+      let poolChoice = networkChoice;
+      if (isCentralAuto(poolChoice)) {
+        // Lease it now; keep it chosen, so trying again after an error uses this proxy instead of leasing another.
+        poolChoice = await central.resolve(poolChoice);
+        networkChoiceRef.current = poolChoice;
+        setNetworkChoice(poolChoice);
+      }
       const network: ProfileCreateRequest['network'] = networkChoice === 'direct'
         ? { mode: 'direct' }
         : networkChoice === 'custom'
@@ -198,7 +210,7 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
               mode: 'custom', host: customHost.trim(), port: Number(customPort),
               username: customUser.trim(), password: customPassword,
             }
-          : { mode: 'pool', proxy_id: networkChoice };
+          : { mode: 'pool', proxy_id: poolChoice };
       const confirmedEnvironment = await confirmTimezone(environment, network);
       if (!confirmedEnvironment) return;
       setEnvironment(confirmedEnvironment);
@@ -288,11 +300,15 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
                 ariaLabel="Network connection"
                 options={[
                   ...location.filtered.map((proxy) => ({ value: proxy.id, label: proxyOptionLabel(proxy) })),
+                  ...autoOptions,
                   { value: 'custom', label: 'Custom proxy' },
                   { value: 'direct', label: 'Direct connection' },
                 ]} />
               {selectedProxy && (
                 <p className="text-[11px] text-zinc-400">{formatProxyGeography(selectedProxy)}</p>
+              )}
+              {isCentralAuto(networkChoice) && (
+                <p className="text-[11px] text-zinc-400">When you create the account, the app gets a free {centralAutoCity(networkChoice)} proxy from the central server and uses it. The time zone comes from that proxy.</p>
               )}
               {selectedProxy && isPoorProxy(selectedProxy) && (
                 <p className="text-[11px] text-amber-300">This proxy failed its last speed check (below 1 Mbps or the test failed). Pick a Good one if you can.</p>
