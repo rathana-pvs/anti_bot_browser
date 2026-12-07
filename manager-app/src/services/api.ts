@@ -428,6 +428,7 @@ export interface ProxyChoice {
   geo_source?: string; latency_ms: number | null; reachable?: boolean | null; rating?: import('../types/proxy').ProxyRating;
   replaced_by?: string | null; replaced_by_address?: string | null; replaced_from?: string | null; accounts: number;
   account_limit?: number; source_id?: string; source_name?: string;
+  central_name?: string | null; central_city?: string | null; central_down?: boolean | null;
   travel_hours?: number; rest_hours?: number; suggested?: boolean; same_country?: boolean; same_source?: boolean;
 }
 

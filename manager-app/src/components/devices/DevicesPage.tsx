@@ -3,7 +3,7 @@ import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loade
 import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/device';
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
-import { ProxyItem } from '../../types/proxy';
+import { ProxyItem, proxyAddressLabel } from '../../types/proxy';
 import { adoptDeviceUser, fetchDevices, forgetDevice, makeDevicePrimary, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
 import { PhoneLiveView, SendFilesButton } from './PhoneLiveView';
 import { PhoneDrop, PhoneFilesDialog } from '../accounts/PhoneFilesDialog';
@@ -467,7 +467,7 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
               onClose={() => setSendingFiles(null)} />}
           </Dialog>}
           </div>
-          <UsersTable device={device} profiles={profiles} onView={setViewingUser} onSwitch={(user) => void switchTo(device.serial, user)}
+          <UsersTable device={device} profiles={profiles} proxies={proxies} onView={setViewingUser} onSwitch={(user) => void switchTo(device.serial, user)}
             switchingUserId={switching?.serial === device.serial ? switching.userId : null}
             switchError={switchError?.serial === device.serial ? switchError : null} onImport={(user) => onImport(device, user)}
             onAdopt={(user) => void adopt(device, user)} onOpenAccount={onOpenAccount} />
@@ -712,8 +712,10 @@ function DeviceWarnings({ device, profiles, proxies, onSetTimezone }: {
   </div>;
 }
 
-function UsersTable({ device, profiles, onView, onSwitch, switchingUserId, switchError, onImport, onAdopt, onOpenAccount }: {
+function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUserId, switchError, onImport, onAdopt, onOpenAccount }: {
   device: AndroidDevice;
+  /** To show a central proxy by its name (NY-2) instead of the relay address every one shares. */
+  proxies: ProxyItem[];
   /** The linked accounts' setup progress shows whether Facebook is ready for jobs. */
   profiles: Profile[];
   /** Only the user on screen can be viewed; viewing never switches. */
@@ -752,7 +754,7 @@ function UsersTable({ device, profiles, onView, onSwitch, switchingUserId, switc
                     : <span className="text-amber-300">Not installed</span>}
             </td>
             <td className="px-3 py-2.5">
-              {user.control_user ? <span className="text-zinc-500">Control user</span> : <AgentCell user={user} />}
+              {user.control_user ? <span className="text-zinc-500">Control user</span> : <AgentCell user={user} proxies={proxies} />}
               {user.agent_note && <p className="mt-1 max-w-72 text-[11px] text-amber-300">{user.agent_note}</p>}
             </td>
             <td className="px-3 py-2.5">
@@ -804,12 +806,22 @@ function FacebookCell({ profile }: { profile?: Profile }) {
   </span>;
 }
 
+const PROXY_NAME = /^[A-Z]{2,5}-[1-9]\d*$/;
+
+/** Central proxies all share the relay's address, so name them (NY-2) as the server does. The relay
+ * login is the name itself; a lease login (ls_…) is found in this PC's pool. */
+function agentProxyLabel(saved: { host: string; port: number; username: string }, proxies: ProxyItem[]) {
+  if (PROXY_NAME.test(saved.username)) return saved.username;
+  const entry = proxies.find(p => p.host === saved.host && p.port === saved.port && p.username === saved.username);
+  return entry ? proxyAddressLabel(entry) : `${saved.host}:${saved.port}`;
+}
+
 /** What the user's companion app holds: set up (here or by another PC), or nothing yet. */
-function AgentCell({ user }: { user: AndroidUserRow }) {
+function AgentCell({ user, proxies }: { user: AndroidUserRow; proxies: ProxyItem[] }) {
   const agent = user.agent;
   if (!agent) return <span className="text-zinc-400">Not set up</span>;
   if (!agent.readable) return <span className="text-amber-300" title={agent.reason}>Companion app not answering</span>;
-  const proxy = agent.proxy ? `${agent.proxy.host}:${agent.proxy.port}` : 'no proxy';
+  const proxy = agent.proxy ? agentProxyLabel(agent.proxy, proxies) : 'no proxy';
   return <span className="text-zinc-300">
     {user.profile_id ? 'Set up' : 'Set up by another PC'}
     <span className="block text-[11px] text-zinc-500">{[proxy, agent.account?.timezone, agent.pin_set && 'PIN'].filter(Boolean).join(' · ')}</span>

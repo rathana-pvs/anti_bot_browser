@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink, FileUp, FolderOpen, FolderPlus, ListChecks, Loader2, Monitor, Plus, Rows3, Search, Smartphone, Users, X } from 'lucide-react';
 import { Profile } from '../../types/profile';
-import { ProxyItem, proxyHolders } from '../../types/proxy';
+import { ProxyItem, proxyAddressLabel, proxyHolders } from '../../types/proxy';
 import { QueueExecutionItem } from '../../types/automation';
 import { AndroidDevice } from '../../types/device';
 import { ActionMenu } from '../ui/ActionMenu';
@@ -285,9 +285,9 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
         {filterProxy && <>
           <span className="mx-1 h-4 w-px bg-zinc-800" aria-hidden="true" />
           <button type="button" className={cn(chip(true), 'inline-flex items-center gap-1.5')} onClick={() => setProxyFilter(null)}
-            title="Show all accounts again" aria-label={`Showing accounts on proxy ${filterProxy.host}:${filterProxy.port}; clear this filter`}>
+            title="Show all accounts again" aria-label={`Showing accounts on proxy ${proxyAddressLabel(filterProxy)}; clear this filter`}>
             <Users className="h-3 w-3" aria-hidden="true" />
-            <span className="font-mono">{filterProxy.host}:{filterProxy.port}</span>
+            <span className="font-mono">{proxyAddressLabel(filterProxy)}</span>
             <X className="h-3 w-3" aria-hidden="true" />
           </button>
         </>}

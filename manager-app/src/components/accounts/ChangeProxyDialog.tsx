@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Loader2, Search, Shuffle, X } from 'lucide-react';
 import type { Profile } from '../../types/profile';
+import { proxyAddressLabel } from '../../types/proxy';
 import { changeAccountProxy, fetchProxyChangeOptions, ProxyChangeOptions, ProxyChoice } from '../../services/api';
 
 const place = (p: ProxyChoice) => p.geo_source === 'unknown' ? 'Location unknown'
@@ -37,7 +38,7 @@ export const ChangeProxyDialog: React.FC<{ profile: Profile; onClose: () => void
     setError(null);
     try {
       await changeAccountProxy(profile.id, choice.id);
-      onChanged(`${profile.name} now uses ${choice.host}:${choice.port}. ${restLabel(choice.rest_hours)}.`);
+      onChanged(`${profile.name} now uses ${proxyAddressLabel(choice)}. ${restLabel(choice.rest_hours)}.`);
       onClose();
     } catch (err: any) {
       setError(err.message || String(err));
@@ -60,7 +61,7 @@ export const ChangeProxyDialog: React.FC<{ profile: Profile; onClose: () => void
           {data && <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3">
             <p className="text-[10px] uppercase tracking-wide text-zinc-500">Now</p>
             {current ? <p className="mt-1 flex flex-wrap items-center gap-2">
-              <span className="font-mono text-zinc-200">{current.host}:{current.port}</span>
+              <span className="font-mono text-zinc-200">{proxyAddressLabel(current)}</span>
               <span className="text-zinc-400">{place(current)}</span>
               {current.replaced_by && <span className="rounded-md border border-red-500/30 bg-red-500/10 px-1.5 py-0.5 text-[10px] text-red-300">
                 Replaced{current.replaced_by_address ? ` → ${current.replaced_by_address}` : ''}</span>}
@@ -82,7 +83,7 @@ export const ChangeProxyDialog: React.FC<{ profile: Profile; onClose: () => void
                   <span className={`h-3 w-3 shrink-0 rounded-full border ${picked === o.id ? 'border-blue-400 bg-blue-400' : 'border-zinc-600'}`} />
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-zinc-200">{o.host}:{o.port}</span>
+                      <span className="font-mono text-zinc-200">{proxyAddressLabel(o)}</span>
                       {o.suggested && <span className="rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">Webshare replacement</span>}
                       {o.accounts > 0 && <span className="text-[10px] text-zinc-500">{o.accounts} account(s) on it</span>}
                       {o.source_name && <span title={o.same_source ? 'Same source as the account’s current proxy' : 'A different source from the account’s current proxy'}
@@ -96,7 +97,7 @@ export const ChangeProxyDialog: React.FC<{ profile: Profile; onClose: () => void
             </div>
           </>}
           {choice && !blocked && <p className="text-zinc-400">
-            {profile.name} moves to {choice.host}:{choice.port} ({place(choice)}). {restLabel(choice.rest_hours)}: nothing automatic runs until then.
+            {profile.name} moves to {proxyAddressLabel(choice)} ({place(choice)}). {restLabel(choice.rest_hours)}: nothing automatic runs until then.
             {data?.phone ? ' The phone tries the new proxy first and keeps it only if traffic gets through.' : ''}
           </p>}
           {error && <p role="alert" className="text-red-400">{error}</p>}

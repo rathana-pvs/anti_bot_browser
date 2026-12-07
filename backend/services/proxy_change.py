@@ -87,7 +87,7 @@ def _public(proxy: dict) -> dict:
     return {key: proxy.get(key) for key in (
         "id", "host", "port", "username", "type", "group", "country", "country_code", "region", "city", "timezone",
         "geo_source", "latency_ms", "reachable", "rating", "speed_quality", "replaced_by", "replaced_by_address",
-        "replaced_from", "source_id")} | {"accounts": len(proxy_service.holders(proxy)),
+        "replaced_from", "source_id", "central_name", "central_city", "central_down")} | {"accounts": len(proxy_service.holders(proxy)),
                                           "account_limit": proxy_service.limit_of(proxy),
                                           "source_name": proxy_sources.source_of(proxy)["name"]}
 

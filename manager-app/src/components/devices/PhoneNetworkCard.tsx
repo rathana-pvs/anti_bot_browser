@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Gauge, Loader2, ShieldCheck } from 'lucide-react';
 import { Profile } from '../../types/profile';
-import { ProxyItem, freeProxies, nearestFirst, usableOn, nearnessLabel, proxyOptionLabel, savedSpeedSummary } from '../../types/proxy';
+import { ProxyItem, freeProxies, nearestFirst, usableOn, nearnessLabel, proxyOptionLabel, savedSpeedSummary, proxyAddressLabel } from '../../types/proxy';
 import { AndroidDevice } from '../../types/device';
 import { AccountNetworkStatus, fetchAccountNetwork, replaceAccountProxy, verifyAccountNetwork } from '../../services/devices';
 import { NetworkSpeedResult, testSavedProxySpeed } from '../../services/api';
@@ -134,7 +134,7 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
       {verifyError && <p role="alert" className="mt-2 break-words text-[11px] text-red-300">{verifyError}</p>}
     </> : !proxy ? <p className="text-zinc-400">This account’s proxy isn’t in this PC’s pool. Choose a proxy for it.</p> : <>
       <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-y-2 text-zinc-400">
-        <dt>Proxy</dt><dd className="break-all text-zinc-200">{proxy.host}:{proxy.port}{proxy.exit_ip && proxy.exit_ip !== proxy.host ? ` · exit ${proxy.exit_ip}` : ''}</dd>
+        <dt>Proxy</dt><dd className="break-all text-zinc-200">{proxyAddressLabel(proxy)}{!proxy.central_name && proxy.exit_ip && proxy.exit_ip !== proxy.host ? ` · exit ${proxy.exit_ip}` : ''}</dd>
         <dt>Companion app</dt><dd className={cn('break-words', live?.state === 'tunnel_on' ? 'text-emerald-300' : live ? 'text-amber-300' : 'text-zinc-500')}>{companion}</dd>
         <dt>Last check</dt>
         <dd><span className={result.tone}>{result.text}</span>

@@ -258,7 +258,8 @@ export const proxyOfProfile = (profile: { network: { mode?: string; proxy_id?: s
   profile.network.mode === 'pool' && profile.network.proxy_id ? proxies.find(p => p.id === profile.network.proxy_id) : undefined;
 
 /** How a proxy is called: its central server name (NY-2), else host:port. */
-export const proxyAddressLabel = (proxy: ProxyItem) => proxy.central_name || `${proxy.host}:${proxy.port}`;
+/** A central proxy's name (NY-2); every central proxy shares the relay's host and port. */
+export const proxyAddressLabel = (proxy: { host: string; port: number; central_name?: string | null }) => proxy.central_name || `${proxy.host}:${proxy.port}`;
 
 /** One short line for pickers: "Slow · 1.2.3.4:5515 · New York City, US · 1/3 accounts". A plain
  * working proxy has no status word; the timezone shows under the picker instead. */

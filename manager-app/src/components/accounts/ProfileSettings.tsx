@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown } from 'lucide-react';
 import { AccountStageOverride, BehaviorMode, Profile, ProfileUpdateRequest, ReelTemplateSelection, RequestedEnvironment, ResourceLimits, reelTemplateLabel } from '../../types/profile';
-import { accountLimit, formatProxyGeography, hasRoom, nearestFirst, nearnessLabel, proxyHolders, proxyUsageLabel, ProxyItem } from '../../types/proxy';
+import { accountLimit, formatProxyGeography, hasRoom, nearestFirst, nearnessLabel, proxyHolders, proxyUsageLabel, ProxyItem, proxyAddressLabel } from '../../types/proxy';
 import { SCREEN_RESOLUTIONS, getHostTimezone } from '../../services/fingerprintPool';
 import { fetchProfileDefaults } from '../../services/api';
 import { fetchLiveSettings, saveLiveSettings, LiveSettings } from '../../services/live';
@@ -216,7 +216,7 @@ export function ProfileSettings({ profile, onSave, proxies = [], groups = [], pr
         <Select value={networkChoice} onValueChange={(value) => { changeNetwork(value); setSaved(false); }} ariaLabel="Network connection"
           options={[
             { value: 'direct', label: 'Direct connection' },
-            ...location.filtered.map((proxy) => ({ value: proxy.id, label: `${proxy.host}:${proxy.port} — ${formatProxyGeography(proxy)}${accountLimit(proxy) > 1 ? ` · ${proxyUsageLabel(proxy)}` : ''}${nearnessLabel(currentProxy, proxy) ? ` · ${nearnessLabel(currentProxy, proxy)}` : ''}` })),
+            ...location.filtered.map((proxy) => ({ value: proxy.id, label: `${proxyAddressLabel(proxy)} — ${formatProxyGeography(proxy)}${accountLimit(proxy) > 1 ? ` · ${proxyUsageLabel(proxy)}` : ''}${nearnessLabel(currentProxy, proxy) ? ` · ${nearnessLabel(currentProxy, proxy)}` : ''}` })),
             { value: 'custom', label: 'Custom proxy' },
           ]} />
         {selectedPoolProxy && <p className="text-[11px] text-zinc-400">{formatProxyGeography(selectedPoolProxy)}</p>}
