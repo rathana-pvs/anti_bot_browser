@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { accountLimit, formatProxyGeography, hasRoom, PROXY_FOLDERS, PROXY_USE_LABEL, ProxyItem, ProxySource, proxyHolders, proxyIpListText, qualityRank } from '../types/proxy';
+import { accountLimit, proxyAddressLabel, formatProxyGeography, hasRoom, PROXY_FOLDERS, PROXY_USE_LABEL, ProxyItem, ProxySource, proxyHolders, proxyIpListText, qualityRank } from '../types/proxy';
 import { checkProxyGeography, fetchProxySettings, fetchProxySources, importProxies, moveProxiesIntoSource, syncCentralSource, syncProxySource, refreshProxyStatuses, testProxyPing, deleteSelectedProxies, saveProxyList, updateAccountsPerProxy } from '../services/api';
 import type { ProxyElsewhere } from '../services/api';
 import { Download, Globe, Plus, Trash2, Activity, MapPin, X, Loader2, Search, Lock, Folder, Gauge, Monitor, Smartphone, Users, RefreshCw, Settings2 } from 'lucide-react';
@@ -81,7 +81,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
   const { sort, toggle } = useSort<ProxySortKey>();
   const proxyValue = (proxy: ProxyItem, key: ProxySortKey): string | number | null => {
     switch (key) {
-      case 'proxy': return `${proxy.host}:${proxy.port}`;
+      case 'proxy': return proxyAddressLabel(proxy);
       case 'location': return [proxy.country_code || proxy.country, proxy.city].filter(Boolean).join(' ') || null;
       case 'assignment': return proxyHolders(proxy).length;
       case 'latency': return proxy.latency_ms;
@@ -104,7 +104,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
     if (filter === 'available' && inUse(proxy)) return false;
     if (filter === 'assigned' && !inUse(proxy)) return false;
     if (!inLocation.has(proxy.id)) return false;
-    return !query || [proxy.host, String(proxy.port), proxy.username, ...accountsOf(proxy).flatMap(a => [a.id, a.profile?.name]),
+    return !query || [proxy.host, String(proxy.port), proxy.username, proxy.central_name ?? '', ...accountsOf(proxy).flatMap(a => [a.id, a.profile?.name]),
       proxy.exit_ip, proxy.group, proxy.source_name, formatProxyGeography(proxy)].filter(Boolean).join(' ').toLowerCase().includes(query);
   });
   // A clicked column sorts within each folder; otherwise assigned proxies come first.
@@ -489,18 +489,24 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
                       <span role="img" aria-label={proxy.reachable === true ? 'Online' : proxy.reachable === false ? 'Offline' : 'Status unknown'}
                         title={proxy.last_checked ? `Last checked ${new Date(proxy.last_checked).toLocaleString()}` : 'Not checked yet'}
                         className={`h-1.5 w-1.5 shrink-0 rounded-full ${proxy.reachable === true ? 'bg-emerald-400' : proxy.reachable === false ? 'bg-red-400' : 'bg-zinc-600'}`} />
-                      {proxy.lease_id
+                      {proxy.central_name
+                        // A named central server proxy: the server keeps the IP and may change it behind the name.
+                        ? <span className="select-text font-mono text-[11px] font-semibold text-zinc-100" title={`Named by the central server; reached through its relay at ${proxy.host}:${proxy.port}`}>
+                            {proxy.central_name}</span>
+                        : proxy.lease_id
                         // A central server proxy: the address is the server's relay, so show where traffic really exits.
                         ? <span className="select-text font-mono text-[11px] text-zinc-200" title={`Reached through the central server's relay at ${proxy.host}:${proxy.port}`}>
                             {proxy.exit_ip || 'Exit IP not checked yet'}</span>
                         : <span className="select-text font-mono text-[11px] text-zinc-200">{proxy.host}:{proxy.port}</span>}
+                      {proxy.central_down && <span title="The central server reports this proxy down. Its accounts keep it and reconnect when the server fixes it; no new account joins. Sync to refresh."
+                        className="rounded-md border border-red-500/30 bg-red-500/10 px-1.5 py-0.5 text-[10px] font-medium text-red-300">Down</span>}
                       {proxy.replaced_by && <span title={`Replaced at Webshare${proxy.replaced_at ? ` on ${new Date(proxy.replaced_at).toLocaleString()}` : ''}. It no longer works and takes no new account. Change the proxy of each account on it (right-click the account → Change proxy).`}
                         className="rounded-md border border-red-500/30 bg-red-500/10 px-1.5 py-0.5 text-[10px] font-medium text-red-300">
                         Replaced{proxy.replaced_by_address ? ` → ${proxy.replaced_by_address}` : ''}</span>}
                       {proxy.replaced_from && !proxy.replaced_by && <span title={`New IP for ${proxy.replaced_from}`}
                         className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">New</span>}
                     </div>
-                    <p className="mt-1 pl-3.5 text-[10px] text-zinc-500">{proxy.lease_id ? `Leased · via relay ${proxy.host}:${proxy.port}` : proxy.username || 'No authentication'} · {proxy.type.toUpperCase()}{!source && proxy.source_name ? ` · ${proxy.source_name}` : ''}</p>
+                    <p className="mt-1 pl-3.5 text-[10px] text-zinc-500">{proxy.central_name ? `Central server · ${proxy.central_city ?? ''}` : proxy.lease_id ? `Leased · via relay ${proxy.host}:${proxy.port}` : proxy.username || 'No authentication'} · {proxy.type.toUpperCase()}{!source && proxy.source_name ? ` · ${proxy.source_name}` : ''}</p>
                   </td>
                   <td className="max-w-64 px-3 py-2.5" title={proxy.geo_last_error || formatProxyGeography(proxy)}>
                     <p className="truncate text-[11px] text-zinc-300">{proxy.geo_source === 'unknown' ? 'Location unknown' : [proxy.city, proxy.country_code || proxy.country].filter(Boolean).join(', ') || 'Location unknown'}</p>
@@ -585,6 +591,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
         onRefresh();
         void loadSources();
         await showAlert(`Leased ${r.added} of ${r.requested} ${r.requested === 1 ? 'proxy' : 'proxies'}.`
+          + (r.already?.length ? ` Already here: ${r.already.join(', ')}.` : '')
           + (r.stopped ? ` Stopped early: ${r.stopped}` : '')
           + (r.added ? ` Online: ${r.online}; offline: ${r.offline}; locations found: ${r.geo_checked}.` : ''),
           { title: 'Proxies from the central server', variant: r.stopped ? 'warning' : 'success' });

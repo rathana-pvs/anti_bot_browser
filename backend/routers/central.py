@@ -48,6 +48,24 @@ def central_report():
         raise _fail(exc) from exc
 
 
+@router.get("/cities")
+def central_cities():
+    """Cities where the central server has named proxies, with how many this user could take now."""
+    try:
+        return central_server.cities()
+    except central_server.CentralError as exc:
+        raise _fail(exc) from exc
+
+
+@router.get("/names")
+def central_names(city: str | None = None):
+    """Names this user could take now (and the ones they hold), optionally in one city. Never an IP."""
+    try:
+        return central_server.names(city)
+    except central_server.CentralError as exc:
+        raise _fail(exc) from exc
+
+
 @router.get("/gemini")
 def central_gemini():
     """The server address and this PC's device token, to send Gemini calls through the server."""

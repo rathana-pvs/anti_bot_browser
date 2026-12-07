@@ -572,15 +572,36 @@ export async function syncCentralSource(id: string): Promise<CentralSyncResult> 
   return res.json();
 }
 
-export type CentralLeaseResult = Omit<ProxyImportResult, 'skipped' | 'total'> & { requested: number; stopped: string | null };
+export type CentralLeaseResult = Omit<ProxyImportResult, 'skipped' | 'total'> & {
+  requested: number; stopped: string | null;
+  /** Picked names this source already has: they need no second lease. */
+  already?: string[];
+};
 
-/** Leases `count` new proxies from the central server into this source. Keeps what came if the server runs out. */
-export async function leaseCentralProxies(id: string, count: number, country?: string): Promise<CentralLeaseResult> {
+/** What to lease: `count` free names in `city` (auto mode), the picked `names`, or (servers without names) `count` of any `country`. */
+export type CentralLeaseRequest = { count?: number; city?: string; names?: string[]; country?: string };
+
+/** Leases new proxies from the central server into this source. Keeps what came if the server runs out; never another city. */
+export async function leaseCentralProxies(id: string, request: CentralLeaseRequest): Promise<CentralLeaseResult> {
   const res = await fetch(`${API_BASE}/proxies/sources/${encodeURIComponent(id)}/lease`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ count, ...(country ? { country } : {}) }),
+    body: JSON.stringify(request),
   });
   if (!res.ok) throw await apiError(res, 'Could not get proxies from the central server');
+  return res.json();
+}
+
+/** Cities where the central server has named proxies, and how many this user could take now. `named` is false for an older server without names. */
+export async function fetchCentralCities(): Promise<{ named: boolean; cities: { city: string; free: number }[] }> {
+  const res = await fetch(`${API_BASE}/central/cities`);
+  if (!res.ok) throw await apiError(res, 'Could not load cities from the central server');
+  return res.json();
+}
+
+/** Names this user could take now in a city, and the ones they hold. Never an IP. */
+export async function fetchCentralNames(city: string): Promise<{ name: string; city: string; yours: boolean; down: boolean }[]> {
+  const res = await fetch(`${API_BASE}/central/names?city=${encodeURIComponent(city)}`);
+  if (!res.ok) throw await apiError(res, 'Could not load names from the central server');
   return res.json();
 }
 

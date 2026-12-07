@@ -14,6 +14,9 @@ class FakeServer:
         self.free = 3
         self.calls = []
         self.token = None
+        # Named proxies: name -> (city, lease id holding it or None); names reported down.
+        self.named = {"NY-1": ("NY", None), "NY-2": ("NY", None), "LA-1": ("LA", None)}
+        self.down = set()
 
     def __call__(self, method, url, headers=None, json=None, timeout=None):
         path = url.split("://", 1)[1].split("/", 1)[1]
@@ -31,6 +34,31 @@ class FakeServer:
             return Response(200, {"user": {"id": 3, "name": "Alice"}, "device": {"id": 7, "name": "pc", "pc_id": "x"}})
         if path == "/api/proxies/leases" and method == "GET":
             return Response(200, [lease for lease in self.leases.values() if lease["state"] == "active"])
+        if path == "/api/proxies/cities":
+            return Response(200, [{"city": c, "free": sum(1 for n, (cc, holder) in self.named.items() if cc == c and not holder)}
+                                  for c in sorted({cc for cc, _ in self.named.values()})])
+        if path.startswith("/api/proxies/names"):
+            city = path.split("city=", 1)[1] if "city=" in path else None
+            return Response(200, [{"name": n, "city": cc, "yours": bool(holder), "down": n in self.down}
+                                  for n, (cc, holder) in self.named.items() if (city is None or cc == city)])
+        if path == "/api/proxies/leases" and method == "POST" and (json.get("city") or json.get("name")):
+            # Named mode: like the real server, never another city, and each auto lease gets a name not held yet.
+            if json.get("name"):
+                name = json["name"]
+                if name not in self.named:
+                    return Response(404, {"error": f"No proxy is named {name}"})
+            else:
+                name = next((n for n, (cc, holder) in self.named.items() if cc == json["city"] and not holder), None)
+                if not name:
+                    return Response(503, {"error": f"No free proxy in {json['city']}"})
+            lease_id = f"ls_lease{len(self.leases) + 1:08d}"
+            self.named[name] = (self.named[name][0], lease_id)
+            self.leases[lease_id] = {"id": lease_id, "state": "active", "device_id": 7, "profile_id": json["profile_id"],
+                                     "name": name, "city": self.named[name][0], "down": False, "country_code": "US",
+                                     "location": {"country_code": "US", "city": "New York", "timezone": "America/New_York"},
+                                     "proxy": {"type": "socks5", "host": "relay.example", "port": 1080,
+                                               "username": name, "password": f"secret-{lease_id}"}}
+            return Response(201, self.leases[lease_id])
         if path == "/api/proxies/leases" and method == "POST":
             if self.free == 0:
                 return Response(503, {"error": "No free proxy is available"})
@@ -254,3 +282,56 @@ def test_the_pc_reports_its_phones_accounts_and_lease_use(server, monkeypatch, t
     calls = len(server.calls)
     central_server.report_tick()
     assert len(server.calls) == calls
+
+
+def test_named_proxies_are_leased_by_city_or_name_and_shown_by_name(server):
+    central_server.connect("https://central.example", "en-good")
+    source = proxy_sources.create({"name": "Central", "provider": "central", "protocol": "socks5"})
+    assert central_server.cities() == {"named": True, "cities": [{"city": "LA", "free": 1}, {"city": "NY", "free": 2}]}
+    assert [n["name"] for n in central_server.names("ny")] == ["NY-1", "NY-2"]
+    with pytest.raises(central_server.CentralError, match="Choose a city"):
+        central_server.lease_proxies(source["id"], 1, city="New York")
+
+    # Auto mode: free names in NY only. Asking for more than NY has stops there; it never takes LA.
+    out = central_server.lease_proxies(source["id"], 3, city="ny")
+    assert (out["added"], out["stopped"]) == (2, "No free proxy in NY")
+    asked = [c[2] for c in server.calls if c[0] == "POST" and c[1] == "/api/proxies/leases"]
+    assert [a.get("city") for a in asked] == ["NY", "NY", "NY"] and not any(a.get("country") for a in asked)
+    pool = proxy_service.load_proxy_pool()
+    assert [(p["central_name"], p["central_city"], p["username"], p["central_down"]) for p in pool] == \
+        [("NY-1", "NY", "NY-1", False), ("NY-2", "NY", "NY-2", False)]
+    assert all(p.get("exit_ip") is None for p in pool), "the server hides the IP behind a name"
+    assert pool[0]["timezone"] == "America/New_York"
+
+    # Picking names: one already here needs no second lease; a new one is leased.
+    out = central_server.lease_proxies(source["id"], picked=["ny-1", "LA-1"])
+    assert (out["added"], out["already"], out["requested"]) == (1, ["NY-1"], 2)
+    assert [c[2].get("name") for c in server.calls if c[0] == "POST" and c[1] == "/api/proxies/leases"][-1] == "LA-1"
+    with pytest.raises(central_server.CentralError, match="Pick 1 to"):
+        central_server.lease_proxies(source["id"], picked=["New York 1"])
+
+    # The server reports NY-1 down: sync marks it, no new account joins, its accounts keep it. Back up: cleared.
+    first = proxy_service.assign_proxy_by_id("acc-1", pool[0]["id"])
+    lease = next(l for l in server.leases.values() if l["name"] == "NY-1")
+    lease["down"] = True
+    central_server.sync_source(source["id"])
+    entry = next(p for p in proxy_service.load_proxy_pool() if p["central_name"] == "NY-1")
+    assert entry["central_down"] and proxy_service.is_poor(entry) and "acc-1" in proxy_service.holders(entry)
+    with pytest.raises(ValueError, match="NY-1 is down"):
+        proxy_service.assign_proxy_by_id("acc-2", first["id"])
+    lease["down"] = False
+    central_server.sync_source(source["id"])
+    entry = next(p for p in proxy_service.load_proxy_pool() if p["central_name"] == "NY-1")
+    assert not entry["central_down"] and not proxy_service.is_poor(entry)
+
+
+def test_an_older_server_without_names_gets_the_country_form(server, monkeypatch):
+    central_server.connect("https://central.example", "en-good")
+    original = server.__call__
+
+    def old(method, url, **kw):
+        if "/api/proxies/cities" in url:
+            return Response(404, {"error": {"code": 404, "message": "No route"}})
+        return original(method, url, **kw)
+    monkeypatch.setattr(central_server.httpx, "request", old)
+    assert central_server.cities() == {"named": False, "cities": []}

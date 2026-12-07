@@ -273,8 +273,11 @@ def assign_proxy_by_id(profile_id: str, proxy_id: str, surface: str | None = Non
             raise ValueError(f"Proxy {selected.get('host')}:{selected.get('port')} was replaced at Webshare and no "
                              f"longer works. Change to {selected.get('replaced_by_address') or 'another proxy'} instead.")
         if selected.get("lease_ended") and profile_id not in holders(selected):
-            raise ValueError(f"The central server ended the lease on {selected.get('username')}, so it no longer works. "
-                             "Choose another proxy.")
+            raise ValueError(f"The central server ended the lease on {selected.get('central_name') or selected.get('username')}, "
+                             "so it no longer works. Choose another proxy.")
+        if selected.get("central_down") and profile_id not in holders(selected):
+            raise ValueError(f"{selected.get('central_name') or 'This proxy'} is down on the central server right now. "
+                             "Choose another proxy, or sync later.")
         if surface and profile_id not in holders(selected) and not proxy_sources.allowed_on(selected, surface):
             raise ValueError(proxy_sources.surface_message(selected, surface))
         limit = account_limit()

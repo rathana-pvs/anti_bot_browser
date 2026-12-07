@@ -5,13 +5,19 @@ The server answers with a device token (`dv-…`), saved in `central_server.json
 only by this user and never returned by the local API except to set up Gemini (`gemini_token`).
 
 Leased proxies belong to a proxy source whose provider is `central`. Each lease becomes one pool
-entry: a SOCKS5 login on the server's relay (username = lease id, password = lease secret). The
-real proxy behind it stays on the server, which gives it to this user only. Many entries share the
-relay's host and port and differ by username, so entries are matched on host, port and username.
+entry: a SOCKS5 login on the server's relay. The server names its proxies by city, such as NY-2, and
+the login's username is that name (older leases use the lease id). The real proxy behind a name stays
+on the server, which may put a new one behind it while this PC is idle (when it dies); the name and
+login stay the same, so nothing changes here. Many entries share the relay's host and port and differ
+by username, so entries are matched on host, port and username.
 
-- `lease_proxies` asks for new leases (one per entry; accounts share entries by Accounts per proxy).
+- `cities` and `names` show what the server has free, by city code (NY) and by name (NY-2).
+- `lease_proxies` asks for new leases (one per entry; accounts share entries by Accounts per proxy):
+  any free names in a city (auto mode), the names picked, or, for servers without names, any proxy.
+  It never falls back to another city.
 - `sync_source` brings the pool in line with the server: entries whose lease ended are marked
-  `lease_ended` (Poor proxy, no new account joins), and active leases missing here are added back.
+  `lease_ended` (Poor proxy, no new account joins), names the server reports down are marked
+  `central_down` (no new account joins until it is back), and active leases missing here are added back.
 - Deleting an entry returns its lease to the server (`release_leases`).
 
 `report_inventory` tells the server about what uses its proxies: the accounts on a leased proxy with
@@ -26,6 +32,7 @@ import json
 import logging
 import os
 import platform
+import re
 import threading
 import time
 import uuid
@@ -41,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = 20
 MAX_LEASES_PER_REQUEST = 50
+CITY_CODE = re.compile(r"^[A-Z]{2,5}$")
+PROXY_NAME = re.compile(r"^[A-Z]{2,5}-[1-9]\d{0,5}$")
 STATE_FILE = DATA_DIR / "central_server.json"
 _lock = threading.RLock()
 
@@ -181,6 +190,12 @@ def _location(lease: dict) -> dict:
             if isinstance(checked, (int, float)) else None, "geo_last_error": None}
 
 
+def _name_fields(lease: dict) -> dict:
+    """The server's name for this proxy (NY-2), its city code, and whether it is down right now."""
+    return {"central_name": lease.get("name") or None, "central_city": lease.get("city") or None,
+            "central_down": bool(lease.get("down"))}
+
+
 def _entry(lease: dict, source_id: str) -> dict:
     proxy = lease.get("proxy") or {}
     if not proxy.get("host") or not proxy.get("port"):
@@ -191,7 +206,7 @@ def _entry(lease: dict, source_id: str) -> dict:
             "lease_id": lease["id"], "country_code": lease.get("country_code"),
             "assigned": False, "profile_id": None, "profile_ids": [], "latency_ms": None, "last_checked": None,
             "timezone": None, "country": None, "region": None, "city": None, "geo_source": "unknown",
-            **_location(lease)}
+            **_location(lease), **_name_fields(lease)}
 
 
 def _central_source(source_id: str) -> dict:
@@ -204,19 +219,66 @@ def _central_source(source_id: str) -> dict:
     return source
 
 
-def lease_proxies(source_id: str, count: int, country: str | None = None) -> dict:
-    """Asks the server for `count` new proxies and adds them to the source. Stops early, keeping what
-    it got, when the server has no more free proxies."""
+def cities() -> dict:
+    """Cities where the server has named proxies, with how many this user could take now:
+    {named, cities: [{city, free}]}. `named` is false for an older server that has no names at all."""
+    try:
+        out = _request("GET", "/api/proxies/cities")
+    except CentralError as exc:
+        if exc.status == 404:
+            return {"named": False, "cities": []}
+        raise
+    listed = [c for c in out if isinstance(c, dict) and isinstance(c.get("city"), str)] if isinstance(out, list) else []
+    return {"named": True, "cities": listed}
+
+
+def names(city: str | None = None) -> list[dict]:
+    """Names this user could take now, and the ones they hold: [{name, city, yours, down}]. Never an IP."""
+    city = _city_code(city) if city else None
+    out = _request("GET", "/api/proxies/names" + (f"?city={city}" if city else ""))
+    return [n for n in out if isinstance(n, dict) and isinstance(n.get("name"), str)] if isinstance(out, list) else []
+
+
+def _city_code(value: str | None) -> str:
+    code = (value or "").strip().upper()
+    if not CITY_CODE.match(code):
+        raise CentralError("Choose a city, such as NY.")
+    return code
+
+
+def lease_proxies(source_id: str, count: int | None = None, country: str | None = None,
+                  city: str | None = None, picked: list[str] | None = None) -> dict:
+    """Asks the server for new proxies and adds them to the source: `count` free names in `city` (auto mode),
+    the names in `picked`, or (servers without names) `count` proxies of any city or of `country`.
+    Stops early, keeping what it got, when the server has no more; never takes another city instead."""
     from backend.services import proxy_service
     _central_source(source_id)
-    if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= MAX_LEASES_PER_REQUEST:
-        raise CentralError(f"Ask for 1 to {MAX_LEASES_PER_REQUEST} proxies at a time.")
-    country = (country or "").strip().upper() or None
-    if country and (len(country) != 2 or not country.isalpha()):
-        raise CentralError("Use a two-letter country code, such as US or DE.")
+    requests: list[dict]
+    already: list[str] = []
+    if picked:
+        wanted = list(dict.fromkeys((n or "").strip().upper() for n in picked))
+        if len(wanted) > MAX_LEASES_PER_REQUEST or not all(PROXY_NAME.match(n) for n in wanted):
+            raise CentralError(f"Pick 1 to {MAX_LEASES_PER_REQUEST} names, such as NY-2.")
+        # A name already in this source needs no second entry: its accounts share it by Accounts per proxy.
+        here = {p.get("central_name") for p in proxy_service.load_proxy_pool()
+                if p.get("source_id") == source_id and not p.get("lease_ended")}
+        already = [n for n in wanted if n in here]
+        requests = [{"name": n} for n in wanted if n not in here]
+        if not requests:
+            return {"added": 0, "added_ids": [], "requested": len(wanted), "stopped": None, "already": already}
+    else:
+        if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= MAX_LEASES_PER_REQUEST:
+            raise CentralError(f"Ask for 1 to {MAX_LEASES_PER_REQUEST} proxies at a time.")
+        if city:
+            requests = [{"city": _city_code(city)}] * count
+        else:
+            country = (country or "").strip().upper() or None
+            if country and (len(country) != 2 or not country.isalpha()):
+                raise CentralError("Use a two-letter country code, such as US or DE.")
+            requests = [{"country": country} if country else {}] * count
     added, stopped = [], None
-    for _ in range(count):
-        body = {"profile_id": f"slot-{uuid.uuid4().hex[:12]}", **({"country": country} if country else {})}
+    for ask in requests:
+        body = {"profile_id": f"slot-{uuid.uuid4().hex[:12]}", **ask}
         try:
             lease = _request("POST", "/api/proxies/leases", json_body=body)
         except CentralError as exc:
@@ -239,7 +301,8 @@ def lease_proxies(source_id: str, count: int, country: str | None = None) -> dic
         pool.extend(added)
         proxy_service.save_proxy_pool(pool)
     try_report_inventory()
-    return {"added": len(added), "added_ids": [e["id"] for e in added], "requested": count, "stopped": stopped}
+    return {"added": len(added), "added_ids": [e["id"] for e in added], "requested": len(requests) + len(already),
+            "stopped": stopped, "already": already}
 
 
 def sync_source(source_id: str) -> dict:
@@ -261,6 +324,7 @@ def sync_source(source_id: str) -> dict:
             if proxy["lease_id"] in active:
                 if proxy.pop("lease_ended", None):
                     restored += 1
+                proxy.update(_name_fields(active[proxy["lease_id"]]))
                 if proxy.get("geo_source") in (None, "", "unknown"):
                     proxy.update(_location(active[proxy["lease_id"]]))
             elif not proxy.get("lease_ended"):

@@ -274,8 +274,11 @@ def _central_status(exc: central_server.CentralError) -> int:
 
 class LeaseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    count: int = Field(ge=1, le=central_server.MAX_LEASES_PER_REQUEST)
+    # Auto mode: `count` free names in `city`. Picked: the `names`. Servers without names: `count`, `country?`.
+    count: int | None = Field(default=None, ge=1, le=central_server.MAX_LEASES_PER_REQUEST)
     country: str | None = Field(default=None, max_length=2)
+    city: str | None = Field(default=None, max_length=5)
+    names: list[str] | None = Field(default=None, max_length=central_server.MAX_LEASES_PER_REQUEST)
 
 
 @router.post("/sources/{source_id}/lease")
@@ -284,7 +287,8 @@ def lease_central_proxies(source_id: str, request: LeaseRequest):
     if proxy_check.runner.status().get("state") == "running":
         raise HTTPException(status_code=409, detail="Wait for the proxy check to finish first.")
     try:
-        return _with_status(central_server.lease_proxies(source_id, request.count, request.country))
+        return _with_status(central_server.lease_proxies(source_id, request.count, request.country,
+                                                          city=request.city, picked=request.names))
     except central_server.CentralError as exc:
         raise HTTPException(status_code=_central_status(exc), detail=str(exc)) from exc
 
