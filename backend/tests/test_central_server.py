@@ -335,3 +335,22 @@ def test_an_older_server_without_names_gets_the_country_form(server, monkeypatch
         return original(method, url, **kw)
     monkeypatch.setattr(central_server.httpx, "request", old)
     assert central_server.cities() == {"named": False, "cities": []}
+
+
+def test_a_change_to_the_pool_is_reported_soon_in_one_report(server, monkeypatch):
+    import threading
+    real = central_server._real_report_soon  # conftest switches report_soon off for every test
+    central_server.connect("https://central.example", "en-good")
+    source = proxy_sources.create({"name": "Central", "provider": "central", "protocol": "socks5"})
+    central_server.lease_proxies(source["id"], 2)
+    sent = threading.Event()
+    reports = []
+    monkeypatch.setattr(central_server, "try_report_inventory", lambda: (reports.append(1), sent.set()))
+    for _ in range(3):
+        real(0.05)
+    assert sent.wait(2) and len(reports) == 1, "three quick changes make one report"
+    central_server.disconnect()
+    reports.clear()
+    real(0.01)
+    threading.Event().wait(0.1)
+    assert reports == [], "not connected: nothing is scheduled"

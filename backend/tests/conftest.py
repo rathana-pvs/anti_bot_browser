@@ -18,6 +18,14 @@ def reset_process_lifecycle_state(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_delayed_central_reports(monkeypatch):
+    """Saving the proxy pool schedules a report to the central server. Tests never send one later, from a
+    timer, to whatever server this machine's own data/central_server.json points at."""
+    from backend.services import central_server
+    monkeypatch.setattr(central_server, "report_soon", lambda delay=None: None)
+
+
+@pytest.fixture(autouse=True)
 def reset_gemini_key_pool():
     """Gemini key rests live in memory; a key limited in one test must not rest in the next."""
     from backend.services.ai.key_pool import POOL

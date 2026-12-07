@@ -23,7 +23,8 @@ by username, so entries are matched on host, port and username.
 `report_inventory` tells the server about what uses its proxies: the accounts on a leased proxy with
 their health stage, the phones they run on (by a hash of the serial, never the serial) and whether each
 is connected, and which accounts use each lease. Accounts on other proxies are not reported. It runs
-after connecting, leasing and syncing, and every few minutes while connected (`report_tick`).
+after connecting, leasing and syncing, a few seconds after any change to the proxy pool (an account
+deleted, cleaned or moved: `report_soon`), and every few minutes while connected (`report_tick`).
 """
 from __future__ import annotations
 
@@ -498,6 +499,28 @@ def try_report_inventory() -> bool:
     except Exception:  # noqa: BLE001 - a broken report must not break leasing or the scheduler
         logger.exception("central_inventory_report_failed")
     return False
+
+
+REPORT_SOON_SECONDS = 3
+_soon_lock = threading.Lock()
+_soon_timer: threading.Timer | None = None
+
+
+def report_soon(delay: float | None = None) -> None:
+    """After the proxy pool changed: report once things settle, so the server stops showing accounts that
+    were deleted, cleaned or moved. Several changes in a row send one report."""
+    global _soon_timer
+    if not _read().get("token"):
+        return
+    with _soon_lock:
+        if _soon_timer:
+            _soon_timer.cancel()
+        _soon_timer = threading.Timer(REPORT_SOON_SECONDS if delay is None else delay, try_report_inventory)
+        _soon_timer.daemon = True
+        _soon_timer.start()
+
+
+_real_report_soon = report_soon  # tests switch report_soon off; this keeps the real one reachable
 
 
 def report_tick() -> None:

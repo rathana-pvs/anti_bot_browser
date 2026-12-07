@@ -79,6 +79,13 @@ def save_proxy_pool(pool: list, *, raise_errors: bool = False):
         if raise_errors:
             raise
         print(f"Error saving proxy pool: {err}")
+        return
+    # Accounts on central server proxies changed, maybe: tell the server soon (no-op when not connected).
+    try:
+        from backend.services import central_server
+        central_server.report_soon()
+    except Exception:  # noqa: BLE001 - the report is best effort and must never break a save
+        pass
 
 def import_proxies_from_text(text: str, source_id: str | None = None) -> dict:
     """Adds each new `host:port[:user:pass]` line to the source (the first source when None).
