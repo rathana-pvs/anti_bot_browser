@@ -252,6 +252,20 @@ class FacebookPageInfoTask(BaseTask):
         self.human.move_to(int(width * 0.58), int(height * 0.57))
         time.sleep(0.2)
 
+    def settled(self, found: dict, label: str) -> dict:
+        """`found` once the window around it has stopped moving: the picture dialog loads its photo
+        grid after the Upload button, and a click into the shift opens an old photo instead."""
+        for _ in range(5):
+            time.sleep(1.2)
+            again = [item for item in self.items() if label.casefold() in _norm(item["text"])]
+            if not again:
+                return found
+            moved = min(again, key=lambda item: abs(item["center"][1] - found["center"][1]))
+            if abs(moved["center"][0] - found["center"][0]) < 6 and abs(moved["center"][1] - found["center"][1]) < 6:
+                return moved
+            found = moved
+        return found
+
     def wait_heading(self, heading: str, timeout: float) -> list[dict]:
         deadline = time.time() + timeout
         items = self.items()
@@ -365,11 +379,11 @@ class FacebookPageInfoTask(BaseTask):
 
     def discard_prompt(self) -> None:
         """Facebook asks before dropping a photo just chosen: discard it."""
-        for item in self.items():
-            if _norm(item["text"]) in ("discard", "discard changes", "leave"):
-                self.click(item)
-                time.sleep(1.5)
-                return
+        # The button, not the prompt's title "Discard Changes", which is read first.
+        buttons = [item for item in self.items() if _norm(item["text"]) in ("discard", "leave")]
+        if buttons:
+            self.click(max(buttons, key=lambda item: item["center"][1]))
+            time.sleep(1.5)
 
     # --- text fields --------------------------------------------------------------------------
     def fill_text(self, field: str, value: str) -> str:
@@ -492,6 +506,7 @@ class FacebookPageInfoTask(BaseTask):
         choose, _ = self.wait_for(("Choose profile picture",), EDITOR_WAIT_S)
         self.click(choose)
         upload, _ = self.wait_for(("Upload photo",), EDITOR_WAIT_S, exact=False)
+        upload = self.settled(upload, "Upload photo")
         self.click(upload)
         self.attach(path)
         _, items = self.wait_for(("Save",), 30)
@@ -570,6 +585,7 @@ class FacebookPageInfoTask(BaseTask):
                 self.capture_evidence(f"page_info_{field}", error_code=f"{field}_failed")
                 self.human.key_press("Escape", check=False)
                 time.sleep(1.0)
+                self.discard_prompt()  # "Discard Changes?" would cover the next field's screen
             except Exception as failure:  # one field's surprise should not lose the others
                 outcome = f"failed: {type(failure).__name__}: {str(failure)[:180]}"
                 self.capture_evidence(f"page_info_{field}", error_code=f"{field}_error")

@@ -9,9 +9,10 @@ import numpy as np
 
 
 def default_profile_picture(image: np.ndarray, centre: tuple[float, float], radius: float) -> bool:
-    """Facebook's own picture: one letter on a flat coloured circle. Most of the circle is one colour,
-    nearly all the rest is the letter's, and that colour is not grey: a picture still loading draws a
-    flat grey circle first, and a real photo or logo spreads over many colours."""
+    """Facebook's own picture: one letter on a flat circle. Most of the circle is one colour and nearly
+    all the rest is the letter's; a real photo or logo spreads over many colours. The circle is often
+    coloured, sometimes grey with a dark letter; a picture still loading draws a flat grey circle
+    with no letter, which is not a default."""
     x, y, r = int(centre[0]), int(centre[1]), int(radius)
     crop = image[max(0, y - r):y + r, max(0, x - r):x + r]
     if crop.size == 0:
@@ -27,9 +28,16 @@ def default_profile_picture(image: np.ndarray, centre: tuple[float, float], radi
     shares = counts[order] / len(keys)
     if shares[0] < 0.55 or shares[:2].sum() < 0.9:
         return False
-    top = values[order[0]]
-    channels = np.array([top // 10000, top // 100 % 100, top % 100]) * 24
-    return int(channels.max() - channels.min()) > 30
+    def colour(key):
+        return np.array([key // 10000, key // 100 % 100, key % 100]) * 24
+    main = colour(values[order[0]])
+    if int(main.max() - main.min()) > 30:
+        return True
+    # A grey circle: Facebook's grey default when it carries a clearly darker letter; a picture
+    # still loading is flat grey with no letter on it.
+    if len(order) < 2 or shares[1] < 0.06:
+        return False
+    return abs(float(main.mean()) - float(colour(values[order[1]]).mean())) > 40
 
 
 def default_cover(image: np.ndarray, box: tuple[int, int, int, int]) -> bool:

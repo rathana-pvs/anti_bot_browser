@@ -90,3 +90,23 @@ def test_an_intro_bio_editor_already_open_is_used():
     assert open_editor(items, head, "Introduce yourself", 806)["center"] == (907, 1057)
     filled = items[:3] + [line("Your daily source for news.", 960, 1057, 200)]
     assert open_editor(filled, head, "Introduce yourself", 806) is None
+
+
+def _circle(fill, letter=None, noise=False):
+    import cv2
+    import numpy as np
+    image = np.full((240, 240, 3), 255, np.uint8)
+    cv2.circle(image, (120, 120), 100, fill, -1)
+    if letter is not None:
+        cv2.putText(image, "O", (62, 160), cv2.FONT_HERSHEY_SIMPLEX, 4, letter, 22)
+    if noise:
+        image = np.random.default_rng(1).integers(0, 255, image.shape, dtype=np.uint8)
+    return image
+
+
+def test_default_pictures_grey_or_coloured_but_not_a_loading_circle():
+    from engine.page_pictures import default_profile_picture
+    assert default_profile_picture(_circle((120, 120, 120), (48, 48, 30)), (120, 120), 90)   # grey "O"
+    assert default_profile_picture(_circle((210, 150, 210)), (120, 120), 90)                  # coloured
+    assert not default_profile_picture(_circle((230, 230, 230)), (120, 120), 90)              # loading
+    assert not default_profile_picture(_circle((0, 0, 0), noise=True), (120, 120), 90)        # a photo
