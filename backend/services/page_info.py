@@ -57,6 +57,8 @@ DEFAULT_KIT = {
     "cover_folder": "",
     "topic": "usa_world",
     "fields": {field: True for field in FIELDS},
+    # Off: fill only what is empty on the Page. On: replace every chosen field with the plan's value.
+    "overwrite": False,
 }
 
 _lock = threading.Lock()
@@ -115,7 +117,8 @@ def clean_kit(value: dict) -> dict:
         if folder and not Path(folder).expanduser().is_dir():
             raise ValueError(f"Folder not found: {folder}")
         folders[key] = str(Path(folder).expanduser()) if folder else ""
-    return {"websites": websites, **folders, "topic": topic, "fields": fields}
+    return {"websites": websites, **folders, "topic": topic, "fields": fields,
+            "overwrite": value.get("overwrite") is True}
 
 
 def load_kit() -> dict:
@@ -125,6 +128,7 @@ def load_kit() -> dict:
         return json.loads(json.dumps(DEFAULT_KIT))
     kit = {**json.loads(json.dumps(DEFAULT_KIT)), **(saved if isinstance(saved, dict) else {})}
     kit["fields"] = {field: bool((kit.get("fields") or {}).get(field, True)) for field in FIELDS}
+    kit["overwrite"] = kit.get("overwrite") is True
     return kit
 
 
@@ -379,7 +383,7 @@ def edit_plan(profile_id: str, changes: dict) -> dict:
     return _save_plan(profile_id, record)
 
 
-DONE = ("filled", "already_set")
+DONE = ("filled", "already_set", "replaced")
 
 
 def done_fields(record: dict) -> set[str]:
@@ -388,10 +392,11 @@ def done_fields(record: dict) -> set[str]:
     return {field for field, outcome in results.items() if outcome in DONE}
 
 
-def runnable(record: dict) -> dict:
-    """What the runner gets: the chosen fields that have a value and are not done yet."""
+def runnable(record: dict, overwrite: bool = False) -> dict:
+    """What the runner gets: the chosen fields that have a value and are not done yet; with
+    `overwrite`, every chosen field, since each one is replaced."""
     plan, fields = record["plan"], record["fields"]
-    done = done_fields(record)
+    done = set() if overwrite else done_fields(record)
     address = plan.get("address") or {}
     values = {
         "bio": plan.get("bio"), "website": plan.get("website"), "email": plan.get("email"),
@@ -514,9 +519,12 @@ def runner_plan_file(profile_id: str, execution_id: str) -> Path:
     record = load_plan(profile_id)
     if not record:
         raise ValueError("This account has no Page info plan.")
-    values = runnable(record)
+    overwrite = load_kit()["overwrite"]
+    values = runnable(record, overwrite)
     if not is_phone_account(_config(profile_id)):
         values = _share_photos(values, execution_id)
+    if overwrite:
+        values["overwrite"] = True  # not a field: the runners only read fields by name
     folder = PROFILES_DIR / profile_id / "automation_evidence" / execution_id
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "page_info_plan.json"
@@ -531,9 +539,8 @@ def record_result(profile_id: str, execution_id: str, status: str, result: dict 
         record = load_plan(profile_id)
         if not record:
             return
-        # A run skips fields that are done, so keep their earlier outcome beside this run's.
-        earlier = (record.get("last_run") or {}).get("fields") or {}
-        fields = {name: outcome for name, outcome in earlier.items() if outcome in DONE}
+        # A run skips fields that are done, so keep each field's latest outcome beside this run's.
+        fields = dict((record.get("last_run") or {}).get("fields") or {})
         fields.update((result or {}).get("fields") or {})
         if status == "completed":
             chosen = [name for name in FIELDS if (record.get("fields") or {}).get(name, True)]

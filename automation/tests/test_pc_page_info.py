@@ -110,3 +110,57 @@ def test_default_pictures_grey_or_coloured_but_not_a_loading_circle():
     assert default_profile_picture(_circle((210, 150, 210)), (120, 120), 90)                  # coloured
     assert not default_profile_picture(_circle((230, 230, 230)), (120, 120), 90)              # loading
     assert not default_profile_picture(_circle((0, 0, 0), noise=True), (120, 120), 90)        # a photo
+
+
+def test_overwrite_reads_a_filled_row_and_compares_it_with_the_plan():
+    from tasks.facebook_page_info import editor_value, heading_of, row_value, same_value
+    contact = [line("Phone", 868, 235, 60), line("+1 212-555-0184", 952, 279, 120), line("Mobile", 912, 298, 40),
+               line("Email", 865, 342, 50), line("paragon@globdot.com", 970, 386, 150), line("Email", 909, 405, 30)]
+    head = heading_of(contact, "Email", 806)
+    assert row_value(contact, head, 806, "email")["text"] == "paragon@globdot.com"
+    assert same_value("email", "Paragon@GlobDot.com", "paragon@globdot.com")
+    assert not same_value("email", "paragon@globdot.com", "news@globdot.com")
+    phone = heading_of(contact, "Phone", 806)
+    assert row_value(contact, phone, 806, "phone")["text"] == "+1 212-555-0184"
+    assert same_value("phone", "+1 212-555-0184", "+1 212-555-0184")
+    assert not same_value("phone", "+1 212-555-0184", "+1 916-555-0176")
+    editor = contact + [line("US +1", 880, 300, 50), line("212-555-0184", 1000, 300, 110)]
+    assert editor_value(editor, phone, "+1 212-555-0184", "phone")["center"] == (1000, 300)
+
+
+def test_the_intro_bio_is_read_under_its_audience_and_label():
+    from tasks.facebook_page_info import heading_of, row_value, same_value
+    head = line("Bio", 856, 935, 30)
+    intro = [head, line("Public", 893, 979, 60), line("Edit bio", 870, 1014, 60),
+             line("Your daily source for breaking news and top", 1000, 1057, 300)]
+    shown = row_value(intro, heading_of(intro, "Bio", 806), 806, "bio")["text"]
+    assert shown.startswith("Your daily source")
+    assert same_value("bio", shown, "Your daily source for breaking news and top stories across the US.")
+    assert not same_value("bio", shown, "Get the latest updates on politics.")
+
+
+def test_a_filled_bio_box_is_not_an_empty_editor_and_its_old_text_is_found():
+    from tasks.facebook_page_info import editor_value, open_editor, row_value
+    head = line("Bio", 854, 148, 40)
+    box = [head, line("Public", 883, 192, 80), line("Edit bio", 869, 228, 68),
+           {"text": "Introduce yourself", "center": (906, 270), "bounds": (855, 258, 958, 283)},
+           {"text": "Your daily source for breaking national news and top stories from across the United States. Follow us to stay",
+            "center": (1241, 292), "bounds": (856, 282, 1627, 303)},
+           {"text": "informed on what matters most.", "center": (971, 312), "bounds": (856, 301, 1086, 324)},
+           line("Cancel", 1589, 397, 58), line("Save", 1663, 398, 40)]
+    assert open_editor(box, head, "Introduce yourself", 806) is None
+    assert row_value(box, head, 806, "bio")["text"].startswith("Your daily source")
+    old = "Your daily source for breaking national news and top stories from across the United States. Follow us to stay informed on what matters most."
+    assert editor_value(box, head, old, "bio")["center"] == (1241, 292)
+
+
+def test_a_misread_bio_still_counts_as_the_same_and_its_box_is_found_by_its_label():
+    from tasks.facebook_page_info import editor_value, same_value
+    old = "Your daily source for breaking national news and top stories from across the United States."
+    assert same_value("bio", "Yr daiy surc or breakng natnal news and to stores fromacros", old)
+    assert not same_value("bio", "Yr daiy surc or breakng natnal news and to stores fromacros",
+                          "Trusted news from across the United States, updated throughout the day.")
+    head = line("Bio", 854, 148, 40)
+    box = [head, {"text": "Introduce yourself", "center": (906, 270), "bounds": (855, 258, 958, 283)},
+           {"text": "Your daily source for breaking national news", "center": (1100, 292), "bounds": (856, 282, 1344, 303)}]
+    assert editor_value(box, head, "Yr daiy surc or breakng", "bio")["center"] == (1100, 292)

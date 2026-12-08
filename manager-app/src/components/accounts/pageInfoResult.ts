@@ -3,6 +3,7 @@
 
 export interface RunGroups<F extends string> {
   filled: F[];
+  replaced: F[];
   alreadySet: F[];
   missing: { field: F; reason: string }[];
 }
@@ -18,18 +19,19 @@ export function missingReason(outcome: string): string {
 }
 
 export function groupRun<F extends string>(order: readonly F[], fields: Partial<Record<F, string>>): RunGroups<F> {
-  const groups: RunGroups<F> = { filled: [], alreadySet: [], missing: [] };
+  const groups: RunGroups<F> = { filled: [], replaced: [], alreadySet: [], missing: [] };
   for (const field of order) {
     const outcome = fields[field];
     if (!outcome) continue;
     if (outcome === 'filled') groups.filled.push(field);
+    else if (outcome === 'replaced') groups.replaced.push(field);
     else if (outcome === 'already_set') groups.alreadySet.push(field);
     else if (outcome !== 'would_fill') groups.missing.push({ field, reason: missingReason(outcome) });
   }
   return groups;
 }
 
-const DONE = ['filled', 'already_set'];
+const DONE = ['filled', 'already_set', 'replaced'];
 
 /** A field every chosen Page already has (an earlier run filled it or found it set); false when no
  * Page is chosen or one of them has no run yet. */

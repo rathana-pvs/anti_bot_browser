@@ -41,3 +41,9 @@ test('a field is done only when every chosen Page has it', () => {
   assert.equal(doneOnAll('bio', [{ bio: 'filled' }, undefined]), false);
   assert.equal(doneOnAll('bio', []), false);
 });
+
+test('replaced fields are their own group and count as done', () => {
+  const groups = groupRun(ORDER, { bio: 'replaced', email: 'already_set' });
+  assert.deepEqual(groups.replaced, ['bio']);
+  assert.equal(exports.doneOnAll('bio', [{ bio: 'replaced' }]), true);
+});

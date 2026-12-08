@@ -17,6 +17,8 @@ export interface PageInfoKit {
   cover_folder: string;
   topic: PageTopic;
   fields: Record<PageField, boolean>;
+  /** Off (default): fill only what is empty. On: replace every chosen field with the plan's value. */
+  overwrite?: boolean;
   /** Read only: photos in each folder, and how many no account has yet. */
   profile_photos?: { total: number; unused: number };
   cover_photos?: { total: number; unused: number };

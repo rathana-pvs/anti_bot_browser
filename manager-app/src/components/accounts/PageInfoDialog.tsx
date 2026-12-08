@@ -34,9 +34,10 @@ const names = (fields: PageField[]) => fields.map(f => FIELD_LABEL[f]).join(', '
 
 /** The last run in one line: filled, already set, and (in red) still missing. */
 function RunSummary({ record }: { record: PagePlan }) {
-  const { filled, alreadySet, missing } = groupRun(PAGE_FIELDS, record.last_run?.fields ?? {});
+  const { filled, replaced, alreadySet, missing } = groupRun(PAGE_FIELDS, record.last_run?.fields ?? {});
   const parts = [
     filled.length > 0 && <span key="f" className="text-emerald-300/90">Filled: {names(filled)}</span>,
+    replaced.length > 0 && <span key="r" className="text-sky-300/90">Replaced: {names(replaced)}</span>,
     alreadySet.length > 0 && <span key="a" className="text-zinc-400">Already set: {names(alreadySet)}</span>,
     missing.length > 0 && <span key="m" className="text-red-300">Missing: {names(missing.map(m => m.field))}</span>,
   ].filter(Boolean) as React.ReactElement[];
@@ -99,6 +100,8 @@ export const PageInfoDialog: React.FC<{ profiles: Profile[]; onClose: () => void
   });
 
   const run = () => act('running', async () => {
+    // The run reads the saved settings (Overwrite, the ticked fields): save what is on screen first.
+    if (!await saveKit()) return;
     const ready = ids.filter(id => plans[id]?.plan);
     const result = await runPageInfo(ready);
     setErrors(result.errors);
@@ -156,17 +159,23 @@ export const PageInfoDialog: React.FC<{ profiles: Profile[]; onClose: () => void
                 <span className="text-zinc-300">Fill</span>
                 <div className="grid grid-cols-2 gap-1.5">
                   {PAGE_FIELDS.map(field => {
-                    // Done on every chosen Page: the run skips it, so it shows unticked.
-                    const done = doneOnAll(field, phones.map(p => plans[p.id]?.last_run?.fields));
+                    // Done on every chosen Page: the run skips it, so it shows unticked (unless overwriting).
+                    const done = !kit.overwrite && doneOnAll(field, phones.map(p => plans[p.id]?.last_run?.fields));
                     return <label key={field} className={`flex items-center gap-2 ${done ? 'text-zinc-500' : 'text-zinc-300'}`}>
                       <Checkbox checked={kit.fields[field] && !done} disabled={done} onCheckedChange={on => setField(field, on)} ariaLabel={FIELD_LABEL[field]} />
                       {FIELD_LABEL[field]}{done && <span className="text-[11px] text-emerald-400/80">done</span>}
                     </label>;
                   })}
                 </div>
+                <label className="flex items-center gap-2 pt-1 text-zinc-300">
+                  <Checkbox checked={!!kit.overwrite} onCheckedChange={on => setKit({ ...kit, overwrite: on })} ariaLabel="Overwrite" />
+                  Overwrite<span className="text-[11px] text-zinc-500">replace what is already on the Page</span>
+                </label>
               </div>
             </div>
-            <p className="text-[11px] text-zinc-500">The address is in or near the city of each account's proxy exit. A US Page's phone is that city's area code with a 555-01xx number, a range kept for fiction that no real line uses; Pages outside the US get no phone. Only empty fields are filled; nothing already on a Page is replaced, and a field a run already filled or found set is not checked again.</p>
+            <p className="text-[11px] text-zinc-500">The address is in or near the city of each account's proxy exit. A US Page's phone is that city's area code with a 555-01xx number, a range kept for fiction that no real line uses; Pages outside the US get no phone. {kit.overwrite
+              ? 'Overwrite is on: every ticked field is replaced with the plan, except one that already reads the same. On phone accounts only empty fields are filled for now.'
+              : "Only empty fields are filled; nothing already on a Page is replaced, and a field a run already filled or found set is not checked again."}</p>
           </section>}
 
           {kit && <section className="overflow-hidden rounded-lg border border-zinc-800">

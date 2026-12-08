@@ -89,7 +89,7 @@ async def run(request: RunRequest):
             errors[profile_id] = "Make a plan for this account first."
             continue
         try:
-            page_info.runnable(record)
+            page_info.runnable(record, page_info.load_kit()["overwrite"])
         except ValueError as error:
             errors[profile_id] = str(error)
             continue

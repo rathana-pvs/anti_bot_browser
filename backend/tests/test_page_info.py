@@ -220,3 +220,20 @@ def test_fields_already_done_are_skipped_and_kept_across_runs(world):
     record = page_info.make_plan("profile_001", object(), generate=fake_gemini())
     with pytest.raises(ValueError, match="already has every chosen field"):
         page_info.runnable(record)
+
+
+def test_overwrite_is_off_by_default_and_sends_every_chosen_field(world):
+    assert page_info.load_kit()["overwrite"] is False
+    page_info.make_plan("profile_001", object(), generate=fake_gemini())
+    page_info.record_result("profile_001", "exec_pageinfo_1", "completed", {"fields": {
+        field: "already_set" for field in page_info.FIELDS}})
+    record = page_info.load_plan("profile_001")
+    assert record["status"] == "done"
+    with pytest.raises(ValueError, match="already has every chosen field"):
+        page_info.runner_plan_file("profile_001", "exec_pageinfo_2")
+    page_info.save_kit({**page_info.load_kit(), "overwrite": True})
+    assert page_info.load_kit()["overwrite"] is True
+    values = json.loads(page_info.runner_plan_file("profile_001", "exec_pageinfo_3").read_text())
+    assert values["overwrite"] is True and {"bio", "email", "phone", "profile_photo"} <= set(values)
+    page_info.record_result("profile_001", "exec_pageinfo_3", "completed", {"fields": {"bio": "replaced"}})
+    assert page_info.load_plan("profile_001")["status"] == "done"

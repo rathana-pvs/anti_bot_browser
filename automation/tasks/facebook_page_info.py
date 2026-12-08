@@ -150,17 +150,81 @@ def about_tab(items: list[dict], panel_x: float) -> dict | None:
 
 
 def open_editor(items: list[dict], head: dict, placeholder: str, panel_x: float) -> dict | None:
-    """An editor box already open under the heading, still showing its placeholder."""
+    """An editor box already open under the heading and still empty: its placeholder with no text
+    under it. A filled box keeps the placeholder as a small label above its text."""
     found = [item for item in items if _norm(item["text"]) == _norm(placeholder) and item["center"][0] > panel_x
-             and ROW_BELOW[0] < item["center"][1] - head["center"][1] < 260]
+             and ROW_BELOW[0] < item["center"][1] - head["center"][1] < 260
+             and not any(other is not item and 0 < other["center"][1] - item["center"][1] < 40
+                         and abs(_left(other) - _left(item)) < 40 for other in items)]
     return min(found, key=lambda item: item["center"][1]) if found else None
 
 
-def cover_button(items: list[dict], name: dict) -> dict | None:
+PENCIL_X = 1682 / 1920  # of the screen width: a filled row's edit pencil, at the panel's right edge
+NOT_VALUES = {"public", "edit bio", "only me", "friends", "mobile", "email", "add bio", "introduce yourself"}
+
+
+def row_value(items: list[dict], head: dict, panel_x: float, field: str) -> dict | None:
+    """A filled row's value: the first line under the heading, past its icon, that is not a
+    caption or the audience button. The bio can sit lower, under "Public" and "Edit bio"."""
+    reach = 260 if field in OPENS_INLINE else ROW_BELOW[1]
+    found = [item for item in items if item is not head and item["center"][0] > panel_x
+             and item["center"][0] > head["center"][0] + ROW_INDENT
+             and ROW_BELOW[0] < item["center"][1] - head["center"][1] < reach
+             and _norm(item["text"]) not in NOT_VALUES and item["center"][0] < PENCIL_X * panel_x / PANEL_LEFT - 40]
+    return min(found, key=lambda item: item["center"][1]) if found else None
+
+
+def _digits(text: str) -> str:
+    return re.sub(r"\D", "", text)
+
+
+def same_value(field: str, shown: str, wanted: str) -> bool:
+    """Whether the Page already shows `wanted`: phones by their last ten digits, the bio by its
+    first line (a long bio wraps onto several), others exactly, ignoring case and spaces."""
+    if field == "phone":
+        return len(_digits(shown)) >= 7 and _digits(wanted)[-10:].endswith(_digits(shown)[-10:])
+    a, b = _norm(shown), _norm(wanted)
+    if field == "bio":
+        return a == b or (len(a) >= 20 and _close(a.rstrip(".…"), b[:len(a)]))
+    return a == b
+
+
+def _close(a: str, b: str) -> bool:
+    """Small OCR misreads ("Yr daiy surc" for "Your daily source") still count as the same text."""
+    from difflib import SequenceMatcher
+    return SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def editor_value(items: list[dict], head: dict, old: str, field: str) -> dict | None:
+    """The editor's input, still showing the old value."""
+    def matches(item):
+        if field == "phone":
+            return len(_digits(item["text"])) >= 7 and _digits(old).endswith(_digits(item["text"])[-7:])
+        if field == "bio":
+            # A long bio wraps at other points in the editor than on the page: match its start.
+            a, b = _norm(item["text"]), _norm(old)
+            return len(a) >= 15 and len(b) >= 15 and _close(a[:30], b[:30])
+        return _norm(item["text"]) == _norm(old)
+    if field in PLACEHOLDERS and field in OPENS_INLINE:
+        # The bio box: the line just under its "Introduce yourself" label.
+        labels = [item for item in items if _norm(item["text"]) == _norm(PLACEHOLDERS[field])
+                  and item["center"][1] > head["center"][1]]
+        for label in labels:
+            under = [item for item in items if item is not label and 0 < item["center"][1] - label["center"][1] < 40
+                     and abs(_left(item) - _left(label)) < 40]
+            if under:
+                return min(under, key=lambda item: item["center"][1])
+    found = [item for item in items if matches(item) and item["center"][1] > head["center"][1]]
+    if field == "bio":  # the editor's first line, not the page's own copy above it
+        return min(found, key=lambda item: item["center"][1]) if found else None
+    return max(found, key=lambda item: item["center"][1]) if found else None
+
+
+def cover_button(items: list[dict], name: dict, label: str = "Add cover photo") -> dict | None:
     """The "Add cover photo" button on the cover band, above the Page's name. The "Finish setting
     up your Page" card in the feed below has an "Add cover photo" line too, and it lingers after a
     cover is set."""
-    found = [item for item in items if _norm(item["text"]) == "add cover photo"
+    found = [item for item in items if _norm(item["text"]) == _norm(label)
              and item["center"][1] < name["center"][1]]
     return found[0] if found else None
 
@@ -199,6 +263,8 @@ class FacebookPageInfoTask(BaseTask):
         super().__init__(profile_id)
         self.values = values
         self.dry_run = dry_run
+        # Replace fields already on the Page with the plan's values (off: fill only empty ones).
+        self.overwrite = values.get("overwrite") is True
         self.profile_url = ""
 
     # --- reading ------------------------------------------------------------------------------
@@ -401,7 +467,7 @@ class FacebookPageInfoTask(BaseTask):
             # box): an empty one shows its placeholder; a filled one shows the value instead.
             box = open_editor(items, head, PLACEHOLDERS[field], self.panel_x) if field in OPENS_INLINE else None
             if box is None:
-                return "already_set"
+                return self.replace_text(field, value, items, head) if self.overwrite else "already_set"
         placeholder = [item for item in items if _norm(item["text"]) == _norm(PLACEHOLDERS[field])
                        and item["center"][1] > head["center"][1] + ROW_BELOW[0]]
         if placeholder:
@@ -420,6 +486,42 @@ class FacebookPageInfoTask(BaseTask):
             self.log("WARN", f"Page info {field}: still empty after saving")
             return "failed: still empty after saving"
         return "filled"
+
+    def replace_text(self, field: str, value: str, items: list[dict], head: dict) -> str:
+        """Overwrite: the row's value replaced by `value`, unless it already reads the same."""
+        section, heading, _ = SECTIONS[field]
+        current = row_value(items, head, self.panel_x, field)
+        if current is None:
+            raise StepFailed(f"could not read the {heading} row; screen shows {[i['text'] for i in items][:25]}")
+        if same_value(field, current["text"], value):
+            return "already_set"
+        self.log("INFO", f"Page info {field}: the Page shows {current['text'][:60]!r}; replacing it")
+        if field in OPENS_INLINE and any(_norm(i["text"]) == "edit bio" for i in items):
+            box = current  # the Intro's bio box is open already: its text is the field
+        else:
+            self.capture_evidence(f"page_info_{field}_before_edit", self._screen)
+            # The row's pencil, at the panel's right edge on the value's line.
+            self.click((self._screen.shape[1] * PENCIL_X, current["center"][1]))
+            _, items = self.wait_for(("Cancel",), EDITOR_WAIT_S)
+            box = editor_value(items, head, current["text"], field)
+            if box is None:
+                raise StepFailed(f"the {heading} editor did not show the old value {current['text'][:40]!r}; "
+                                 f"panel shows {[i['text'][:40] for i in items if i['center'][0] > self.panel_x][:20]}")
+        self.click(box)
+        time.sleep(0.3)
+        self.human.key_press("ctrl+a", clear_modifiers=True)
+        time.sleep(0.2)
+        text = national_number(value) if field == "phone" else value
+        self.type(text, prose=field == "bio")
+        time.sleep(0.8)
+        self.save(self.items(), head["center"][1])
+        items = self.open_section(section, heading)
+        head = heading_of(items, heading, self.panel_x)
+        now = row_value(items, head, self.panel_x, field) if head else None
+        if now is None or not same_value(field, now["text"], value):
+            self.log("WARN", f"Page info {field}: the new value did not show after saving")
+            return "failed: the new value did not show after saving"
+        return "replaced"
 
     def fill_bio(self, value: str) -> str:
         return self.fill_text("bio", value)
@@ -496,12 +598,13 @@ class FacebookPageInfoTask(BaseTask):
 
     def fill_profile_photo(self, path: str) -> str:
         default, centre = self.profile_state()
-        if not default:
+        if not default and not self.overwrite:
             return "already_set"
-        time.sleep(3.0)  # a picture still loading looks flat: judge the same view again
-        default, centre = self.profile_state(self.items())
-        if not default:
-            return "already_set"
+        if default:
+            time.sleep(3.0)  # a picture still loading looks flat: judge the same view again
+            default, centre = self.profile_state(self.items())
+            if not default and not self.overwrite:
+                return "already_set"
         self.click(centre)
         choose, _ = self.wait_for(("Choose profile picture",), EDITOR_WAIT_S)
         self.click(choose)
@@ -512,14 +615,20 @@ class FacebookPageInfoTask(BaseTask):
         _, items = self.wait_for(("Save",), 30)
         self.capture_evidence("page_info_profile_preview", self._screen)
         self.save(items, 0, PHOTO_SAVE_WAIT_S)
-        return "filled"
+        return "filled" if default else "replaced"
 
     def fill_cover_photo(self, path: str) -> str:
         on_profile = "sk=" not in (self.client.get_current_url() or "sk=")
         items = self.profile_top(reload=not on_profile)
         add = cover_button(items, self.page_name(items))
+        replacing = False
         if add is None:
-            return "already_set"
+            if not self.overwrite:
+                return "already_set"
+            add = cover_button(items, self.page_name(items), "Edit cover photo")
+            if add is None:
+                raise StepFailed("no Add or Edit cover photo button on the cover")
+            replacing = True
         self.click(add)
         upload, _ = self.wait_for(("Upload photo",), EDITOR_WAIT_S)
         self.click(upload)
@@ -532,7 +641,7 @@ class FacebookPageInfoTask(BaseTask):
             items = self.items()
             self.capture_evidence("page_info_cover_preview", self._screen)
             self.save(items, 0, PHOTO_SAVE_WAIT_S, button="Save changes")
-            return "filled"
+            return "replaced" if replacing else "filled"
         # The chooser window has the same title, so wait for the preview's Save button: a slow
         # upload keeps the chooser up with a spinner for a while.
         deadline = time.time() + PHOTO_SAVE_WAIT_S
@@ -546,7 +655,7 @@ class FacebookPageInfoTask(BaseTask):
         items = self.items()
         self.capture_evidence("page_info_cover_preview", self._screen)
         self.save(items, title["center"][1], PHOTO_SAVE_WAIT_S)
-        return "filled"
+        return "replaced" if replacing else "filled"
 
     def photos_still_empty(self, fields: list[str]) -> dict[str, bool]:
         """The photos just saved, judged again from one view of the profile's top."""
