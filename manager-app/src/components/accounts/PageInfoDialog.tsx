@@ -13,6 +13,7 @@ import { Input } from '../ui/Input';
 import { Select } from '../ui/Select';
 import { Textarea } from '../ui/Textarea';
 import { isAndroid } from './accountModel';
+import { groupRun } from './pageInfoResult';
 
 const TOPICS: { value: PageTopic; label: string }[] = [
   { value: 'usa_world', label: 'USA and world news' }, { value: 'usa', label: 'USA news' }, { value: 'world', label: 'World news' },
@@ -28,6 +29,19 @@ const STATUS: Record<PagePlan['status'], { label: string; tone: string }> = {
 };
 
 const fileName = (path?: string | null) => path ? path.split(/[\\/]/).pop() : '';
+
+const names = (fields: PageField[]) => fields.map(f => FIELD_LABEL[f]).join(', ');
+
+/** The last run in one line: filled, already set, and (in red) still missing. */
+function RunSummary({ record }: { record: PagePlan }) {
+  const { filled, alreadySet, missing } = groupRun(PAGE_FIELDS, record.last_run?.fields ?? {});
+  const parts = [
+    filled.length > 0 && <span key="f" className="text-emerald-300/90">Filled: {names(filled)}</span>,
+    alreadySet.length > 0 && <span key="a" className="text-zinc-400">Already set: {names(alreadySet)}</span>,
+    missing.length > 0 && <span key="m" className="text-red-300">Missing: {names(missing.map(m => m.field))}</span>,
+  ].filter(Boolean) as React.ReactElement[];
+  return <>{parts.flatMap((part, i) => i ? [<span key={`s${i}`} className="text-zinc-600"> · </span>, part] : [part])}</>;
+}
 
 /** Fill Page info: the saved kit, a plan for each chosen account (phone or PC), then one queued run each. */
 export const PageInfoDialog: React.FC<{ profiles: Profile[]; onClose: () => void; onQueued: (message: string) => void }> = ({ profiles, onClose, onQueued }) => {
@@ -165,6 +179,7 @@ export const PageInfoDialog: React.FC<{ profiles: Profile[]; onClose: () => void
                   <span className={`w-20 shrink-0 ${status.tone}`}>{status.label}</span>
                   <span className="min-w-0 flex-1 truncate text-zinc-500">
                     {errors[profile.id] ? <span className="text-red-300">{errors[profile.id]}</span>
+                      : record?.last_run?.fields && ['done', 'partial', 'failed'].includes(record.status) ? <RunSummary record={record} />
                       : plan ? [plan.website, plan.address?.city && `${plan.address.city}, ${plan.address.region}`, plan.bio].filter(Boolean).join(' · ') : 'Make a plan to see what will be filled.'}
                   </span>
                 </button>
@@ -218,8 +233,11 @@ function PlanEditor({ record, disabled, onSave }: { record: PagePlan; disabled: 
         Profile photo: {fileName(plan.profile_photo) || '—'} · Cover photo: {fileName(plan.cover_photo) || '—'}
         {record.location?.city && ` · Proxy exit: ${[record.location.city, record.location.region].filter(Boolean).join(', ')}`}
       </p>
-      {Object.keys(results).length > 0 && <p className="text-[11px] text-zinc-400">Last run: {PAGE_FIELDS.filter(f => results[f]).map(f =>
-        `${FIELD_LABEL[f]} ${results[f] === 'filled' ? 'filled' : results[f] === 'already_set' ? 'already set' : results[f]}`).join(' · ')}</p>}
+      {Object.keys(results).length > 0 && <div className="space-y-0.5 text-[11px]">
+        <p className="text-zinc-400">Last run{record.last_run?.at ? ` (${new Date(record.last_run.at).toLocaleString()})` : ''}: <RunSummary record={record} /></p>
+        {groupRun(PAGE_FIELDS, results).missing.map(({ field, reason }) =>
+          <p key={field} className="text-red-300/90">{FIELD_LABEL[field]}: {reason}</p>)}
+      </div>}
       <Button size="sm" variant="outline" disabled={disabled}
         onClick={() => onSave({ bio, website, email, phone, address: { street: city, city, region, zip } })}>Save changes</Button>
     </div>
