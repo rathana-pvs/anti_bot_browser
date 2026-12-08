@@ -10,6 +10,7 @@ the account and phone locks and has checked the account's network before startin
   phone_runner.py --serial S --user 11 --task get_ready     (setup: Facebook's first screens, no post)
   phone_runner.py --serial S --user 11 --task home_icon     (Facebook's icon put on the home screen)
   phone_runner.py --serial S --user 11 --task warming --profile ID --warming-options JSON
+  phone_runner.py --serial S --user 11 --task page_info --plan FILE   (fill the Page's empty About fields)
 """
 
 import argparse
@@ -29,6 +30,7 @@ from engine.runtime_paths import runtime_root  # noqa: E402
 from phone.device import PhoneDevice  # noqa: E402
 from phone.flows import PostItem  # noqa: E402
 from phone.job import run_comment, run_get_ready, run_home_icon, run_post, run_warming  # noqa: E402
+from phone.page_info import run_page_info  # noqa: E402
 from warming_options import normalize_warming_options  # noqa: E402
 
 
@@ -46,6 +48,9 @@ async def main(args) -> dict:
             return await run_get_ready(device, emit)
         if args.task == "home_icon":
             return await run_home_icon(device, emit)
+        if args.task == "page_info":
+            return await run_page_info(device, json.loads(Path(args.plan).read_text(encoding="utf-8")), emit,
+                                       dry_run=args.dry_run)
         if args.task == "warming":
             started = time.time()
             return await run_warming(device, normalize_warming_options(json.loads(args.warming_options)), emit,
@@ -63,7 +68,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Phone job runner")
     parser.add_argument("--serial", required=True)
     parser.add_argument("--user", type=int, required=True, help="Android user of the account")
-    parser.add_argument("--task", required=True, choices=["photo", "reel", "comment", "get_ready", "home_icon", "warming"])
+    parser.add_argument("--task", required=True, choices=["photo", "reel", "comment", "get_ready", "home_icon", "warming", "page_info"])
     parser.add_argument("--kind", choices=["photo", "reel"], default="photo", help="comment task: the post's kind")
     parser.add_argument("--media")
     parser.add_argument("--caption", default="")
@@ -72,10 +77,14 @@ if __name__ == "__main__":
     parser.add_argument("--comment-later", action="store_true", help="leave the first comment pending")
     parser.add_argument("--profile", default="", help="warming task: the account, to notice a request to stop")
     parser.add_argument("--warming-options", default="{}", help="warming task: JSON options")
+    parser.add_argument("--plan", help="page_info task: JSON file of the values to fill")
+    parser.add_argument("--dry-run", action="store_true", help="page_info task: every screen up to Save, nothing saved")
     parser.add_argument("--evidence-dir")
     options = parser.parse_args()
     if options.task in ("photo", "reel", "comment") and not options.caption:
         parser.error("--caption is required for photo, reel and comment tasks")
+    if options.task == "page_info" and not (options.plan and os.path.isfile(options.plan)):
+        parser.error("--plan must be an existing file for the page_info task")
     if options.task in ("photo", "reel") and not (options.media and os.path.isfile(options.media)):
         parser.error("--media must be an existing file for photo and reel tasks")
     if options.task == "comment" and not options.comment:

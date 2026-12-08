@@ -11,6 +11,8 @@ export interface WarmingOptions {
   max_seconds: number;
   /** Set by auto warming: a varied read-only visit instead of one feed scroll. */
   auto?: boolean;
+  /** Fill Page info: the Page's empty About fields and photos, not a warm-up. */
+  page_info?: boolean;
 }
 
 export interface AutomationLog {

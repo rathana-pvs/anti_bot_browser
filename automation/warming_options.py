@@ -15,6 +15,8 @@ DEFAULT_WARMING_OPTIONS = {
     "auto": False,
     # "Check now": open the account's own profile, verify the session and identity, stop.
     "check": False,
+    # "Fill Page info": open the Page's Edit Page screen and fill the empty fields from its saved plan.
+    "page_info": False,
 }
 
 
@@ -27,7 +29,7 @@ def normalize_warming_options(value=None):
     if unknown:
         raise ValueError(f"Unknown warming options: {', '.join(sorted(unknown))}")
     options = {**DEFAULT_WARMING_OPTIONS, **value}
-    for key in ("random_scrolls", "reread", "long_breaks", "cursor_movement", "return_to_top", "auto", "check"):
+    for key in ("random_scrolls", "reread", "long_breaks", "cursor_movement", "return_to_top", "auto", "check", "page_info"):
         if not isinstance(options[key], bool):
             raise ValueError(f"{key} must be a boolean")
     for key, lower, upper in (("min_scrolls", 1, 30), ("max_scrolls", 1, 30), ("max_seconds", 15, 900)):

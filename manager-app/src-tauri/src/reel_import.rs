@@ -235,3 +235,15 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+/// A folder on this computer, e.g. the photos Fill Page info picks from. Only its path is returned.
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, window: tauri::WebviewWindow, title: String) -> Result<Option<String>, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let title = if title.trim().is_empty() { "Choose a folder".to_string() } else { title.chars().take(80).collect() };
+    app.dialog().file().set_parent(&window).set_title(title)
+        .pick_folder(move |selection| { let _ = send.send(selection); });
+    let selection = receive.await.map_err(|_| "The folder picker closed unexpectedly.")?;
+    selection.map(|folder| folder.into_path().map(|path| path.to_string_lossy().into_owned())
+        .map_err(|_| "Choose a local folder.".to_string())).transpose()
+}

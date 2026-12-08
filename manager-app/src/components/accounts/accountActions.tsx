@@ -1,4 +1,4 @@
-import { Copy, Download, Eye, Eraser, Shuffle, FolderInput, FolderMinus, FolderPlus, Hand, ImagePlus, Pause, PencilLine, Play, Square, Trash2, ExternalLink } from 'lucide-react';
+import { Copy, Download, Eye, Eraser, Shuffle, FolderInput, FolderMinus, FolderPlus, Hand, ImagePlus, Pause, PencilLine, Play, Square, Trash2, ExternalLink, Wand2 } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import type { ActionMenuItem } from '../ui/ActionMenu';
 import { isAndroid, type AccountTab } from './accountModel';
@@ -28,6 +28,8 @@ export interface AccountHandlers {
   /** Copy files by hand to the account, starting with any files dropped on its screen: photos and
    * videos into a phone account's gallery, any file into a PC account's browser Downloads folder. */
   phoneFiles: (profile: Profile, files?: PhoneDrop[]) => void;
+  /** Phone accounts: fill the empty About fields and photos of their Facebook Pages. */
+  fillPageInfo: (profiles: Profile[]) => void;
   /** Phone accounts: wipe the Android user back to empty and delete the account. */
   cleanPhone: (profile: Profile) => Promise<boolean>;
 }
@@ -66,7 +68,10 @@ export function accountMenu(profile: Profile, handlers: AccountHandlers, { inclu
     items.push(
       ...(onScreen ? [{ label: 'Send files to phone…', icon: <ImagePlus className={icon} />, hint: 'Copy photos or videos into this account’s gallery, e.g. for a profile picture.',
         onSelect: () => handlers.phoneFiles(profile), divider: includeOpen }] : []),
-      { ...changeProxyItem(profile, handlers), divider: includeOpen && !onScreen },
+      { label: 'Fill Page info…', icon: <Wand2 className={icon} />, divider: includeOpen && !onScreen,
+        hint: 'Bio, website, email, address and photos for the empty fields of this account’s Page.',
+        onSelect: () => handlers.fillPageInfo([profile]) },
+      changeProxyItem(profile, handlers),
       renameItem(profile, handlers),
       { label: 'Move to folder…', icon: <FolderInput className={icon} />, onSelect: () => handlers.moveToGroup([profile]) },
       { label: 'Copy account ID', icon: <Copy className={icon} />, onSelect: () => handlers.copyId(profile) },
@@ -122,10 +127,14 @@ export function bulkMenu(profiles: Profile[], handlers: AccountHandlers, onDone:
   const deletable = profiles.filter(p => !isAndroid(p));
   // Only a stopped PC account's login is saved completely; phone accounts stay on their phone.
   const exportable = profiles.filter(p => !isAndroid(p) && !browserOpen(p));
+  const phones = profiles.filter(isAndroid);
   return [
     { label: countLabel('Start', startable.length), icon: <Play className={icon} />, disabled: !startable.length, onSelect: () => then(handlers.run(startable, 'start')) },
     { label: countLabel('Stop', stoppable.length), icon: <Square className={icon} />, disabled: !stoppable.length, onSelect: () => then(handlers.run(stoppable, 'stop')) },
-    { label: `Move ${count} to folder…`, icon: <FolderInput className={icon} />, divider: true, onSelect: () => then(handlers.moveToGroup(profiles)) },
+    { label: `${countLabel('Fill Page info for', phones.length)}…`, icon: <Wand2 className={icon} />, divider: true, disabled: !phones.length,
+      hint: phones.length < count ? 'Runs on phone accounts only; PC accounts are left out.' : 'Bio, website, email, address and photos for the empty fields of each Page.',
+      onSelect: () => handlers.fillPageInfo(phones) },
+    { label: `Move ${count} to folder…`, icon: <FolderInput className={icon} />, onSelect: () => then(handlers.moveToGroup(profiles)) },
     { label: `${countLabel('Export', exportable.length)} to another PC…`, icon: <Download className={icon} />, disabled: !exportable.length,
       hint: exportable.length < count ? 'Accounts with the browser open, and phone accounts, are left out.' : 'Save each login, fingerprint and proxy as its own file.',
       onSelect: () => handlers.exportAccounts(exportable) },

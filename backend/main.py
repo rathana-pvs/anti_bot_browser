@@ -43,6 +43,7 @@ from backend.routers import (
     reel_creator,
     storage,
     websites,
+    page_info as page_info_router,
     web_access as web_access_router,
 )
 
@@ -151,6 +152,7 @@ app.include_router(live.router)
 app.include_router(reel_creator.router)
 app.include_router(storage.router)
 app.include_router(websites.router)
+app.include_router(page_info_router.router)
 app.include_router(web_access_router.router)
 
 # Mount /shared_media static directory

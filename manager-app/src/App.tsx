@@ -42,6 +42,7 @@ import type { PhoneAccountRequest } from './components/devices/PhoneAccountForm'
 import { AccountPage } from './components/accounts/AccountPage';
 import { MoveToGroupDialog } from './components/accounts/MoveToGroupDialog';
 import { ChangeProxyDialog } from './components/accounts/ChangeProxyDialog';
+import { PageInfoDialog } from './components/accounts/PageInfoDialog';
 import { ExportAccountDialog, ImportAccountDialog } from './components/accounts/AccountTransferDialogs';
 import { CleanPhoneDialog } from './components/accounts/CleanPhoneDialog';
 import { PhoneDrop, PhoneFilesDialog } from './components/accounts/PhoneFilesDialog';
@@ -98,6 +99,7 @@ export const App: React.FC = () => {
   const settleMove = (moved: boolean) => { moveDone.current?.(moved); moveDone.current = null; };
   const [folderDialog, setFolderDialog] = useState<FolderDialogState>(null);
   const [changeProxyFor, setChangeProxyFor] = useState<Profile | null>(null);
+  const [pageInfoFor, setPageInfoFor] = useState<Profile[] | null>(null);
   const [exportFor, setExportFor] = useState<Profile[] | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [cleaning, setCleaning] = useState<{ profile: Profile; initial: CleanProgress } | null>(null);
@@ -434,6 +436,7 @@ export const App: React.FC = () => {
     toggleHold: (profile) => { void toggleHold(profile); },
     cleanPhone,
     changeProxy: setChangeProxyFor,
+    fillPageInfo: setPageInfoFor,
     exportAccounts: setExportFor,
     phoneFiles: (profile, files) => setPhoneFilesFor({ profile, files }),
     openQueue,
@@ -682,6 +685,8 @@ export const App: React.FC = () => {
         profile={cleaning.profile} initial={cleaning.initial} onClose={() => setCleaning(null)} onFinished={cleanFinished} />}
       {changeProxyFor && <ChangeProxyDialog profile={changeProxyFor} onClose={() => setChangeProxyFor(null)}
         onChanged={(message) => { showToast(message, 'success'); refreshAccountHealth(); void loadData(); }} />}
+      {pageInfoFor && <PageInfoDialog profiles={pageInfoFor} onClose={() => setPageInfoFor(null)}
+        onQueued={(message) => { showToast(message, 'success'); void loadData(); }} />}
 
       {exportFor && <ExportAccountDialog profiles={exportFor} onClose={() => setExportFor(null)}
         onExported={(message) => { showToast(message, 'success'); refreshAccountHealth(); void loadData(); }} />}

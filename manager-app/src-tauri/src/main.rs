@@ -1396,6 +1396,7 @@ fn main() {
             reel_import::pick_reel_audio,
             reel_import::pick_reel_audios,
             reel_import::pick_reel_images,
+            reel_import::pick_folder,
             get_setup_status,
             get_setup_log,
             run_setup,

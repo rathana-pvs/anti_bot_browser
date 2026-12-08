@@ -499,7 +499,7 @@ _job_holders: dict[str, str] = {}
 # serial -> the account that job runs for, when known
 _job_accounts: dict[str, str] = {}
 
-JOB_ACTIVITY = {"post": "posting", "warming": "warming up", "comment": "commenting", "setup": "getting ready"}
+JOB_ACTIVITY = {"post": "posting", "warming": "warming up", "comment": "commenting", "setup": "getting ready", "page_info": "filling Page info"}
 
 
 class PhoneBusy(AdbError):

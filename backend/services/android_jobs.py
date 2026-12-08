@@ -304,6 +304,8 @@ async def execute_queue_warming(claim_res: dict) -> dict:
     profile_id = execution["profile_id"]
     runtime = phone_of(profile_id) or {}
     serial, user_id = runtime.get("device_serial"), runtime.get("android_user_id")
+    options = normalize_warming_options(post.get("warming_options"))
+    fill_page = options["page_info"]
 
     def finish(status: str, error: str | None, result: dict | None = None, **fields) -> dict:
         def change(ex):
@@ -314,19 +316,22 @@ async def execute_queue_warming(claim_res: dict) -> dict:
         if status == "completed":
             from backend.services import facebook_page
             facebook_page.record_from_result(profile_id, result, execution_id)
+        if fill_page:
+            from backend.services import page_info
+            page_info.record_result(profile_id, execution_id, status, result, error)
         asyncio.create_task(_delayed_dispatch(100))
         return {"success": status == "completed", "status": status}
 
     reason = unsupported_reason(post)
     if reason or not serial:
         return finish("skipped_unsupported", reason or "The account's phone is not known.")
-    if not android_devices.hold_for_job(serial, f"warming:{execution_id}", profile_id):
+    if not android_devices.hold_for_job(serial, f"{'page_info' if fill_page else 'warming'}:{execution_id}", profile_id):
         def back_to_pending(ex):
             ex.update(status="pending", stage="pending", automation_container_owned=False)
         _update(execution_id, lease_id, back_to_pending)
         return {"success": False, "status": "deferred", "error": "The phone is running another job"}
 
-    record = {"profile_id": profile_id, "task": "warming", "status": "running", "started_at": now_iso(),
+    record = {"profile_id": profile_id, "task": "page_info" if fill_page else "warming", "status": "running", "started_at": now_iso(),
               "ended_at": None, "logs": [], "result": None, "current_stage": "opening", "error": None,
               "queue_execution_id": execution_id, "scheduler_lease": claim_res["lease"], "process": None,
               "last_activity_at": now_iso(), "lifecycle_active": True, "surface": "phone"}
@@ -337,9 +342,18 @@ async def execute_queue_warming(claim_res: dict) -> dict:
             record["status"] = "failed"
             return finish("failed_before_publish", f"The phone account is not ready: {opened.get('reason')}")
         evidence = PROFILES_DIR / profile_id / "automation_evidence" / execution_id
-        args = ["--serial", serial, "--user", str(user_id), "--task", "warming", "--profile", profile_id,
-                "--warming-options", json.dumps(normalize_warming_options(post.get("warming_options"))),
-                "--evidence-dir", str(evidence)]
+        if fill_page:
+            from backend.services import page_info
+            try:
+                plan_file = page_info.runner_plan_file(profile_id, execution_id)
+            except ValueError as missing:
+                record["status"] = "failed"
+                return finish("failed_before_publish", str(missing))
+            args = ["--serial", serial, "--user", str(user_id), "--task", "page_info", "--plan", str(plan_file),
+                    "--evidence-dir", str(evidence)]
+        else:
+            args = ["--serial", serial, "--user", str(user_id), "--task", "warming", "--profile", profile_id,
+                    "--warming-options", json.dumps(options), "--evidence-dir", str(evidence)]
         record["current_stage"] = "warming"
         result = await _run_runner(args, record, lambda event: None)
         record["result"] = result

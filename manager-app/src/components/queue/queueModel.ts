@@ -40,7 +40,7 @@ export function itemKind(item: QueueExecutionItem): Exclude<QueueTypeFilter, 'al
 export function kindLabel(item: QueueExecutionItem) {
   switch (itemKind(item)) {
     case 'live': return 'Live';
-    case 'warming': return 'Warm-up';
+    case 'warming': return item.warming_options?.page_info ? 'Page info' : 'Warm-up';
     case 'reel': return 'Reel';
     default: return isVideoFile(item.media_file) ? 'Feed video' : item.media_file ? 'Photo' : 'Text post';
   }
