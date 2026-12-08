@@ -34,6 +34,9 @@ SECTIONS = {
     "website": ("directory_links", "Links", None),
 }
 # What the opened editor shows in its field before anything is typed.
+# Fields whose editor can be open already when the section shows (the Intro's "Edit bio" box).
+# Not email: its placeholder "Email" is also the caption under a saved address.
+OPENS_INLINE = ("bio",)
 PLACEHOLDERS = {"bio": "Introduce yourself", "email": "Email", "phone": "Phone number"}
 ROW_INDENT = 15        # px: a row's text sits right of its heading's (after the row icon); centres compared,
                        # since OCR can read the row's icon into its text
@@ -146,6 +149,22 @@ def about_tab(items: list[dict], panel_x: float) -> dict | None:
     return found[0] if found else None
 
 
+def open_editor(items: list[dict], head: dict, placeholder: str, panel_x: float) -> dict | None:
+    """An editor box already open under the heading, still showing its placeholder."""
+    found = [item for item in items if _norm(item["text"]) == _norm(placeholder) and item["center"][0] > panel_x
+             and ROW_BELOW[0] < item["center"][1] - head["center"][1] < 260]
+    return min(found, key=lambda item: item["center"][1]) if found else None
+
+
+def cover_button(items: list[dict], name: dict) -> dict | None:
+    """The "Add cover photo" button on the cover band, above the Page's name. The "Finish setting
+    up your Page" card in the feed below has an "Add cover photo" line too, and it lingers after a
+    cover is set."""
+    found = [item for item in items if _norm(item["text"]) == "add cover photo"
+             and item["center"][1] < name["center"][1]]
+    return found[0] if found else None
+
+
 def has_link(items: list[dict], heading: dict) -> bool:
     """A link row (a web address) under the Links heading."""
     return any(DOMAIN.search(item["text"].strip()) and item["center"][0] > heading["center"][0] + ROW_INDENT
@@ -226,6 +245,13 @@ class FacebookPageInfoTask(BaseTask):
         time.sleep(0.3)
         self.human.key_press("Return", clear_modifiers=True)
 
+    def over_page(self) -> None:
+        """The wheel scrolls what is under the pointer: after pasting an address it rests on the
+        address bar, which scrolls nothing. Move it onto the page's middle first."""
+        height, width = self._screen.shape[:2]
+        self.human.move_to(int(width * 0.58), int(height * 0.57))
+        time.sleep(0.2)
+
     def wait_heading(self, heading: str, timeout: float) -> list[dict]:
         deadline = time.time() + timeout
         items = self.items()
@@ -254,6 +280,7 @@ class FacebookPageInfoTask(BaseTask):
         item = menu_item(items, entry, self.panel_x)
         if item is None and menu_item(items, "Intro", self.panel_x) is not None:
             # Later items sit below the fold: scroll and look in the menu's column.
+            self.over_page()
             for _ in range(2):
                 self.human.scroll("down", 3)
                 time.sleep(1.2)
@@ -268,13 +295,17 @@ class FacebookPageInfoTask(BaseTask):
         return items if heading_of(items, heading, self.panel_x) is not None else None
 
     def open_section(self, section: str, heading: str) -> list[dict]:
-        """The section, once its heading has drawn: by the About menu, else by its address."""
-        items = self.by_menu(section, heading)
+        """The section, once its heading has drawn: the one on screen if it is already open,
+        else by the About menu, else by its address."""
+        items = self.items()
+        if heading_of(items, heading, self.panel_x) is None:
+            items = self.by_menu(section, heading)
         if items is None:
             self.log("INFO", f"Page info: About menu did not open {section}; going by its address")
             self.go(section_url(self.profile_url, section))
             time.sleep(SECTION_WAIT_S)
             items = self.wait_heading(heading, 15)
+        items = self.bring_up(heading, items)
         # The heading draws before the rows under it: read until the panel stops changing.
         for _ in range(4):
             time.sleep(1.5)
@@ -282,6 +313,19 @@ class FacebookPageInfoTask(BaseTask):
             if self.panel_texts(again) == self.panel_texts(items):
                 return again
             items = again
+        return items
+
+    def bring_up(self, heading: str, items: list[dict]) -> list[dict]:
+        """Scroll the section's heading into the upper part of the screen: reached from the
+        menu, the panel starts near the bottom, its editor's buttons out of sight."""
+        for _ in range(3):
+            head = heading_of(items, heading, self.panel_x)
+            if head is None or head["center"][1] < self._screen.shape[0] * 0.4:
+                break
+            self.over_page()
+            self.human.scroll("down", 3)
+            time.sleep(1.2)
+            items = self.items()
         return items
 
     def panel_texts(self, items: list[dict]) -> list[str]:
@@ -332,13 +376,18 @@ class FacebookPageInfoTask(BaseTask):
         section, heading, label = SECTIONS[field]
         items = self.open_section(section, heading)
         row = empty_row(items, heading, label, self.panel_x)
-        if row is None:
-            if heading_of(items, heading, self.panel_x) is None:
-                raise StepFailed(f"no {heading} section; screen shows {[i['text'] for i in items][:25]}")
-            return "already_set"
         head = heading_of(items, heading, self.panel_x)
-        self.click(row)
-        _, items = self.wait_for(("Cancel",), EDITOR_WAIT_S)
+        if head is None:
+            raise StepFailed(f"no {heading} section; screen shows {[i['text'] for i in items][:25]}")
+        if row is not None:
+            self.click(row)
+            _, items = self.wait_for(("Cancel",), EDITOR_WAIT_S)
+        else:
+            # Some sections open with their editor already showing (the Intro's "Edit bio"
+            # box): an empty one shows its placeholder; a filled one shows the value instead.
+            box = open_editor(items, head, PLACEHOLDERS[field], self.panel_x) if field in OPENS_INLINE else None
+            if box is None:
+                return "already_set"
         placeholder = [item for item in items if _norm(item["text"]) == _norm(PLACEHOLDERS[field])
                        and item["center"][1] > head["center"][1] + ROW_BELOW[0]]
         if placeholder:
@@ -348,6 +397,14 @@ class FacebookPageInfoTask(BaseTask):
         self.type(text, prose=field == "bio")
         time.sleep(0.8)
         self.save(self.items(), head["center"][1])
+        # The editor has closed onto the same section: the value should be in its row now.
+        items = self.open_section(section, heading)
+        head = heading_of(items, heading, self.panel_x)
+        if empty_row(items, heading, label, self.panel_x) is not None or (
+                field in OPENS_INLINE and head is not None
+                and open_editor(items, head, PLACEHOLDERS[field], self.panel_x) is not None):
+            self.log("WARN", f"Page info {field}: still empty after saving")
+            return "failed: still empty after saving"
         return "filled"
 
     def fill_bio(self, value: str) -> str:
@@ -377,12 +434,30 @@ class FacebookPageInfoTask(BaseTask):
         raise StepFailed("adding an address is not supported on PC yet")
 
     # --- photos -------------------------------------------------------------------------------
-    def profile_top(self) -> list[dict]:
-        self.go(PROFILE_URL)
-        time.sleep(SECTION_WAIT_S)
-        self.human.scroll("up", 15)
-        time.sleep(1.5)
-        return self.items()
+    def profile_top(self, reload: bool = True) -> list[dict]:
+        """The Page's profile scrolled to its very top (cover, picture and name in view). Chrome
+        can restore the old scroll position after the page draws, so scroll only once the name
+        is up, and keep scrolling until the screen stops moving."""
+        if reload:
+            self.go(PROFILE_URL)
+            time.sleep(SECTION_WAIT_S)
+        name = _norm((self.profile_config or {}).get("name") or "")
+        deadline = time.time() + 15
+        items = self.items()
+        # The left panel shows the name at once; wait for the profile's own.
+        while time.time() < deadline and not any(_norm(item["text"]) == name and item["center"][0] > 600
+                                                 for item in items):
+            time.sleep(1.0)
+            items = self.items()
+        self.over_page()
+        for _ in range(4):
+            self.human.scroll("up", 10)
+            time.sleep(1.2)
+            again = self.items()
+            if sorted(_norm(i["text"]) for i in again) == sorted(_norm(i["text"]) for i in items):
+                return again
+            items = again
+        return items
 
     def page_name(self, items: list[dict]) -> dict:
         name = _norm((self.profile_config or {}).get("name") or "")
@@ -391,8 +466,10 @@ class FacebookPageInfoTask(BaseTask):
             raise StepFailed(f"the Page's name {name!r} is not on its profile")
         return max(found, key=lambda item: item["bounds"][3] - item["bounds"][1])
 
-    def profile_state(self) -> tuple[bool, tuple[float, float]]:
-        items = self.profile_top()
+    def profile_state(self, items: list[dict] | None = None) -> tuple[bool, tuple[float, float]]:
+        """Whether the profile picture is still Facebook's default, from `items` (the screen just
+        read) or a fresh profile view."""
+        items = self.profile_top() if items is None else items
         circle = find_profile_circle(self._screen, self.page_name(items))
         if circle is None:
             raise StepFailed("could not find the profile picture")
@@ -407,8 +484,8 @@ class FacebookPageInfoTask(BaseTask):
         default, centre = self.profile_state()
         if not default:
             return "already_set"
-        time.sleep(3.0)  # a picture still loading looks flat: judge it again
-        default, centre = self.profile_state()
+        time.sleep(3.0)  # a picture still loading looks flat: judge the same view again
+        default, centre = self.profile_state(self.items())
         if not default:
             return "already_set"
         self.click(centre)
@@ -423,18 +500,26 @@ class FacebookPageInfoTask(BaseTask):
         return "filled"
 
     def fill_cover_photo(self, path: str) -> str:
-        self.profile_top()
-        try:
-            add, _ = self.wait_for(("Add cover photo",), 3)
-        except StepFailed:
+        on_profile = "sk=" not in (self.client.get_current_url() or "sk=")
+        items = self.profile_top(reload=not on_profile)
+        add = cover_button(items, self.page_name(items))
+        if add is None:
             return "already_set"
         self.click(add)
         upload, _ = self.wait_for(("Upload photo",), EDITOR_WAIT_S)
         self.click(upload)
         self.attach(path)
-        # The chooser dialog has the same title, so wait for the preview's Save button: a slow
+        # Facebook shows the new cover one of two ways: a "Update Cover Photo" window with
+        # Save, or in place on the cover with a "Cancel / Save changes" bar at the top.
+        title, items = self.wait_for(("Update Cover Photo", "Save changes"), 30)
+        if _norm(title["text"]) == "save changes":
+            time.sleep(1.5)  # the photo draws onto the cover after the bar
+            items = self.items()
+            self.capture_evidence("page_info_cover_preview", self._screen)
+            self.save(items, 0, PHOTO_SAVE_WAIT_S, button="Save changes")
+            return "filled"
+        # The chooser window has the same title, so wait for the preview's Save button: a slow
         # upload keeps the chooser up with a spinner for a while.
-        title, items = self.wait_for(("Update Cover Photo",), 30)
         deadline = time.time() + PHOTO_SAVE_WAIT_S
         while not any(_norm(item["text"]) == "save" and item["center"][1] > title["center"][1] for item in items):
             if time.time() > deadline:
@@ -448,18 +533,15 @@ class FacebookPageInfoTask(BaseTask):
         self.save(items, title["center"][1], PHOTO_SAVE_WAIT_S)
         return "filled"
 
-    def still_empty(self, field: str) -> bool:
-        if field in ("bio", "email", "phone"):
-            section, heading, label = SECTIONS[field]
-            return empty_row(self.open_section(section, heading), heading, label, self.panel_x) is not None
-        if field == "profile_photo":
-            return self.profile_state()[0]
-        self.profile_top()
-        try:
-            self.wait_for(("Add cover photo",), 3)
-            return True
-        except StepFailed:
-            return False
+    def photos_still_empty(self, fields: list[str]) -> dict[str, bool]:
+        """The photos just saved, judged again from one view of the profile's top."""
+        items = self.profile_top()
+        out = {}
+        if "profile_photo" in fields:
+            out["profile_photo"] = self.profile_state(items)[0]
+        if "cover_photo" in fields:
+            out["cover_photo"] = cover_button(items, self.page_name(items)) is not None
+        return out
 
     # --- the run ------------------------------------------------------------------------------
     def run(self) -> bool:
@@ -494,13 +576,17 @@ class FacebookPageInfoTask(BaseTask):
             fields[field] = outcome
             self.log("INFO", f"Page info {field}: {outcome[:160]}")
         self.set_stage("verifying_fields")
-        for field, outcome in list(fields.items()):
+        # Text fields are checked in place right after Save; the photos once more here, since
+        # Facebook takes a moment to show a new picture.
+        saved = [field for field in ("profile_photo", "cover_photo") if fields.get(field) == "filled"]
+        if saved:
             try:
-                if outcome == "filled" and self.still_empty(field):
-                    fields[field] = "failed: still empty after saving"
-                    self.log("WARN", f"Page info {field}: still empty after saving")
+                for field, empty in self.photos_still_empty(saved).items():
+                    if empty:
+                        fields[field] = "failed: still empty after saving"
+                        self.log("WARN", f"Page info {field}: still empty after saving")
             except StepFailed as failure:
-                self.log("WARN", f"Page info {field}: could not check it again ({failure})")
+                self.log("WARN", f"Page info photos: could not check them again ({failure})")
         self.capture_evidence("page_info_done")
         self.result_extra = {"page_info": True, "fields": fields}
         return True

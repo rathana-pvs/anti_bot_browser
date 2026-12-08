@@ -72,3 +72,21 @@ def test_a_menu_item_below_the_fold_is_found_in_the_menu_column():
     from tasks.facebook_page_info import menu_column_item
     scrolled = [line("Contact info", 40, 300, 90), line("Travel", 577, 400, 45), line("Contact info", 590, 450, 90)]
     assert menu_column_item(scrolled, "Contact info", 806)["center"] == (590, 450)
+
+
+def test_only_the_cover_band_button_means_no_cover():
+    from tasks.facebook_page_info import cover_button
+    name = line("Ridge Times", 838, 677, 190)
+    card = line("Add cover photo", 661, 1066, 125)  # "Finish setting up your Page" in the feed
+    band = line("Add cover photo", 1653, 571, 120)
+    assert cover_button([name, band, card], name)["center"] == (1653, 571)
+    assert cover_button([name, card], name) is None
+
+
+def test_an_intro_bio_editor_already_open_is_used():
+    from tasks.facebook_page_info import open_editor
+    head = line("Bio", 856, 935, 30)
+    items = [head, line("Public", 893, 979, 60), line("Edit bio", 870, 1014, 60), line("Introduce yourself", 907, 1057, 100)]
+    assert open_editor(items, head, "Introduce yourself", 806)["center"] == (907, 1057)
+    filled = items[:3] + [line("Your daily source for news.", 960, 1057, 200)]
+    assert open_editor(filled, head, "Introduce yourself", 806) is None
