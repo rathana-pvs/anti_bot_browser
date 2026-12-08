@@ -29,10 +29,10 @@ const STATUS: Record<PagePlan['status'], { label: string; tone: string }> = {
 
 const fileName = (path?: string | null) => path ? path.split(/[\\/]/).pop() : '';
 
-/** Fill Page info: the saved kit, a plan for each chosen phone account, then one queued run each. */
+/** Fill Page info: the saved kit, a plan for each chosen account (phone or PC), then one queued run each. */
 export const PageInfoDialog: React.FC<{ profiles: Profile[]; onClose: () => void; onQueued: (message: string) => void }> = ({ profiles, onClose, onQueued }) => {
-  const phones = useMemo(() => profiles.filter(isAndroid), [profiles]);
-  const skipped = profiles.length - phones.length;
+  const phones = profiles;
+  const pcCount = useMemo(() => profiles.filter(p => !isAndroid(p)).length, [profiles]);
   const ids = useMemo(() => phones.map(p => p.id), [phones]);
   const [kit, setKit] = useState<PageInfoKit | null>(null);
   const [websites, setWebsites] = useState('');
@@ -114,7 +114,7 @@ export const PageInfoDialog: React.FC<{ profiles: Profile[]; onClose: () => void
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-auto p-5 text-xs">
           {!kit && !error && <p className="flex items-center gap-2 text-zinc-400"><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading…</p>}
-          {skipped > 0 && <p className="text-amber-300">{skipped} PC account{skipped === 1 ? '' : 's'} left out: Fill Page info runs on phone accounts only.</p>}
+          {pcCount > 0 && <p className="text-zinc-400">On PC accounts the website and address are only checked, not added yet; the other fields are filled in the account's browser.</p>}
           {kit && <section className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950 p-4">
             <p className="text-[10px] uppercase tracking-wide text-zinc-500">Saved for next time</p>
             <label className="block space-y-1">
@@ -151,7 +151,7 @@ export const PageInfoDialog: React.FC<{ profiles: Profile[]; onClose: () => void
           </section>}
 
           {kit && <section className="overflow-hidden rounded-lg border border-zinc-800">
-            {phones.length === 0 && <p className="p-4 text-center text-zinc-500">Select phone accounts first.</p>}
+            {phones.length === 0 && <p className="p-4 text-center text-zinc-500">Select accounts first.</p>}
             {phones.map(profile => {
               const record = plans[profile.id];
               const plan = record?.plan;

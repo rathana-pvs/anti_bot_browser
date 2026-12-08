@@ -104,11 +104,10 @@ def test_photos_go_to_different_accounts_until_every_one_is_used(world):
     assert page_info.make_plan("profile_003", object(), generate=fake_gemini())["plan"]["profile_photo"]
 
 
-def test_pc_accounts_and_unknown_exits_are_refused(world):
+def test_pc_accounts_get_plans_and_unknown_exits_are_refused(world):
     config = world["profiles"] / "profile_002" / "config.json"
-    config.write_text(json.dumps({"name": "PC", "runtime": {"kind": "docker"}, "network": {"proxy_id": "px1"}}))
-    with pytest.raises(ValueError, match="phone accounts"):
-        page_info.make_plan("profile_002", object(), generate=fake_gemini())
+    config.write_text(json.dumps({"name": "PC", "network": {"proxy_id": "px1"}}))
+    assert page_info.make_plan("profile_002", object(), generate=fake_gemini())["plan"]["email"]
     config.write_text(json.dumps({"name": "P", "runtime": PHONE, "network": {"proxy_id": "missing"}}))
     with pytest.raises(ValueError, match="exit location"):
         page_info.make_plan("profile_002", object(), generate=fake_gemini())
@@ -183,3 +182,21 @@ def test_a_phone_outside_the_us_is_not_planned(world, monkeypatch):
         {"id": "px1", "city": "London", "region": "England", "country": "United Kingdom", "country_code": "GB"}])
     plan = page_info.make_plan("profile_001", object(), generate=fake_gemini(city="London", region="England"))["plan"]
     assert plan["phone"] == "" and "phone" not in page_info.runnable(page_info.load_plan("profile_001"))
+
+
+def test_a_pc_run_shares_its_photos_with_the_container_and_removes_them(world, monkeypatch, tmp_path):
+    import backend.config
+    shared = tmp_path / "shared_media"
+    monkeypatch.setattr(backend.config, "SHARED_MEDIA_DIR", shared)
+    config = world["profiles"] / "profile_002" / "config.json"
+    config.write_text(json.dumps({"name": "PC", "network": {"proxy_id": "px1"}}))
+    page_info.make_plan("profile_002", object(), generate=fake_gemini())
+    values = json.loads(page_info.runner_plan_file("profile_002", "exec_pageinfo_9").read_text())
+    assert values["profile_photo"] == "/data/shared_media/page_info/exec_pageinfo_9_profile_photo.jpg"
+    assert (shared / "page_info" / "exec_pageinfo_9_cover_photo.jpg").is_file()
+    page_info.record_result("profile_002", "exec_pageinfo_9", "completed", {"fields": {"bio": "filled"}})
+    assert not list((shared / "page_info").iterdir())
+    # A phone run keeps the photos where they are: the phone gets them through its gallery.
+    page_info.make_plan("profile_001", object(), generate=fake_gemini())
+    values = json.loads(page_info.runner_plan_file("profile_001", "exec_pageinfo_10").read_text())
+    assert values["profile_photo"].startswith(str(world["photos"]["profile"]))

@@ -99,6 +99,9 @@ export function accountMenu(profile: Profile, handlers: AccountHandlers, { inclu
       onSelect: () => handlers.phoneFiles(profile) });
   }
   items.push(
+    { label: 'Fill Page info…', icon: <Wand2 className={icon} />, divider: true,
+      hint: 'Bio, email, phone and photos for the empty fields of this account’s Page, in its browser.',
+      onSelect: () => handlers.fillPageInfo([profile]) },
     profile.account?.on_hold
       ? { label: 'Release hold', icon: <Play className={icon} />, hint: 'Automatic posts and warming start again.', onSelect: () => handlers.toggleHold(profile), divider: true }
       : { label: 'Put on hold…', icon: <Hand className={icon} />, hint: 'Stops posts, warming and cloud jobs, e.g. before changing the proxy.', onSelect: () => handlers.toggleHold(profile), divider: true },
@@ -127,13 +130,12 @@ export function bulkMenu(profiles: Profile[], handlers: AccountHandlers, onDone:
   const deletable = profiles.filter(p => !isAndroid(p));
   // Only a stopped PC account's login is saved completely; phone accounts stay on their phone.
   const exportable = profiles.filter(p => !isAndroid(p) && !browserOpen(p));
-  const phones = profiles.filter(isAndroid);
   return [
     { label: countLabel('Start', startable.length), icon: <Play className={icon} />, disabled: !startable.length, onSelect: () => then(handlers.run(startable, 'start')) },
     { label: countLabel('Stop', stoppable.length), icon: <Square className={icon} />, disabled: !stoppable.length, onSelect: () => then(handlers.run(stoppable, 'stop')) },
-    { label: `${countLabel('Fill Page info for', phones.length)}…`, icon: <Wand2 className={icon} />, divider: true, disabled: !phones.length,
-      hint: phones.length < count ? 'Runs on phone accounts only; PC accounts are left out.' : 'Bio, website, email, address and photos for the empty fields of each Page.',
-      onSelect: () => handlers.fillPageInfo(phones) },
+    { label: `${countLabel('Fill Page info for', count)}…`, icon: <Wand2 className={icon} />, divider: true,
+      hint: 'Bio, website, email, phone, address and photos for the empty fields of each Page, on phones and PC.',
+      onSelect: () => handlers.fillPageInfo(profiles) },
     { label: `Move ${count} to folder…`, icon: <FolderInput className={icon} />, onSelect: () => then(handlers.moveToGroup(profiles)) },
     { label: `${countLabel('Export', exportable.length)} to another PC…`, icon: <Download className={icon} />, disabled: !exportable.length,
       hint: exportable.length < count ? 'Accounts with the browser open, and phone accounts, are left out.' : 'Save each login, fingerprint and proxy as its own file.',

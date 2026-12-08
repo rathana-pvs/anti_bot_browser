@@ -1,4 +1,4 @@
-"""Fill Page info: a bio, website, email, phone, address and photos for the Facebook Pages of phone accounts.
+"""Fill Page info: a bio, website, email, phone, address and photos for the Facebook Pages of phone and PC accounts.
 
 Three parts, each kept on this computer:
 
@@ -291,12 +291,14 @@ def _checked_copy(copy: PageCopy, country_code: str | None) -> PageCopy:
                                    "region": copy.region.strip()[:60], "zip": zip_code[:12], "area_code": area})
 
 
-def make_plan(profile_id: str, ai_config, *, kit: dict | None = None, generate=None, rng: random.Random | None = None) -> dict:
-    """A new plan for one account, saved and returned. Values the user already edited are replaced."""
+def is_phone_account(config: dict) -> bool:
     from backend.services.android_devices import ANDROID_RUNTIME
+    return (config.get("runtime") or {}).get("kind") == ANDROID_RUNTIME
+
+
+def make_plan(profile_id: str, ai_config, *, kit: dict | None = None, generate=None, rng: random.Random | None = None) -> dict:
+    """A new plan for one account, phone or PC, saved and returned. Values the user already edited are replaced."""
     config = _config(profile_id)
-    if (config.get("runtime") or {}).get("kind") != ANDROID_RUNTIME:
-        raise ValueError("Page info can be filled on phone accounts only for now.")
     kit = kit or load_kit()
     rng = rng or random.Random()
     fields = kit["fields"]
@@ -461,12 +463,48 @@ def mark_queued(profile_id: str, execution_id: str) -> None:
         _save_plan(profile_id, record)
 
 
+SHARED_PHOTOS = "page_info"  # under the shared media folder, which every browser container mounts
+CONTAINER_MEDIA = "/data/shared_media"
+
+
+def _run_photo_dir() -> Path:
+    from backend.config import SHARED_MEDIA_DIR
+    return SHARED_MEDIA_DIR / SHARED_PHOTOS
+
+
+def _share_photos(values: dict, execution_id: str) -> dict:
+    """A PC run's photos, copied where its browser container can open them; the values then name
+    the copies as the container sees them."""
+    import shutil
+    folder = _run_photo_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    shared = dict(values)
+    for field in ("profile_photo", "cover_photo"):
+        if field in shared:
+            source = Path(shared[field])
+            name = f"{execution_id}_{field}{source.suffix.lower()}"
+            shutil.copyfile(source, folder / name)
+            shared[field] = f"{CONTAINER_MEDIA}/{SHARED_PHOTOS}/{name}"
+    return shared
+
+
+def remove_shared_photos(execution_id: str) -> None:
+    folder = _run_photo_dir()
+    for path in folder.glob(f"{execution_id}_*") if folder.is_dir() else []:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def runner_plan_file(profile_id: str, execution_id: str) -> Path:
     """Writes what the runner fills to a file of its own in the run's evidence folder."""
     record = load_plan(profile_id)
     if not record:
         raise ValueError("This account has no Page info plan.")
     values = runnable(record)
+    if not is_phone_account(_config(profile_id)):
+        values = _share_photos(values, execution_id)
     folder = PROFILES_DIR / profile_id / "automation_evidence" / execution_id
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "page_info_plan.json"
@@ -476,6 +514,7 @@ def runner_plan_file(profile_id: str, execution_id: str) -> Path:
 
 def record_result(profile_id: str, execution_id: str, status: str, result: dict | None, error: str | None = None) -> None:
     """The run's outcome, field by field, kept with the plan. Never raises into result handling."""
+    remove_shared_photos(execution_id)
     try:
         record = load_plan(profile_id)
         if not record:

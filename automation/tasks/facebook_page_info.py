@@ -1,0 +1,506 @@
+"""Fill Page info in a browser container: the Page's About sections on facebook.com, only where empty.
+
+The Page's Edit button opens its About tab, and each section has an address of its own
+(``sk=about``, ``sk=directory_contact_info``...). An empty field shows a grey label in the row
+under its section heading ("About you" under Bio, "Phone number" under Phone); a filled one
+shows its value there instead. Clicking an empty row opens its editor in place, with Cancel and
+Save. Photos are set on the profile itself: "Add cover photo" while there is no cover, and the
+picture's menu while it is still Facebook's letter avatar. Photo files come in through the shared
+media folder and the browser's file chooser.
+
+A dry run goes through every editor and clicks Cancel instead of Save. Each field reports
+``filled``, ``already_set``, ``would_fill`` or ``failed: why``.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+
+import cv2
+import numpy as np
+
+from engine.page_pictures import default_profile_picture
+from tasks.base_task import BaseTask
+
+PROFILE_URL = "https://www.facebook.com/me"
+ORDER = ("bio", "website", "email", "phone", "address", "profile_photo", "cover_photo")
+# Section address, heading, and the grey label an empty row shows under it.
+SECTIONS = {
+    "bio": ("about", "Bio", "About you"),
+    "email": ("directory_contact_info", "Email", "Email"),
+    "phone": ("directory_contact_info", "Phone", "Phone number"),
+    "address": ("directory_basic_info", "Address", "Address"),
+    "website": ("directory_links", "Links", None),
+}
+# What the opened editor shows in its field before anything is typed.
+PLACEHOLDERS = {"bio": "Introduce yourself", "email": "Email", "phone": "Phone number"}
+ROW_INDENT = 15        # px: a row's text sits right of its heading's (after the row icon); centres compared,
+                       # since OCR can read the row's icon into its text
+ROW_BELOW = (20, 130)  # px under the heading where its first row sits
+SECTION_WAIT_S = 4.0
+EDITOR_WAIT_S = 10.0
+SAVE_WAIT_S = 20.0
+PHOTO_SAVE_WAIT_S = 90.0
+DOMAIN = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,24}(?:/\S*)?", re.IGNORECASE)
+
+
+class StepFailed(Exception):
+    pass
+
+
+class DryRun(Exception):
+    """Raised at a Save button in a rehearsal; the field counts as "would_fill"."""
+
+
+def section_url(profile_url: str, section: str) -> str:
+    """The Page's About section: profile.php?id=N&sk=... or /name?sk=..."""
+    base = re.sub(r"[?&]sk=[^&]*", "", profile_url.split("#")[0])
+    if "profile.php" in base:
+        page_id = re.search(r"[?&]id=(\d+)", base)
+        base = f"https://www.facebook.com/profile.php?id={page_id.group(1)}" if page_id else base
+        return f"{base}&sk={section}"
+    return f"{base.split('?')[0].rstrip('/')}?sk={section}"
+
+
+def _left(item: dict) -> float:
+    return item["bounds"][0]
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text).split()).casefold()
+
+
+PANEL_LEFT = 0.42  # of the screen width: the About tab's right-hand panel; its left menu has
+                   # items of the same names ("Links", "Details") that draw before the panel does
+
+
+def heading_of(items: list[dict], heading: str, min_x: float = 0) -> dict | None:
+    """The section heading: the topmost line reading exactly `heading` in the right-hand panel."""
+    found = [item for item in items if _norm(item["text"]) == _norm(heading) and item["center"][0] > min_x]
+    return min(found, key=lambda item: (item["center"][1], _left(item))) if found else None
+
+
+def empty_row(items: list[dict], heading: str, label: str, min_x: float = 0) -> dict | None:
+    """The grey label of the row under `heading` when it is empty: indented past the heading,
+    just below it. A filled row shows its value there instead."""
+    head = heading_of(items, heading, min_x)
+    if head is None:
+        return None
+    top = head["center"][1]
+    for item in items:
+        if (item is not head and _norm(item["text"]) == _norm(label)
+                and item["center"][0] > head["center"][0] + ROW_INDENT
+                and ROW_BELOW[0] < item["center"][1] - top < ROW_BELOW[1]
+                and not _value_above(items, head, item)):
+            return item
+    return None
+
+
+def _value_above(items: list[dict], head: dict, label: dict) -> bool:
+    """A filled row shows its value with the label as a small caption under it ("news@x.com" over
+    "Email"); an empty row has nothing between its heading and its label."""
+    return any(item is not head and item is not label
+               and head["center"][1] + 10 < item["center"][1] < label["center"][1] - 8
+               and abs(_left(item) - _left(label)) < 60
+               for item in items)
+
+
+# The About tab's menu item for each section (left of the panel).
+MENU = {
+    "about": "Intro",
+    "directory_basic_info": "Details",
+    "directory_links": "Links",
+    "directory_contact_info": "Contact info",  # below the fold, under Travel
+}
+
+
+def menu_item(items: list[dict], label: str, panel_x: float) -> dict | None:
+    """The About menu's item: left of the panel, below the "About" menu title."""
+    # The menu's title, with its first item "Intro" right under it; the profile's "About" tab
+    # sits over cards of the same names ("Details", "Links") and has no "Intro" under it.
+    intros = [item for item in items if _norm(item["text"]) == "intro" and item["center"][0] < panel_x]
+    title = [item for item in items if _norm(item["text"]) == "about" and item["center"][0] < panel_x
+             and any(0 < intro["center"][1] - item["center"][1] < 70 and abs(_left(intro) - _left(item)) < 40
+                     for intro in intros)]
+    if not title:
+        return None
+    top = min(title, key=lambda item: item["center"][1])["center"][1]
+    found = [item for item in items if _norm(item["text"]) == _norm(label)
+             and item["center"][0] < panel_x and item["center"][1] > top]
+    return min(found, key=lambda item: item["center"][1]) if found else None
+
+
+def menu_column_item(items: list[dict], label: str, panel_x: float) -> dict | None:
+    """An About menu item after scrolling, once the menu's title has gone off the top: between
+    the page's left panel and the section panel."""
+    found = [item for item in items if _norm(item["text"]) == _norm(label) and 360 < item["center"][0] < panel_x]
+    return min(found, key=lambda item: item["center"][1]) if found else None
+
+
+def about_tab(items: list[dict], panel_x: float) -> dict | None:
+    """The profile's "About" tab, in the tab row beside "All" and "Reels"."""
+    rows = {round(item["center"][1] / 10) for item in items if _norm(item["text"]) in ("reels", "photos", "followers")}
+    found = [item for item in items if _norm(item["text"]) == "about" and item["center"][0] > 360
+             and round(item["center"][1] / 10) in rows | {r - 1 for r in rows} | {r + 1 for r in rows}]
+    return found[0] if found else None
+
+
+def has_link(items: list[dict], heading: dict) -> bool:
+    """A link row (a web address) under the Links heading."""
+    return any(DOMAIN.search(item["text"].strip()) and item["center"][0] > heading["center"][0] + ROW_INDENT
+               and item["center"][1] > heading["center"][1] for item in items)
+
+
+def national_number(phone: str) -> str:
+    """The editor has its own US+1 picker: the number without its +1."""
+    digits = re.sub(r"\D", "", phone)
+    if phone.strip().startswith("+1") and len(digits) == 11:
+        digits = digits[1:]
+    return f"{digits[:3]}-{digits[3:6]}-{digits[6:]}" if len(digits) == 10 else phone
+
+
+def find_profile_circle(image: np.ndarray, name: dict) -> tuple[tuple[float, float], float] | None:
+    """The profile picture: the large circle just left of the Page's name."""
+    x1, y1 = int(_left(name)), int(name["center"][1])
+    top, bottom = max(0, y1 - 200), min(image.shape[0], y1 + 200)
+    left, right = max(0, x1 - 320), x1
+    band = cv2.medianBlur(cv2.cvtColor(image[top:bottom, left:right], cv2.COLOR_BGR2GRAY), 5)
+    for votes in (40, 30):
+        circles = cv2.HoughCircles(band, cv2.HOUGH_GRADIENT, dp=1, minDist=60, param1=80, param2=votes,
+                                   minRadius=55, maxRadius=130)
+        if circles is not None:
+            cx, cy, r = max(circles[0], key=lambda c: c[2])
+            return (float(cx + left), float(cy + top)), float(r)
+    return None
+
+
+class FacebookPageInfoTask(BaseTask):
+    def __init__(self, profile_id: str, values: dict, dry_run: bool = False):
+        super().__init__(profile_id)
+        self.values = values
+        self.dry_run = dry_run
+        self.profile_url = ""
+
+    # --- reading ------------------------------------------------------------------------------
+    def items(self, screen=None) -> list[dict]:
+        screen = self.client.screenshot() if screen is None else screen
+        self._screen = screen
+        return self.vision.read_text(screen, min_confidence=0.4)
+
+    def wait_for(self, labels: tuple[str, ...], timeout: float, exact: bool = True) -> tuple[dict, list[dict]]:
+        wanted = tuple(_norm(label) for label in labels)
+        deadline = time.time() + timeout
+        items: list[dict] = []
+        while time.time() < deadline:
+            items = self.items()
+            for item in items:
+                text = _norm(item["text"])
+                if (text in wanted) if exact else any(label in text for label in wanted):
+                    return item, items
+            time.sleep(1.0)
+        raise StepFailed(f"none of {list(labels)} appeared; screen shows {[i['text'] for i in items][:25]}")
+
+    def click(self, item_or_point) -> None:
+        x, y = item_or_point["center"] if isinstance(item_or_point, dict) else item_or_point
+        self.human.click(int(x), int(y))
+
+    def type(self, text: str, prose: bool) -> None:
+        if all(" " <= char <= "~" for char in text):
+            self.human.type_text(text, prose=prose)
+        else:
+            self.paste_text(text)
+
+    @property
+    def panel_x(self) -> float:
+        return self._screen.shape[1] * PANEL_LEFT
+
+    def go(self, url: str) -> None:
+        """Open `url` by pasting it into the address bar: faster than typing it out."""
+        if not self.client.focus_address_bar():
+            self.human.key_press("ctrl+l", clear_modifiers=True)
+            time.sleep(0.2)
+        self.human.key_press("ctrl+a", clear_modifiers=True)
+        self.client.write_clipboard(url)
+        self.human.key_press("ctrl+v", clear_modifiers=True)
+        time.sleep(0.3)
+        self.human.key_press("Return", clear_modifiers=True)
+
+    def wait_heading(self, heading: str, timeout: float) -> list[dict]:
+        deadline = time.time() + timeout
+        items = self.items()
+        while heading_of(items, heading, self.panel_x) is None and time.time() < deadline:
+            time.sleep(1.5)
+            items = self.items()
+        return items
+
+    def by_menu(self, section: str, heading: str) -> list[dict] | None:
+        """The section reached the way a person does: the About tab, then its menu item.
+        None when the tab or the item is not on screen."""
+        entry = MENU.get(section)
+        if entry is None:
+            return None
+        items = self.items()
+        if menu_item(items, entry, self.panel_x) is None:
+            tab = about_tab(items, self.panel_x)
+            if tab is None:
+                items = self.profile_top()
+                tab = about_tab(items, self.panel_x)
+                if tab is None:
+                    return None
+            self.click(tab)
+            time.sleep(SECTION_WAIT_S)
+            items = self.items()
+        item = menu_item(items, entry, self.panel_x)
+        if item is None and menu_item(items, "Intro", self.panel_x) is not None:
+            # Later items sit below the fold: scroll and look in the menu's column.
+            for _ in range(2):
+                self.human.scroll("down", 3)
+                time.sleep(1.2)
+                item = menu_column_item(self.items(), entry, self.panel_x)
+                if item is not None:
+                    break
+        if item is None:
+            return None
+        self.click(item)
+        time.sleep(2.0)
+        items = self.wait_heading(heading, 10)
+        return items if heading_of(items, heading, self.panel_x) is not None else None
+
+    def open_section(self, section: str, heading: str) -> list[dict]:
+        """The section, once its heading has drawn: by the About menu, else by its address."""
+        items = self.by_menu(section, heading)
+        if items is None:
+            self.log("INFO", f"Page info: About menu did not open {section}; going by its address")
+            self.go(section_url(self.profile_url, section))
+            time.sleep(SECTION_WAIT_S)
+            items = self.wait_heading(heading, 15)
+        # The heading draws before the rows under it: read until the panel stops changing.
+        for _ in range(4):
+            time.sleep(1.5)
+            again = self.items()
+            if self.panel_texts(again) == self.panel_texts(items):
+                return again
+            items = again
+        return items
+
+    def panel_texts(self, items: list[dict]) -> list[str]:
+        return sorted(_norm(item["text"]) for item in items if item["center"][0] > self.panel_x)
+
+    # --- saving -------------------------------------------------------------------------------
+    def save(self, items: list[dict], below_y: float, wait: float = SAVE_WAIT_S, button: str = "Save",
+             gone: str = "Cancel") -> None:
+        """The editor's Save button below `below_y`, or Cancel in a dry run; then waits for the
+        editor to close. An editor still open after Save means Facebook did not take the value."""
+        def lowest(label):
+            found = [item for item in items if _norm(item["text"]) == _norm(label) and item["center"][1] > below_y]
+            return min(found, key=lambda item: item["center"][1]) if found else None
+        save, cancel = lowest(button), lowest(gone)
+        if save is None:
+            raise StepFailed(f"no {button} button; screen shows {[i['text'] for i in items][:25]}")
+        if self.dry_run:
+            self.log("INFO", "Dry run: not saving")
+            if cancel is not None:
+                self.click(cancel)
+            else:
+                self.human.key_press("Escape")
+            time.sleep(1.5)
+            self.discard_prompt()
+            raise DryRun()
+        self.click(save)
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            time.sleep(1.5)
+            now = self.items()
+            if not any(_norm(item["text"]) == _norm(button) and item["center"][1] > below_y - 5
+                       and abs(item["center"][0] - save["center"][0]) < 60 for item in now):
+                time.sleep(1.0)
+                return
+        self.capture_evidence("page_info_not_saved", error_code="not_saved")
+        raise StepFailed("needs verification: Facebook kept the editor open after Save")
+
+    def discard_prompt(self) -> None:
+        """Facebook asks before dropping a photo just chosen: discard it."""
+        for item in self.items():
+            if _norm(item["text"]) in ("discard", "discard changes", "leave"):
+                self.click(item)
+                time.sleep(1.5)
+                return
+
+    # --- text fields --------------------------------------------------------------------------
+    def fill_text(self, field: str, value: str) -> str:
+        section, heading, label = SECTIONS[field]
+        items = self.open_section(section, heading)
+        row = empty_row(items, heading, label, self.panel_x)
+        if row is None:
+            if heading_of(items, heading, self.panel_x) is None:
+                raise StepFailed(f"no {heading} section; screen shows {[i['text'] for i in items][:25]}")
+            return "already_set"
+        head = heading_of(items, heading, self.panel_x)
+        self.click(row)
+        _, items = self.wait_for(("Cancel",), EDITOR_WAIT_S)
+        placeholder = [item for item in items if _norm(item["text"]) == _norm(PLACEHOLDERS[field])
+                       and item["center"][1] > head["center"][1] + ROW_BELOW[0]]
+        if placeholder:
+            self.click(min(placeholder, key=lambda item: item["center"][1]))
+            time.sleep(0.4)
+        text = national_number(value) if field == "phone" else value
+        self.type(text, prose=field == "bio")
+        time.sleep(0.8)
+        self.save(self.items(), head["center"][1])
+        return "filled"
+
+    def fill_bio(self, value: str) -> str:
+        return self.fill_text("bio", value)
+
+    def fill_email(self, value: str) -> str:
+        return self.fill_text("email", value)
+
+    def fill_phone(self, value: str) -> str:
+        return self.fill_text("phone", value)
+
+    def fill_website(self, value: str) -> str:
+        items = self.open_section("directory_links", "Links")
+        head = heading_of(items, "Links", self.panel_x)
+        if head is None:
+            raise StepFailed(f"no Links section; screen shows {[i['text'] for i in items][:25]}")
+        if has_link(items, head):
+            return "already_set"
+        raise StepFailed("adding a website is not supported on PC yet")
+
+    def fill_address(self, value: dict) -> str:
+        items = self.open_section("directory_basic_info", "Address")
+        if heading_of(items, "Address", self.panel_x) is None:
+            raise StepFailed(f"no Address section; screen shows {[i['text'] for i in items][:25]}")
+        if empty_row(items, "Address", "Address", self.panel_x) is None:
+            return "already_set"
+        raise StepFailed("adding an address is not supported on PC yet")
+
+    # --- photos -------------------------------------------------------------------------------
+    def profile_top(self) -> list[dict]:
+        self.go(PROFILE_URL)
+        time.sleep(SECTION_WAIT_S)
+        self.human.scroll("up", 15)
+        time.sleep(1.5)
+        return self.items()
+
+    def page_name(self, items: list[dict]) -> dict:
+        name = _norm((self.profile_config or {}).get("name") or "")
+        found = [item for item in items if _norm(item["text"]) == name and item["center"][0] > 600]
+        if not found:
+            raise StepFailed(f"the Page's name {name!r} is not on its profile")
+        return max(found, key=lambda item: item["bounds"][3] - item["bounds"][1])
+
+    def profile_state(self) -> tuple[bool, tuple[float, float]]:
+        items = self.profile_top()
+        circle = find_profile_circle(self._screen, self.page_name(items))
+        if circle is None:
+            raise StepFailed("could not find the profile picture")
+        centre, radius = circle
+        return default_profile_picture(self._screen, centre, radius * 0.9), centre
+
+    def attach(self, path: str) -> None:
+        if not self.attach_file_gtk(path):
+            raise StepFailed("the file chooser did not take the photo")
+
+    def fill_profile_photo(self, path: str) -> str:
+        default, centre = self.profile_state()
+        if not default:
+            return "already_set"
+        time.sleep(3.0)  # a picture still loading looks flat: judge it again
+        default, centre = self.profile_state()
+        if not default:
+            return "already_set"
+        self.click(centre)
+        choose, _ = self.wait_for(("Choose profile picture",), EDITOR_WAIT_S)
+        self.click(choose)
+        upload, _ = self.wait_for(("Upload photo",), EDITOR_WAIT_S, exact=False)
+        self.click(upload)
+        self.attach(path)
+        _, items = self.wait_for(("Save",), 30)
+        self.capture_evidence("page_info_profile_preview", self._screen)
+        self.save(items, 0, PHOTO_SAVE_WAIT_S)
+        return "filled"
+
+    def fill_cover_photo(self, path: str) -> str:
+        self.profile_top()
+        try:
+            add, _ = self.wait_for(("Add cover photo",), 3)
+        except StepFailed:
+            return "already_set"
+        self.click(add)
+        upload, _ = self.wait_for(("Upload photo",), EDITOR_WAIT_S)
+        self.click(upload)
+        self.attach(path)
+        # The chooser dialog has the same title, so wait for the preview's Save button: a slow
+        # upload keeps the chooser up with a spinner for a while.
+        title, items = self.wait_for(("Update Cover Photo",), 30)
+        deadline = time.time() + PHOTO_SAVE_WAIT_S
+        while not any(_norm(item["text"]) == "save" and item["center"][1] > title["center"][1] for item in items):
+            if time.time() > deadline:
+                break  # save() reports what the screen shows
+            time.sleep(2.0)
+            items = self.items()
+            title = heading_of(items, "Update Cover Photo") or title
+        time.sleep(1.5)  # the photo draws into the dialog after its buttons
+        items = self.items()
+        self.capture_evidence("page_info_cover_preview", self._screen)
+        self.save(items, title["center"][1], PHOTO_SAVE_WAIT_S)
+        return "filled"
+
+    def still_empty(self, field: str) -> bool:
+        if field in ("bio", "email", "phone"):
+            section, heading, label = SECTIONS[field]
+            return empty_row(self.open_section(section, heading), heading, label, self.panel_x) is not None
+        if field == "profile_photo":
+            return self.profile_state()[0]
+        self.profile_top()
+        try:
+            self.wait_for(("Add cover photo",), 3)
+            return True
+        except StepFailed:
+            return False
+
+    # --- the run ------------------------------------------------------------------------------
+    def run(self) -> bool:
+        self.set_stage("opening")
+        self.go(PROFILE_URL)
+        time.sleep(SECTION_WAIT_S + 2)
+        self.profile_url = self.client.get_current_url() or ""
+        try:
+            self.wait_for(("Manage Page",), 20)
+        except StepFailed:
+            self.capture_evidence("page_info_not_a_page", error_code="not_a_page")
+            self.result_error = "This account does not act as a Page here (no Manage Page panel)."
+            return False
+        self.set_stage("filling")
+        fields: dict[str, str] = {}
+        for field in ORDER:
+            if field not in self.values:
+                continue
+            self.log("STEP", f"Page info: {field}")
+            try:
+                outcome = getattr(self, f"fill_{field}")(self.values[field])
+            except DryRun:
+                outcome = "would_fill"
+            except StepFailed as failure:
+                outcome = f"failed: {str(failure)[:200]}"
+                self.capture_evidence(f"page_info_{field}", error_code=f"{field}_failed")
+                self.human.key_press("Escape", check=False)
+                time.sleep(1.0)
+            except Exception as failure:  # one field's surprise should not lose the others
+                outcome = f"failed: {type(failure).__name__}: {str(failure)[:180]}"
+                self.capture_evidence(f"page_info_{field}", error_code=f"{field}_error")
+            fields[field] = outcome
+            self.log("INFO", f"Page info {field}: {outcome[:160]}")
+        self.set_stage("verifying_fields")
+        for field, outcome in list(fields.items()):
+            try:
+                if outcome == "filled" and self.still_empty(field):
+                    fields[field] = "failed: still empty after saving"
+                    self.log("WARN", f"Page info {field}: still empty after saving")
+            except StepFailed as failure:
+                self.log("WARN", f"Page info {field}: could not check it again ({failure})")
+        self.capture_evidence("page_info_done")
+        self.result_extra = {"page_info": True, "fields": fields}
+        return True

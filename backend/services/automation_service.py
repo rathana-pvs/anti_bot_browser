@@ -1149,7 +1149,25 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
             pin_m["execution"]["brain"] = brain_pin
             save_posting_queue(pin_q)
 
-    if task_type == "warming":
+    fill_page = task_type == "warming" and normalize_warming_options(target_post.get("warming_options"))["page_info"]
+    if fill_page:
+        # Fill Page info: the account's own browser task, given the plan's values; a warming item otherwise.
+        from backend.services import page_info
+        try:
+            plan_file = await asyncio.to_thread(page_info.runner_plan_file, profile_id, execution_id)
+        except (ValueError, OSError) as error:
+            queue = load_posting_queue()
+            match = find_queue_execution(queue, execution_id)
+            if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+                match["execution"].update(status="failed_before_publish", stage="failed_before_publish",
+                                          error=f"Page info: {error}", ended_at=datetime.now(timezone.utc).isoformat())
+                release_execution_lease(match["execution"], lease_id)
+                save_posting_queue(queue)
+            page_info.record_result(profile_id, execution_id, "failed_before_publish", None, str(error))
+            asyncio.create_task(_delayed_dispatch(100))
+            return {"success": False, "status": "failed_before_publish", "error": str(error)}
+        args = ["-u", str(runner_script), "--profile", profile_id, "--task", "page_info", "--plan", str(plan_file)]
+    elif task_type == "warming":
         args.extend(["--warming-options", json.dumps(normalize_warming_options(target_post.get("warming_options")))])
         args.extend(["--scrolls", str(target_post.get("scrolls") or 4)])
     if target_exec.get("spun_caption"):
@@ -1200,6 +1218,10 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
             match["execution"]["ended_at"] = task_record["ended_at"]
             release_execution_lease(match["execution"], lease_id)
             save_posting_queue(queue)
+        if fill_page:
+            from backend.services import page_info
+            page_info.record_result(profile_id, execution_id, "failed_before_publish", None,
+                                    f"Container startup failed: {error}")
 
         try:
             await stop_profile_container_after_report(profile_id)
@@ -1330,6 +1352,10 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
             ex["telemetry"] = res["telemetry"]
         if res.get("facebook_identity") in ("page", "personal"):
             ex["facebook_identity"] = res["facebook_identity"]
+        if fill_page:
+            from backend.services import page_info
+            ex["page_info_fields"] = res.get("fields") or {}
+            page_info.record_result(profile_id, execution_id, ex["status"], res, ex.get("error"))
 
         ex["logs"] = [l["message"] for l in task_record["logs"]]
         network_recovery.refresh_recovery(ex, target_post.get("type"), time.time())

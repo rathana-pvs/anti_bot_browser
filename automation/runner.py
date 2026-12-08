@@ -21,6 +21,7 @@ from tasks.facebook_post import FacebookPostTask
 from tasks.facebook_reel import FacebookReelTask
 from tasks.facebook_comment import FacebookCommentTask
 from tasks.facebook_preparation import FacebookPreparationTask
+from tasks.facebook_page_info import FacebookPageInfoTask
 from engine.brain_runtime import BrainRegistry
 from engine.runtime_paths import automation_dir, profiles_dir
 from preparation_result import write_result as write_preparation_result
@@ -33,7 +34,7 @@ BRAINS_ROOT = automation_dir() / "brains"
 def main():
     parser = argparse.ArgumentParser(description="Isolated Browser Automation Runner")
     parser.add_argument("--profile", required=True, help="Profile ID (e.g. profile_001)")
-    parser.add_argument("--task", required=True, choices=["warming", "preparation", "post", "reel", "comment"], help="Task to execute")
+    parser.add_argument("--task", required=True, choices=["warming", "preparation", "post", "reel", "comment", "page_info"], help="Task to execute")
     parser.add_argument("--caption", default="", help="Post caption (required for post/reel task)")
     parser.add_argument("--comment-link", default=None, help="Destination URL for first comment")
     parser.add_argument("--post-url", default=None, help="Target post URL for standalone comment task")
@@ -41,6 +42,8 @@ def main():
     parser.add_argument("--scrolls", type=int, default=4, help="Scroll count for warming task")
     parser.add_argument("--warming-options", default=None, help="JSON passive browsing preferences")
     parser.add_argument("--preparation-mode", choices=["brief", "extended"], default="brief")
+    parser.add_argument("--plan", help="page_info task: JSON file of the values to fill")
+    parser.add_argument("--dry-run", action="store_true", help="page_info task: every editor up to Save, nothing saved")
     parser.add_argument(
         "--brain-version",
         default=None,
@@ -61,6 +64,16 @@ def main():
         brain_package = None
         if args.task == "preparation":
             task = FacebookPreparationTask(profile_id=args.profile, mode=args.preparation_mode)
+            success = task.run()
+            result["success"] = success
+            result["logs"] = task.logs
+        elif args.task == "page_info":
+            if not args.plan:
+                print(json.dumps({"error": "Missing --plan for page_info task"}))
+                sys.exit(1)
+            with open(args.plan, "r", encoding="utf-8") as handle:
+                values = json.load(handle)
+            task = FacebookPageInfoTask(profile_id=args.profile, values=values, dry_run=args.dry_run)
             success = task.run()
             result["success"] = success
             result["logs"] = task.logs
