@@ -379,9 +379,19 @@ def edit_plan(profile_id: str, changes: dict) -> dict:
     return _save_plan(profile_id, record)
 
 
+DONE = ("filled", "already_set")
+
+
+def done_fields(record: dict) -> set[str]:
+    """Fields an earlier run filled or found already on the Page: not opened again."""
+    results = (record.get("last_run") or {}).get("fields") or {}
+    return {field for field, outcome in results.items() if outcome in DONE}
+
+
 def runnable(record: dict) -> dict:
-    """What the phone runner gets: only the chosen fields that have a value."""
+    """What the runner gets: the chosen fields that have a value and are not done yet."""
     plan, fields = record["plan"], record["fields"]
+    done = done_fields(record)
     address = plan.get("address") or {}
     values = {
         "bio": plan.get("bio"), "website": plan.get("website"), "email": plan.get("email"),
@@ -389,11 +399,13 @@ def runnable(record: dict) -> dict:
         "address": address if address.get("city") and address.get("street") else None,
         "profile_photo": plan.get("profile_photo"), "cover_photo": plan.get("cover_photo"),
     }
-    chosen = {field: values[field] for field in FIELDS if fields.get(field) and values[field]}
+    chosen = {field: values[field] for field in FIELDS if fields.get(field) and values[field] and field not in done}
     for field in ("profile_photo", "cover_photo"):
         if field in chosen and not Path(chosen[field]).is_file():
             raise ValueError(f"The {field.replace('_', ' ')} file is missing: {chosen[field]}")
     if not chosen:
+        if any(fields.get(field) for field in done):
+            raise ValueError("This Page already has every chosen field.")
         raise ValueError("Nothing to fill: choose at least one field.")
     return chosen
 
@@ -519,9 +531,13 @@ def record_result(profile_id: str, execution_id: str, status: str, result: dict 
         record = load_plan(profile_id)
         if not record:
             return
-        fields = (result or {}).get("fields") or {}
+        # A run skips fields that are done, so keep their earlier outcome beside this run's.
+        earlier = (record.get("last_run") or {}).get("fields") or {}
+        fields = {name: outcome for name, outcome in earlier.items() if outcome in DONE}
+        fields.update((result or {}).get("fields") or {})
         if status == "completed":
-            failed = [name for name, outcome in fields.items() if outcome not in ("filled", "already_set")]
+            chosen = [name for name in FIELDS if (record.get("fields") or {}).get(name, True)]
+            failed = [name for name in chosen if name in fields and fields[name] not in DONE]
             record["status"] = "partial" if failed else "done"
         else:
             record["status"] = "failed"

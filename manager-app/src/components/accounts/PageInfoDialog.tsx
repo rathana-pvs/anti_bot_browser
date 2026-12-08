@@ -13,7 +13,7 @@ import { Input } from '../ui/Input';
 import { Select } from '../ui/Select';
 import { Textarea } from '../ui/Textarea';
 import { isAndroid } from './accountModel';
-import { groupRun } from './pageInfoResult';
+import { doneOnAll, groupRun } from './pageInfoResult';
 
 const TOPICS: { value: PageTopic; label: string }[] = [
   { value: 'usa_world', label: 'USA and world news' }, { value: 'usa', label: 'USA news' }, { value: 'world', label: 'World news' },
@@ -155,13 +155,18 @@ export const PageInfoDialog: React.FC<{ profiles: Profile[]; onClose: () => void
               <div className="space-y-1">
                 <span className="text-zinc-300">Fill</span>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {PAGE_FIELDS.map(field => <label key={field} className="flex items-center gap-2 text-zinc-300">
-                    <Checkbox checked={kit.fields[field]} onCheckedChange={on => setField(field, on)} ariaLabel={FIELD_LABEL[field]} />{FIELD_LABEL[field]}
-                  </label>)}
+                  {PAGE_FIELDS.map(field => {
+                    // Done on every chosen Page: the run skips it, so it shows unticked.
+                    const done = doneOnAll(field, phones.map(p => plans[p.id]?.last_run?.fields));
+                    return <label key={field} className={`flex items-center gap-2 ${done ? 'text-zinc-500' : 'text-zinc-300'}`}>
+                      <Checkbox checked={kit.fields[field] && !done} disabled={done} onCheckedChange={on => setField(field, on)} ariaLabel={FIELD_LABEL[field]} />
+                      {FIELD_LABEL[field]}{done && <span className="text-[11px] text-emerald-400/80">done</span>}
+                    </label>;
+                  })}
                 </div>
               </div>
             </div>
-            <p className="text-[11px] text-zinc-500">The address is in or near the city of each account's proxy exit. A US Page's phone is that city's area code with a 555-01xx number, a range kept for fiction that no real line uses; Pages outside the US get no phone. Only empty fields are filled; nothing already on a Page is replaced.</p>
+            <p className="text-[11px] text-zinc-500">The address is in or near the city of each account's proxy exit. A US Page's phone is that city's area code with a 555-01xx number, a range kept for fiction that no real line uses; Pages outside the US get no phone. Only empty fields are filled; nothing already on a Page is replaced, and a field a run already filled or found set is not checked again.</p>
           </section>}
 
           {kit && <section className="overflow-hidden rounded-lg border border-zinc-800">

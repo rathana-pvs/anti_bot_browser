@@ -28,3 +28,11 @@ export function groupRun<F extends string>(order: readonly F[], fields: Partial<
   }
   return groups;
 }
+
+const DONE = ['filled', 'already_set'];
+
+/** A field every chosen Page already has (an earlier run filled it or found it set); false when no
+ * Page is chosen or one of them has no run yet. */
+export function doneOnAll(field: string, results: (Partial<Record<string, string>> | undefined)[]): boolean {
+  return results.length > 0 && results.every(fields => DONE.includes(fields?.[field] ?? ''));
+}

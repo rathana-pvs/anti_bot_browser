@@ -200,3 +200,23 @@ def test_a_pc_run_shares_its_photos_with_the_container_and_removes_them(world, m
     page_info.make_plan("profile_001", object(), generate=fake_gemini())
     values = json.loads(page_info.runner_plan_file("profile_001", "exec_pageinfo_10").read_text())
     assert values["profile_photo"].startswith(str(world["photos"]["profile"]))
+
+
+def test_fields_already_done_are_skipped_and_kept_across_runs(world):
+    page_info.make_plan("profile_001", object(), generate=fake_gemini())
+    page_info.record_result("profile_001", "exec_pageinfo_1", "completed", {"fields": {
+        "bio": "filled", "website": "already_set", "email": "failed: still empty after saving",
+        "phone": "filled", "address": "already_set", "profile_photo": "filled", "cover_photo": "failed: no Save"}})
+    record = page_info.load_plan("profile_001")
+    assert set(page_info.runnable(record)) == {"email", "cover_photo"}
+    # The next run only reports what it touched; the earlier done fields stay in the result.
+    page_info.record_result("profile_001", "exec_pageinfo_2", "completed",
+                            {"fields": {"email": "filled", "cover_photo": "filled"}})
+    record = page_info.load_plan("profile_001")
+    assert record["status"] == "done" and record["last_run"]["fields"]["bio"] == "filled"
+    with pytest.raises(ValueError, match="already has every chosen field"):
+        page_info.runnable(record)
+    # A new plan keeps what the Page already has.
+    record = page_info.make_plan("profile_001", object(), generate=fake_gemini())
+    with pytest.raises(ValueError, match="already has every chosen field"):
+        page_info.runnable(record)

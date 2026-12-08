@@ -33,3 +33,11 @@ test('a rehearsal and fields the run skipped are not missing', () => {
   assert.equal(groups.filled.length + groups.alreadySet.length, 0);
   assert.deepEqual(groups.missing.map(m => [m.field, m.reason]), [['phone', 'needs checking on the Page']]);
 });
+
+test('a field is done only when every chosen Page has it', () => {
+  const { doneOnAll } = exports;
+  assert.equal(doneOnAll('bio', [{ bio: 'filled' }, { bio: 'already_set' }]), true);
+  assert.equal(doneOnAll('bio', [{ bio: 'filled' }, { bio: 'failed: no Save' }]), false);
+  assert.equal(doneOnAll('bio', [{ bio: 'filled' }, undefined]), false);
+  assert.equal(doneOnAll('bio', []), false);
+});
