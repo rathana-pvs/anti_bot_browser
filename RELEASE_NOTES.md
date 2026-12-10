@@ -1,3 +1,30 @@
+# Version 2.5.8
+
+- **Fill Page info**: fill a Facebook Page's bio, email, phone, profile
+  picture and cover from saved settings, for one or many accounts. It works
+  on phone accounts and PC accounts and goes through the queue like any
+  other job. On PC, website and address are only checked for now.
+- The Fill Page info dialog shows what each account's last run filled, what
+  was already set and what is still missing, and why. Fields that are
+  already done are skipped. A Page with every chosen field done is not
+  queued again.
+- New **Overwrite** setting for Page info, off by default. When it's on, PC
+  accounts replace the chosen fields (and upload the pictures again) instead
+  of filling only empty ones. Phones still fill only empty fields.
+- **Central server**: in Settings → Central server, connect this PC with an
+  enrollment code. You can then lease proxies by city or by name (for
+  example NY-2). The account forms offer "New NY proxy from the server"
+  directly. Central proxies are shown by name instead of the shared relay
+  address.
+- This PC reports its phones, accounts and their health to the central
+  server every 5 minutes, and again a few seconds after a proxy change.
+  **Send report now** is in Settings → Central server.
+- Devices: new Android users are no longer refused at the phone's switcher
+  limit. The phone itself says when it can't make one.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 2.5.7
 
 - Queue: each row now shows whether the account is on a **Phone** or the
