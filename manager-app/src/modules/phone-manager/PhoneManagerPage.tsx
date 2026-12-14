@@ -140,6 +140,8 @@ function DevicesSection({ phones, reservations, onChanged }: {
           </p>
         </div>
         <Badge variant={online ? 'success' : 'neutral'}>{online ? 'Connected' : 'Not connected'}</Badge>
+        {online && device.health?.adb_root && <Badge variant="warning"
+          title="ADB runs as root, so this phone's accounts can't be used until it is back to normal.">ADB root · accounts paused</Badge>}
         {reservation ? <ReservationBadge reservation={reservation} /> : <Badge>Free</Badge>}
         {reservation?.state === 'interrupted' && <Button size="sm" variant="outline" loading={clearing === device.serial}
           onClick={() => void clear(device, reservation)}>Free phone</Button>}

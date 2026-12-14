@@ -14,6 +14,8 @@ export interface DeviceHealth {
   current_user: number | null;
   max_users: number | null;
   facebook_version: string | null;
+  /** ADB runs as root: none of the phone's accounts can be used until it is back to normal. */
+  adb_root?: boolean | null;
 }
 
 export interface AndroidUserRow {

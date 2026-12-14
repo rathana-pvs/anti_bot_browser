@@ -132,7 +132,9 @@ def _health(client: AdbClient, serial: str) -> dict:
              ("memory", client.memory), ("timezone", client.timezone_state),
              ("user_switcher", client.user_switcher_enabled),
              ("current_user", client.current_user), ("max_users", client.max_users),
-             ("facebook_version", client.package_version), ("ownership", _ownership_reader(client)))
+             ("facebook_version", client.package_version), ("ownership", _ownership_reader(client)),
+             # ADB as root: none of the phone's users may be used meanwhile (`ensure_not_rooted`).
+             ("adb_root", lambda serial: "uid=0(root)" in client.shell(serial, "id")))
 
     def read_one(read) -> Any:
         try:
@@ -507,15 +509,40 @@ class PhoneBusy(AdbError):
     """A queued job holds the phone, so it can't switch users or take input until the job ends."""
 
 
+class PhoneRooted(PhoneBusy):
+    """ADB on the phone runs as root, so none of its Android users may be used until it is back to normal."""
+
+
+ROOT_MESSAGE = ("ADB on this phone is running as root, so its accounts can't be used. Turn off Rooted debugging "
+                "in Developer options (or reconnect the phone after a backup), then try again.")
+
+
+def adb_root_active(serial: str, client: AdbClient | None = None) -> bool:
+    """True while the phone's adbd runs as root. A phone that can't be asked is not treated as rooted:
+    whatever was about to use it fails on its own."""
+    try:
+        return "uid=0(root)" in (client or _client()).shell(canonical_serial(serial), "id")
+    except AdbError:
+        return False
+
+
+def ensure_not_rooted(serial: str, client: AdbClient | None = None) -> None:
+    """The rule: no Android user is used while ADB runs as root."""
+    if adb_root_active(serial, client):
+        raise PhoneRooted(ROOT_MESSAGE)
+
+
 def _switching(serial: str) -> bool:
     """True while someone holds this phone's switch lock (call with `_store_lock` held)."""
     return any(lock.locked() for key, lock in _switch_locks.items() if canonical_serial(key) == serial)
 
 
 def hold_for_job(serial: str, holder: str, profile_id: str | None = None) -> bool:
-    """Reserves the phone for one queued job; False when another job has it or someone is
-    switching its users by hand, so the job waits instead of failing mid-switch."""
+    """Reserves the phone for one queued job; False when another job has it, someone is switching
+    its users by hand, or ADB runs as root, so the job waits instead of failing part-way."""
     serial = canonical_serial(serial)
+    if adb_root_active(serial):
+        return False
     with _store_lock:
         if _switching(serial):
             return False
@@ -591,6 +618,7 @@ def phone_lock(serial: str, job: bool = False):
     """One switch at a time per phone: only the user on screen can be seen and controlled. While a
     queued job holds the phone, only that job (`job=True`) may switch it."""
     serial = canonical_serial(serial)
+    ensure_not_rooted(serial)
     # The job check and taking the switch lock happen together under `_store_lock`, where
     # `hold_for_job` also reserves, so a job can't take the phone in between.
     with _store_lock:

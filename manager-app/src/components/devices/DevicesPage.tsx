@@ -51,6 +51,12 @@ function stateBadge(device: AndroidDevice) {
   return <Badge variant={state.variant}>{state.label}</Badge>;
 }
 
+/** ADB as root: none of the phone's accounts can be used until it is back to normal. */
+function rootBadge(device: AndroidDevice) {
+  if (device.state !== 'device' || !device.health?.adb_root) return null;
+  return <Badge variant="warning" title="ADB on this phone runs as root, so its accounts can't be opened, switched or used by queued jobs. Turn off Rooted debugging in Developer options, or reconnect the phone after a backup.">ADB root · accounts paused</Badge>;
+}
+
 function roleBadge(device: AndroidDevice) {
   if (device.role === 'primary') return <Badge variant="success">Managed here</Badge>;
   if (device.role === 'secondary') return <Badge variant="warning">Managed by {device.primary_name || 'another PC'}</Badge>;
@@ -385,7 +391,7 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
         {device && <section aria-label={device.label} className="min-w-0 rounded-panel border border-zinc-800 bg-surface/70 lg:flex lg:h-full lg:flex-col">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-800 px-4 py-3">
             <div className="min-w-0 flex-1">
-              <p className="flex items-center gap-2 truncate text-sm font-semibold text-zinc-100">{device.label} {stateBadge(device)} {roleBadge(device)}</p>
+              <p className="flex items-center gap-2 truncate text-sm font-semibold text-zinc-100">{device.label} {stateBadge(device)} {rootBadge(device)} {roleBadge(device)}</p>
               <p className="truncate text-[11px] text-zinc-500">
                 {[device.manufacturer, device.model, device.android_version && `Android ${device.android_version}`, device.serial].filter(Boolean).join(' · ')}
               </p>
@@ -659,6 +665,7 @@ function DeviceCard({ device, timeIssue, selected, onSelect }: { device: Android
       <Smartphone className="h-4 w-4 shrink-0 text-zinc-400" />
       <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-100">{device.label}</span>
       {stateBadge(device)}
+      {rootBadge(device)}
     </div>
     <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-400">
       {device.connection === 'usb' && <span className="flex items-center gap-1"><Usb className="h-3 w-3" />USB</span>}

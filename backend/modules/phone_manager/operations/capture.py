@@ -10,6 +10,8 @@ data on the phone is never written, but the phone is disturbed while this runs:
 
 Afterwards the phone is put back: the users that were running are started again and the user that
 was on screen is switched back to. Anything that could not be put back is reported as a warning.
+No user is started again while ADB is still root (the rule in `android_devices.ensure_not_rooted`):
+the target user is started only to copy its data, with Facebook stopped.
 
 Runs in its own worker process (see `run_worker`), holding the phone's maintenance reservation.
 """
@@ -225,7 +227,17 @@ def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progres
         failure: Exception | None = exc
     else:
         failure = None
-    warnings += _put_back(client, serial, was_running, was_current, progress)
+    # The rule: no Android user is used while ADB runs as root. If it is still root (it was before
+    # the capture, or switching back failed), the users stay stopped and the phone says why.
+    try:
+        still_root = _is_root(client, serial)
+    except AdbError:
+        still_root = True  # can't tell; don't start anyone
+    if still_root:
+        warnings.append("ADB is still running as root, so the phone's users were left stopped. Turn off Rooted "
+                        "debugging or reconnect the phone; queued jobs start the users they need.")
+    else:
+        warnings += _put_back(client, serial, was_running, was_current, progress)
     if failure is not None:
         if warnings and isinstance(failure, (CaptureFailed, AdbError)):
             raise CaptureFailed(f"{failure} Afterwards: {'; '.join(warnings)}") from failure

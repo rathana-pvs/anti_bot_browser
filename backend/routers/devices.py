@@ -263,6 +263,8 @@ async def live_view(websocket: WebSocket, serial: str, user_id: int | None = Non
     await websocket.accept()
     session = None
     try:
+        # No Android user is shown or controlled while ADB runs as root; the viewer retries until it isn't.
+        await run_in_threadpool(android_devices.ensure_not_rooted, serial)
         # While a queued job holds the phone, the job's own account can be watched, never switched or touched.
         watching = user_id is not None and await run_in_threadpool(android_devices.watch_job, serial, user_id)
         if user_id is not None and not watching and not await run_in_threadpool(android_devices.show_if_on_screen, serial, user_id):

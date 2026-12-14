@@ -28,6 +28,14 @@ def isolated_phone_reservations(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def phones_not_rooted(monkeypatch):
+    """The ADB root check asks the phone; tests must never reach a real one. Tests of the rule
+    put the real check back."""
+    from backend.services import android_devices
+    monkeypatch.setattr(android_devices, "adb_root_active", lambda serial, client=None: False)
+
+
+@pytest.fixture(autouse=True)
 def no_delayed_central_reports(monkeypatch):
     """Saving the proxy pool schedules a report to the central server. Tests never send one later, from a
     timer, to whatever server this machine's own data/central_server.json points at."""
