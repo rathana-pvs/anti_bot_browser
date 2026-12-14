@@ -16,7 +16,6 @@ import { Field } from '../../components/ui/Field';
 import { Input } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
 import { Spinner } from '../../components/ui/Spinner';
-import { Textarea } from '../../components/ui/Textarea';
 import { useAppDialog } from '../../components/ui/AppDialogProvider';
 import { cn } from '../../components/ui/cn';
 
@@ -41,8 +40,6 @@ const seenText = (seconds: number) => {
   return days <= 0 ? 'Seen today' : days === 1 ? 'Seen yesterday' : `Seen ${days} days ago`;
 };
 const formatFollowers = (value: number | null) => value == null ? '—' : new Intl.NumberFormat(undefined, { notation: 'compact' }).format(value);
-const ALL = '__all__';
-const NO_GROUP = '__none__';
 
 /** Page Manager: Facebook Pages, the identities that are their admins, and the accounts working as each. */
 export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAccount: (profileId: string) => void }) {
@@ -51,7 +48,6 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [group, setGroup] = useState(ALL);
   const [status, setStatus] = useState<'active' | 'archived' | 'all'>('active');
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -71,20 +67,13 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
   }, []);
   useEffect(() => { if (active) void load(); }, [active, load]);
 
-  const groups = useMemo(() => {
-    const names = new Set((overview?.pages ?? []).map(page => page.group_name).filter((name): name is string => !!name));
-    return [{ value: ALL, label: 'All groups' }, { value: NO_GROUP, label: 'No group' },
-      ...[...names].sort().map(name => ({ value: name, label: name }))];
-  }, [overview]);
-
   const visible = useMemo(() => (overview?.pages ?? []).filter(page => {
     const text = search.trim().toLowerCase();
     if (text && ![page.name, page.page_id, page.username ?? '', ...page.tags, ...page.admins.map(admin => `${admin.name ?? ''} ${admin.uid ?? ''}`)]
       .some(value => value.toLowerCase().includes(text))) return false;
-    if (group === NO_GROUP ? !!page.group_name : group !== ALL && page.group_name !== group) return false;
     if (status !== 'all' && page.status !== status) return false;
     return !attentionOnly || page.health.level !== 'ok';
-  }), [overview, search, group, status, attentionOnly]);
+  }), [overview, search, status, attentionOnly]);
 
   const current = overview?.pages.find(page => page.page_id === selected) ?? null;
   const danger = (overview?.pages ?? []).filter(page => page.health.level === 'danger').length;
@@ -134,7 +123,6 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
         <div className="space-y-2 border-b border-border p-3">
           <Input placeholder="Search Pages, admins or UIDs" value={search} onChange={event => setSearch(event.target.value)} aria-label="Search Pages" />
           <div className="flex gap-2">
-            <Select value={group} options={groups} onValueChange={setGroup} ariaLabel="Group" />
             <Select value={status} onValueChange={value => setStatus(value as typeof status)} ariaLabel="Status"
               options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All' }]} />
           </div>
@@ -156,7 +144,7 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
             <HealthIcon health={page.health} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium text-zinc-100">{page.name}</span>
-              <span className="block truncate text-[11px] text-zinc-500">{formatFollowers(page.followers)} followers{page.group_name ? ` · ${page.group_name}` : ''}</span>
+              <span className="block truncate text-[11px] text-zinc-500">{formatFollowers(page.followers)} followers</span>
             </span>
             <Badge variant={page.health.level === 'danger' ? 'danger' : page.at_risk ? 'warning' : 'success'} title="Live admins out of all admins">{page.live_admins}/{page.admin_count}</Badge>
           </button>)}
@@ -269,20 +257,16 @@ function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: 
           {page.source === 'seen' && <Badge className="whitespace-nowrap" variant="info" title="A warming visit saw an account switched into this Page and added it.">Found by warming</Badge>}
         </h2>
         <p className="mt-1 text-xs text-zinc-500">
-          Page ID {page.page_id}{page.username ? ` · @${page.username}` : ''}{page.category ? ` · ${page.category}` : ''}
+          Page ID {page.page_id}{page.username ? ` · @${page.username}` : ''}
           {' · '}{formatFollowers(page.followers)} followers
           {trend && <span className={trend.change < 0 ? 'text-amber-400' : 'text-emerald-400'} title={`From ${trend.from.toLocaleString()} to ${trend.to.toLocaleString()} over ${trend.days} days of warming readings`}>
             {' '}({trend.change >= 0 ? '+' : ''}{formatFollowers(trend.change)} in {trend.days} days)</span>}
         </p>
-        {(page.group_name || page.tags.length > 0) && <div className="mt-2 flex flex-wrap gap-1">
-          {page.group_name && <Badge variant="info">{page.group_name}</Badge>}
-          {page.tags.map(tag => <Badge key={tag}>{tag}</Badge>)}
-        </div>}
       </div>
       <Button size="sm" variant="outline" onClick={() => window.open(`https://www.facebook.com/profile.php?id=${page.page_id}`, '_blank', 'noopener')}>
         <ExternalLink className="mr-1.5 h-3.5 w-3.5" />Open on Facebook
       </Button>
-      <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Edit</Button>
+      <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Rename</Button>
       <Button size="sm" variant="outline" onClick={() => void toggleArchive()}>
         {page.status === 'active' ? <><Archive className="mr-1.5 h-3.5 w-3.5" />Archive</> : <><ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore</>}
       </Button>
@@ -295,7 +279,6 @@ function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: 
 
     {history.length > 1 && <FollowersChart history={history} />}
 
-    {page.notes && <p className="whitespace-pre-wrap rounded-lg border border-border bg-surface px-3 py-2 text-xs text-zinc-300">{page.notes}</p>}
 
     <div>
       <div className="mb-2 flex items-center gap-2">
@@ -384,25 +367,26 @@ function followerTrend(history: FollowerReading[]) {
 function PageDialog({ page, initial, onClose, onSaved }: {
   page?: FacebookPage; initial?: Partial<NewPage>; onClose: () => void; onSaved: (page: FacebookPage) => void;
 }) {
-  const [pageId, setPageId] = useState(page?.page_id ?? initial?.page_id ?? '');
+  const [link, setLink] = useState(page?.page_id ?? initial?.page_id ?? '');
   const [name, setName] = useState(page?.name ?? initial?.name ?? '');
-  const [username, setUsername] = useState(page?.username ?? '');
-  const [category, setCategory] = useState(page?.category ?? '');
-  const [groupName, setGroupName] = useState(page?.group_name ?? '');
-  const [tags, setTags] = useState((page?.tags ?? []).join(', '));
-  const [notes, setNotes] = useState(page?.notes ?? '');
+  const [nameTouched, setNameTouched] = useState(!!(page?.name ?? initial?.name));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const accounts = initial?.profile_ids?.length ?? 0;
 
+  const changeLink = (value: string) => {
+    setLink(value);
+    // facebook.com/people/Daily-News/<id> carries the Page's name: offer it until a name is typed.
+    const fromLink = nameInLink(value);
+    if (!nameTouched && fromLink) setName(fromLink);
+  };
+
   const save = async () => {
     setSaving(true);
     setError('');
-    const fields = { name, username: username || null, category: category || null, group_name: groupName || null, notes,
-      tags: tags.split(',').map(tag => tag.trim()).filter(Boolean) };
     try {
-      onSaved(page ? await updatePage(page.page_id, fields)
-        : await createPage({ ...fields, page_id: pageId, followers: initial?.followers ?? null, profile_ids: initial?.profile_ids ?? [] }));
+      onSaved(page ? await updatePage(page.page_id, { name })
+        : await createPage({ name, page_id: link, followers: initial?.followers ?? null, profile_ids: initial?.profile_ids ?? [] }));
     } catch (reason) {
       setError(errorText(reason, 'Could not save the Page'));
     } finally {
@@ -410,27 +394,31 @@ function PageDialog({ page, initial, onClose, onSaved }: {
     }
   };
 
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title={page ? 'Edit Page' : 'Add Page'} className="max-w-lg"
-    description={page ? undefined : accounts ? `${accounts} account(s) will work as this Page.` : 'Pages are known by their numeric Page ID.'}
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title={page ? 'Rename Page' : 'Add Page'} className="max-w-lg"
+    description={page ? undefined : accounts ? `${accounts} account(s) will work as this Page.` : undefined}
     footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button>
-      <Button onClick={() => void save()} loading={saving} disabled={!name.trim() || (!page && !pageId.trim())}>{page ? 'Save' : 'Add Page'}</Button></>}>
+      <Button onClick={() => void save()} loading={saving} disabled={!name.trim() || (!page && !link.trim())}>{page ? 'Save' : 'Add Page'}</Button></>}>
     <div className="space-y-3">
       {error && <Alert variant="warning">{error}</Alert>}
-      {!page && <Field label="Page ID or link" htmlFor="page-id" description="The number, or a link such as facebook.com/profile.php?id=…">
-        <Input id="page-id" value={pageId} onChange={event => setPageId(event.target.value)} autoFocus />
+      {!page && <Field label="Page link" htmlFor="page-link" description="Copy it from the Page's address bar, such as facebook.com/profile.php?id=… The Page ID alone works too.">
+        <Input id="page-link" value={link} onChange={event => changeLink(event.target.value)} autoFocus />
       </Field>}
-      <Field label="Name" htmlFor="page-name"><Input id="page-name" value={name} onChange={event => setName(event.target.value)} /></Field>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Username" htmlFor="page-username"><Input id="page-username" value={username} onChange={event => setUsername(event.target.value)} /></Field>
-        <Field label="Category" htmlFor="page-category"><Input id="page-category" value={category} onChange={event => setCategory(event.target.value)} /></Field>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Group" htmlFor="page-group"><Input id="page-group" value={groupName} onChange={event => setGroupName(event.target.value)} /></Field>
-        <Field label="Tags" htmlFor="page-tags" description="Separated by commas"><Input id="page-tags" value={tags} onChange={event => setTags(event.target.value)} /></Field>
-      </div>
-      <Field label="Notes" htmlFor="page-notes"><Textarea id="page-notes" rows={3} value={notes} onChange={event => setNotes(event.target.value)} /></Field>
+      <Field label="Page name" htmlFor="page-name">
+        <Input id="page-name" value={name} onChange={event => { setName(event.target.value); setNameTouched(true); }} autoFocus={!!page} />
+      </Field>
     </div>
   </Dialog>;
+}
+
+/** The Page name a /people/Name/<id> link carries, or ''. */
+function nameInLink(value: string): string {
+  const match = /facebook\.com\/people\/([^/?#]+)\/\d{5,}/i.exec(value);
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1]).replace(/-/g, ' ').trim();
+  } catch {
+    return '';
+  }
 }
 
 /** Set this Page as an account's working Page: the Page it is switched into and posts as. */

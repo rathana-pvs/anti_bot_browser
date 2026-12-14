@@ -85,8 +85,9 @@ def parse_page_id(value: str) -> str:
         parts = [part for part in url.path.split("/") if part]
         if parts and parts[0].casefold() in ("people", "pages") and ID_RE.fullmatch(parts[-1]):
             return parts[-1]
-    raise PageError("Enter the Page's numeric ID, or a Facebook link that contains it "
-                    "(a link with only the Page's username does not).")
+    raise PageError("This link has only the Page's username, not its ID. Open the Page on Facebook and copy the "
+                    "address while switched into it (profile.php?id=…), or find the Page ID under About → "
+                    "Page transparency.")
 
 
 def valid_uid(value: str) -> str:
