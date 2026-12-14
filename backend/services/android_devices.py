@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from backend.config import DATA_DIR, PROFILES_DIR
+from backend.core.resources import phone_reservations
 from backend.services import proxy_service
 from backend.services.adb_client import AdbClient, AdbError, FACEBOOK_PACKAGE, validate_serial, wifi_endpoint_serial
 from backend.services.android_agent import AGENT_PACKAGE
@@ -494,52 +495,53 @@ def set_timezone(serial: str, zone: str, client: AdbClient | None = None) -> dic
     return state
 
 
-# serial -> the queued job holding the phone ("post:<execution>", "warming:…", "comment:…", "setup:…")
-_job_holders: dict[str, str] = {}
-# serial -> the account that job runs for, when known
-_job_accounts: dict[str, str] = {}
+# Who holds each phone ("post:<execution>", "warming:…", "comment:…", "setup:…", "maintenance:…") is
+# kept by the durable reservation store, keyed by the phone's canonical identity.
+phone_reservations.use_identity(canonical_serial)
 
-JOB_ACTIVITY = {"post": "posting", "warming": "warming up", "comment": "commenting", "setup": "getting ready", "page_info": "filling Page info"}
+JOB_ACTIVITY = {"post": "posting", "warming": "warming up", "comment": "commenting", "setup": "getting ready",
+                "page_info": "filling Page info", "maintenance": "under maintenance"}
 
 
 class PhoneBusy(AdbError):
     """A queued job holds the phone, so it can't switch users or take input until the job ends."""
 
 
+def _switching(serial: str) -> bool:
+    """True while someone holds this phone's switch lock (call with `_store_lock` held)."""
+    return any(lock.locked() for key, lock in _switch_locks.items() if canonical_serial(key) == serial)
+
+
 def hold_for_job(serial: str, holder: str, profile_id: str | None = None) -> bool:
-    """Reserves the phone for one queued job; False when another job has it."""
+    """Reserves the phone for one queued job; False when another job has it or someone is
+    switching its users by hand, so the job waits instead of failing mid-switch."""
     serial = canonical_serial(serial)
     with _store_lock:
-        if job_on(serial) is not None:
+        if _switching(serial):
             return False
-        _job_holders[serial] = holder
-        if profile_id:
-            _job_accounts[serial] = profile_id
-        else:
-            _job_accounts.pop(serial, None)
-        return True
+        acquired, _ = phone_reservations.acquire(serial, holder, profile_id=profile_id)
+        return acquired
 
 
-def release_job(serial: str) -> None:
-    serial = canonical_serial(serial)
-    with _store_lock:
-        for key in list(_job_holders):
-            if canonical_serial(key) == serial:
-                _job_holders.pop(key, None)
-        for key in list(_job_accounts):
-            if canonical_serial(key) == serial:
-                _job_accounts.pop(key, None)
+def release_job(serial: str, holder: str | None = None) -> None:
+    """Releases the phone; with `holder`, only when that job still holds it."""
+    phone_reservations.release(serial, holder)
+
+
+def attach_job_process(serial: str, holder: str, pid: int) -> None:
+    """Records the job's runner process, so a restarted backend keeps the phone while it lives."""
+    phone_reservations.attach_process(serial, holder, pid)
 
 
 def job_on(serial: str) -> str | None:
-    serial = canonical_serial(serial)
-    return next((holder for key, holder in list(_job_holders.items()) if canonical_serial(key) == serial), None)
+    record = phone_reservations.holder(serial)
+    return record["holder"] if record else None
 
 
 def job_account(serial: str) -> dict | None:
     """The account the phone's queued job runs for ({profile_id, name, runtime}), when known."""
-    serial = canonical_serial(serial)
-    profile_id = next((value for key, value in list(_job_accounts.items()) if canonical_serial(key) == serial), None)
+    record = phone_reservations.holder(serial)
+    profile_id = record.get("profile_id") if record else None
     if not profile_id:
         return None
     return next((link for link in linked_profiles() if link["profile_id"] == profile_id), None)
@@ -579,13 +581,18 @@ def phone_lock(serial: str, job: bool = False):
     """One switch at a time per phone: only the user on screen can be seen and controlled. While a
     queued job holds the phone, only that job (`job=True`) may switch it."""
     serial = canonical_serial(serial)
-    if not job and job_on(serial) is not None:
-        raise PhoneBusy(busy_message(serial))
+    # The job check and taking the switch lock happen together under `_store_lock`, where
+    # `hold_for_job` also reserves, so a job can't take the phone in between.
     with _store_lock:
-        aliases = [lock for key, lock in _switch_locks.items() if canonical_serial(key) == serial]
-        lock = next((lock for lock in aliases if lock.locked()), aliases[0] if aliases else threading.Lock())
-        _switch_locks[serial] = lock
-    if not lock.acquire(blocking=False):
+        held = not job and job_on(serial) is not None
+        if not held:
+            aliases = [lock for key, lock in _switch_locks.items() if canonical_serial(key) == serial]
+            lock = next((lock for lock in aliases if lock.locked()), aliases[0] if aliases else threading.Lock())
+            _switch_locks[serial] = lock
+            switching = not lock.acquire(blocking=False)
+    if held:
+        raise PhoneBusy(busy_message(serial))
+    if switching:
         raise AdbError("This phone is already switching users. Wait for it to finish.")
     try:
         yield

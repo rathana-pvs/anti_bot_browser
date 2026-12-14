@@ -960,11 +960,12 @@ def test_inventory_merges_saved_transports_without_losing_accounts_or_settings(p
     assert android_devices.list_devices()['devices'][0]['profile_count'] == 1
     assert wifi in android_devices.load_store()['devices'][usb]['aliases']
     # A job accepted before alias discovery must still reserve the physical phone.
-    android_devices._job_holders[wifi] = 'post:old'
+    from backend.core.resources import phone_reservations
+    assert phone_reservations.acquire(wifi, 'post:old')[0]
     assert android_devices.job_on(usb) == 'post:old'
     assert not android_devices.hold_for_job(usb, 'post:new')
     android_devices.release_job(usb)
-    assert wifi not in android_devices._job_holders
+    assert android_devices.job_on(wifi) is None
     assert android_devices.hold_for_job(wifi, 'post:1')
     try:
         assert android_devices.job_on(usb) == 'post:1'

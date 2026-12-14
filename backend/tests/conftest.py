@@ -18,6 +18,16 @@ def reset_process_lifecycle_state(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolated_phone_reservations(tmp_path):
+    """Phone reservations are durable; each test gets its own empty store, never this PC's."""
+    from backend.core.resources import phone_reservations
+    original = phone_reservations.RESERVATIONS_FILE
+    phone_reservations.reset_for_tests(tmp_path / "phone_reservations.json")
+    yield
+    phone_reservations.reset_for_tests(original)
+
+
+@pytest.fixture(autouse=True)
 def no_delayed_central_reports(monkeypatch):
     """Saving the proxy pool schedules a report to the central server. Tests never send one later, from a
     timer, to whatever server this machine's own data/central_server.json points at."""

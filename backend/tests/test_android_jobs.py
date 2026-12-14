@@ -57,7 +57,6 @@ def world(monkeypatch, tmp_path):
     async def no_dispatch(delay_ms=100):
         return None
     monkeypatch.setattr(automation_service, "_delayed_dispatch", no_dispatch)
-    monkeypatch.setattr(android_devices, "_job_holders", {})
     monkeypatch.setattr(android_jobs, "_last_post_at", {})
     monkeypatch.setattr(lifecycle, "OWNERS_FILE", tmp_path / "owners.json")
     monkeypatch.setattr(lifecycle, "LOCK_FILE", tmp_path / "owners.lock")
@@ -66,8 +65,9 @@ def world(monkeypatch, tmp_path):
 
 
 def runner(monkeypatch, state, events, result):
-    async def fake(args, record, on_event):
+    async def fake(args, record, on_event, hold=None):
         state["runs"].append(args)
+        state.setdefault("holds", []).append(hold)
         for event in events:
             on_event(event)
         record["exit_code"] = 0 if result.get("status") == "published" else 1
@@ -251,7 +251,7 @@ def warming_claim(state, options=None):
 def test_a_warming_visit_completes_without_publishing_or_a_post_cooldown(world, monkeypatch):
     seen = {}
 
-    async def fake(args, record, on_event):
+    async def fake(args, record, on_event, hold=None):
         seen["args"] = args
         record["exit_code"] = 0
         return {"status": "completed", "warming_surface": "news_feed", "warming_surface_requested": "news_feed",
@@ -276,7 +276,7 @@ def test_a_warming_visit_saves_the_page_name_and_followers_it_read(world, monkey
     saved = []
     monkeypatch.setattr(facebook_page, "record", lambda pid, snapshot, execution_id=None: saved.append((pid, snapshot)))
 
-    async def fake(args, record, on_event):
+    async def fake(args, record, on_event, hold=None):
         record["exit_code"] = 0
         return {"status": "completed", "warming_surface": "profile", "warming_surface_requested": "profile",
                 "duration_seconds": 60, "scroll_actions": 9,
@@ -289,7 +289,7 @@ def test_a_warming_visit_saves_the_page_name_and_followers_it_read(world, monkey
 def test_a_warming_visit_that_finds_the_account_stopped_holds_it(world, monkeypatch):
     held = []
 
-    async def fake(args, record, on_event):
+    async def fake(args, record, on_event, hold=None):
         return {"status": "blocked", "reason": "logged out", "account_blocked": True}
     monkeypatch.setattr(android_jobs, "_run_runner", fake)
     monkeypatch.setattr(android_jobs, "_put_on_hold", lambda pid, note: held.append(pid))
@@ -298,7 +298,7 @@ def test_a_warming_visit_that_finds_the_account_stopped_holds_it(world, monkeypa
 
 
 def test_a_warming_visit_waits_for_a_busy_phone(world, monkeypatch):
-    async def fake(args, record, on_event):
+    async def fake(args, record, on_event, hold=None):
         raise AssertionError("must not run")
     monkeypatch.setattr(android_jobs, "_run_runner", fake)
     android_devices.hold_for_job(RUNTIME["device_serial"], "post:other")
@@ -325,7 +325,6 @@ def test_auto_visits_only_use_a_set_up_idle_connected_primary_phone(monkeypatch)
             return self.connected
     monkeypatch.setattr(android_devices, "_client", Client)
     monkeypatch.setattr(android_devices, "load_store", lambda: store)
-    monkeypatch.setattr(android_devices, "_job_holders", {})
     monkeypatch.setattr(android_jobs.android_live, "_sessions", {})
     assert android_jobs.can_take_auto_visit(config)
     assert not android_jobs.can_take_auto_visit({"runtime": RUNTIME, "android_setup": {"state": "waiting_login"}})

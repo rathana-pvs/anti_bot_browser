@@ -73,6 +73,14 @@ async def lifespan(app: FastAPI):
             from backend.config import AUTOMATION_RUNNER, ROOT_DIR
             install_bundled_live_brain(AUTOMATION_RUNNER.parent, ROOT_DIR / 'automation')
             recover_stale_queue_executions("manager_startup_stale_lease")
+            # Before any job is admitted: keep phones whose runner survived the last run, release the
+            # rest, and keep interrupted maintenance until someone checks the phone.
+            from backend.core.resources import phone_reservations
+            from backend.services import android_devices  # noqa: F401 (sets the phone identity resolver)
+            held = phone_reservations.reconcile()
+            if held:
+                logger.warning("phone_reservations_kept", extra={"event": "phone_reservations_kept",
+                               "phones": [f"{item['phone']}={item['holder']}:{item['state']}" for item in held]})
             container_lifecycle.SHUTTING_DOWN = False
             legacy_queue = load_posting_queue()
             container_lifecycle.import_legacy_owners(legacy_queue)
@@ -154,6 +162,12 @@ app.include_router(storage.router)
 app.include_router(websites.router)
 app.include_router(page_info_router.router)
 app.include_router(web_access_router.router)
+
+# Mini app modules: each module's routes are guarded by its declared access level.
+from backend.core import module_registry
+from backend.modules.phone_manager import module as _phone_manager_module  # noqa: F401 (registers it)
+app.include_router(module_registry.router)
+module_registry.include_modules(app)
 
 # Mount /shared_media static directory
 if not SHARED_MEDIA_DIR.exists():

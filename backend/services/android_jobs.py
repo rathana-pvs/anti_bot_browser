@@ -157,14 +157,18 @@ def _put_on_hold(profile_id: str, note: str) -> None:
     atomic_write_json(path, config)
 
 
-async def _run_runner(args: list[str], record: dict, on_event) -> dict:
-    """Runs the phone runner, feeding each event to `on_event`; returns its last-line result."""
+async def _run_runner(args: list[str], record: dict, on_event, hold: tuple[str, str] | None = None) -> dict:
+    """Runs the phone runner, feeding each event to `on_event`; returns its last-line result. `hold`
+    (serial, holder) records the runner on the phone's reservation, so a restart keeps the phone
+    reserved while the runner outlives the backend."""
     from backend.services.automation_service import automation_worker_env, normalize_stored_log
     proc = await asyncio.create_subprocess_exec(
         str(AUTOMATION_PYTHON), "-u", str(PHONE_RUNNER), *args, cwd=str(ROOT_DIR), env=automation_worker_env(),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     record["process"] = proc
     record["lifecycle_active"] = False
+    if hold:
+        android_devices.attach_job_process(*hold, proc.pid)
     result: dict = {}
     async for raw in proc.stdout:
         line = raw.decode("utf-8", "replace").strip()
@@ -221,7 +225,8 @@ async def execute_queue_phone(claim_res: dict) -> dict:
         return finish("skipped_unsupported", reason or "The account's phone is not known.")
     # Space posts for the same account; the phone stays free for other accounts during the wait.
     await _wait_post_cooldown(profile_id)
-    if not android_devices.hold_for_job(serial, f"post:{execution_id}", profile_id):
+    holder = f"post:{execution_id}"
+    if not android_devices.hold_for_job(serial, holder, profile_id):
         def back_to_pending(ex):
             ex.update(status="pending", stage="pending", automation_container_owned=False)
         _update(execution_id, lease_id, back_to_pending)
@@ -256,7 +261,7 @@ async def execute_queue_phone(claim_res: dict) -> dict:
                 "--caption", execution.get("spun_caption") or post.get("base_caption") or "",
                 "--comment", execution.get("first_comment", post.get("first_comment")) or "", "--comment-later", "--evidence-dir", str(evidence)]
         record["current_stage"] = "running"
-        result = await _run_runner(args, record, on_event)
+        result = await _run_runner(args, record, on_event, (serial, holder))
         record["result"] = result
         outcome = result.get("status")
         common = {"logs": [entry["message"] for entry in record["logs"]][-500:], "evidence_dir": str(evidence)}
@@ -288,7 +293,7 @@ async def execute_queue_phone(claim_res: dict) -> dict:
         record["ended_at"] = now_iso()
         record["scheduler_lease"] = None
         record["lifecycle_active"] = False
-        android_devices.release_job(serial)
+        android_devices.release_job(serial, holder)
         if record.get("status") in ("completed", "uncertain"):
             _last_post_at[profile_id] = time.monotonic()
 
@@ -325,7 +330,8 @@ async def execute_queue_warming(claim_res: dict) -> dict:
     reason = unsupported_reason(post)
     if reason or not serial:
         return finish("skipped_unsupported", reason or "The account's phone is not known.")
-    if not android_devices.hold_for_job(serial, f"{'page_info' if fill_page else 'warming'}:{execution_id}", profile_id):
+    holder = f"{'page_info' if fill_page else 'warming'}:{execution_id}"
+    if not android_devices.hold_for_job(serial, holder, profile_id):
         def back_to_pending(ex):
             ex.update(status="pending", stage="pending", automation_container_owned=False)
         _update(execution_id, lease_id, back_to_pending)
@@ -355,7 +361,7 @@ async def execute_queue_warming(claim_res: dict) -> dict:
             args = ["--serial", serial, "--user", str(user_id), "--task", "warming", "--profile", profile_id,
                     "--warming-options", json.dumps(options), "--evidence-dir", str(evidence)]
         record["current_stage"] = "warming"
-        result = await _run_runner(args, record, lambda event: None)
+        result = await _run_runner(args, record, lambda event: None, (serial, holder))
         record["result"] = result
         common = {"logs": [entry["message"] for entry in record["logs"]][-500:], "evidence_dir": str(evidence)}
         outcome = result.get("status")
@@ -376,7 +382,7 @@ async def execute_queue_warming(claim_res: dict) -> dict:
         record["ended_at"] = now_iso()
         record["scheduler_lease"] = None
         record["lifecycle_active"] = False
-        android_devices.release_job(serial)
+        android_devices.release_job(serial, holder)
 
 
 # --- setup's first-use pass -----------------------------------------------------------------------
@@ -391,7 +397,8 @@ def run_get_ready(profile_id: str) -> dict:
     from backend.services.automation_service import automation_worker_env
     runtime = phone_of(profile_id) or {}
     serial = runtime.get("device_serial")
-    if not serial or not android_devices.hold_for_job(serial, f"setup:{profile_id}", profile_id):
+    holder = f"setup:{profile_id}"
+    if not serial or not android_devices.hold_for_job(serial, holder, profile_id):
         return {"status": "failed", "reason": "The phone is running a queued job; try again when it finishes."}
     try:
         opened = android_network.open_account(profile_id, True)
@@ -406,7 +413,7 @@ def run_get_ready(profile_id: str) -> dict:
     except subprocess.TimeoutExpired:
         return {"status": "failed", "reason": "Facebook did not get ready in time."}
     finally:
-        android_devices.release_job(serial)
+        android_devices.release_job(serial, holder)
     for line in reversed(completed.stdout.splitlines()):
         if line.startswith("{"):
             try:
@@ -484,17 +491,18 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
     from backend.services.automation_service import active_automation_tasks
     from backend.services import container_lifecycle as lifecycle
     serial = runtime["device_serial"]
+    holder = f"comment:{execution_id}"
     queue = load_posting_queue()
     match = find_queue_execution(queue, execution_id)
     execution = match["execution"] if match else None
     if not execution or execution.get("first_comment_status") != COMMENT_PENDING:
-        android_devices.release_job(serial)
+        android_devices.release_job(serial, holder)
         return
     profile_id = execution["profile_id"]
     try:  # the same account lock the post jobs and browser tasks use
         token = lifecycle.acquire(profile_id, execution_id)
     except RuntimeError:
-        android_devices.release_job(serial)
+        android_devices.release_job(serial, holder)
         return
     _comments_running.add(execution_id)
     execution.update(first_comment_status=COMMENT_RUNNING, comment_retry_started_at=now_iso())
@@ -520,13 +528,14 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
             confirmed = execution.get("published_at") or execution.get("publish_tapped_at")
             if confirmed and not execution.get("phone_comment_any_age"):
                 args += ["--published-ago", str(max(0, int(time.time() - datetime.fromisoformat(confirmed).timestamp())))]
-            result = await _run_runner(args, record, lambda e: sent.append(True) if e.get("event") == "about_to_comment" else None)
+            result = await _run_runner(args, record, lambda e: sent.append(True) if e.get("event") == "about_to_comment" else None,
+                                       (serial, holder))
     except Exception as error:
         result = {"comment": "uncertain" if sent else "not_started", "comment_reason": f"{type(error).__name__}: {error}"}
     finally:
         record["ended_at"] = now_iso()
         _comments_running.discard(execution_id)
-        android_devices.release_job(serial)
+        android_devices.release_job(serial, holder)
         await lifecycle.release(profile_id, token, _never_stop)
     comment = result.get("comment")
     if result.get("account_blocked"):
