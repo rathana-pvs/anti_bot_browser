@@ -626,6 +626,15 @@ class AdbClient:
     def push(self, serial: str, local: str, remote: str) -> None:
         self._run(["-s", validate_serial(serial), "push", local, remote], timeout=60)
 
+    def pull(self, serial: str, remote: str, local: str, timeout: float = 180) -> None:
+        self._run(["-s", validate_serial(serial), "pull", remote, local], timeout=timeout)
+
+    def set_adb_root(self, serial: str, enabled: bool) -> None:
+        """Restarts the phone's adbd as root or as the shell user. Every connection to the phone
+        drops while it restarts; a Wi-Fi debugging connection may not come back by itself."""
+        self._run(["-s", validate_serial(serial), "root" if enabled else "unroot"], timeout=30)
+        self._transports = None  # connection ids change when adbd restarts
+
     def forward(self, serial: str, remote: str) -> int:
         """Forward a free loopback port to `remote` and return the port."""
         port = parse_int(self._run(["-s", validate_serial(serial), "forward", "tcp:0", remote]))

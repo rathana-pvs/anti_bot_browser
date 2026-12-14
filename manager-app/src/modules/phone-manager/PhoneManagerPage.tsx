@@ -3,8 +3,9 @@ import { Archive, FolderOpen, Lock, RefreshCw, Smartphone, Usb, UserRound, Wifi 
 import { AndroidDevice, DeviceListResponse } from '../../types/device';
 import { fetchDevices } from '../../services/devices';
 import {
-  LibraryListing, LibraryStatus, PhoneIdentities, PhoneReservation, RecordedIdentity,
-  clearInterruptedReservation, fetchLibrary, fetchLibraryStatus, fetchPhoneIdentities, fetchReservations, setLibraryLocation,
+  LibraryListing, LibraryStatus, MaintenanceJob, OwnBackup, PhoneIdentities, PhoneReservation, RecordedIdentity,
+  clearInterruptedReservation, fetchJobs, fetchLibrary, fetchLibraryStatus, fetchOwnBackups, fetchPhoneIdentities,
+  fetchReservations, setLibraryLocation, startCapture,
 } from '../../services/phoneManager';
 import { Alert } from '../../components/ui/Alert';
 import { Badge } from '../../components/ui/Badge';
@@ -88,7 +89,7 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
       {loadError && <Alert variant="warning" className="mb-4">{loadError}</Alert>}
       {!phones && !loadError && <Spinner label="Loading phones" />}
       {phones && section === 'devices' && <DevicesSection phones={phones} reservations={reservations} onChanged={load} />}
-      {phones && section === 'users' && <UsersSection phones={phones.devices} library={library} onOpenBackups={() => setSection('backups')} />}
+      {phones && section === 'users' && <UsersSection phones={phones.devices} library={library} onOpenBackups={() => setSection('backups')} onPhoneChanged={load} />}
       {section === 'backups' && library && <BackupsSection status={library} onStatus={setLibrary} />}
     </div>
   </div>;
@@ -158,76 +159,158 @@ function ReservationBadge({ reservation }: { reservation: PhoneReservation }) {
   return <Badge variant="info" title={`Held since ${since}`}><Lock className="mr-1 h-3 w-3" />{activity}</Badge>;
 }
 
-function UsersSection({ phones, library, onOpenBackups }: {
-  phones: AndroidDevice[]; library: LibraryStatus | null; onOpenBackups: () => void;
+function UsersSection({ phones, library, onOpenBackups, onPhoneChanged }: {
+  phones: AndroidDevice[]; library: LibraryStatus | null; onOpenBackups: () => void; onPhoneChanged: () => Promise<void>;
 }) {
+  const { showConfirm, showAlert, showToast } = useAppDialog();
   const [serial, setSerial] = useState(phones[0]?.serial ?? '');
   const [identities, setIdentities] = useState<PhoneIdentities | null>(null);
   const [error, setError] = useState('');
+  const [jobs, setJobs] = useState<MaintenanceJob[]>([]);
+  const [starting, setStarting] = useState<number | null>(null);
+  const phone = phones.find(item => item.serial === serial) ?? null;
+  const phoneJobs = jobs.filter(job => phone && (job.target.phone === phone.serial || phone.aliases?.includes(job.target.phone)));
+  const running = phoneJobs.find(job => job.state === 'running') ?? null;
 
   useEffect(() => {
-    if (!phones.some(phone => phone.serial === serial)) setSerial(phones[0]?.serial ?? '');
+    if (!phones.some(item => item.serial === serial)) setSerial(phones[0]?.serial ?? '');
   }, [phones, serial]);
 
   useEffect(() => {
     setIdentities(null);
     setError('');
-    if (!serial || !library?.available) return;
+    if (!serial) return;
     let current = true;
     fetchPhoneIdentities(serial)
       .then(result => { if (current) setIdentities(result); })
-      .catch(reason => { if (current) setError(errorText(reason, 'Could not load recorded identities')); });
+      .catch(reason => { if (current) setError(errorText(reason, 'Could not load the phone’s users')); });
     return () => { current = false; };
   }, [serial, library?.available]);
+
+  const loadJobs = useCallback(async () => {
+    try { setJobs(await fetchJobs()); } catch { /* the list is refreshed again shortly */ }
+  }, []);
+  useEffect(() => { void loadJobs(); }, [loadJobs, serial]);
+  // Follow a running backup closely; when it ends, refresh the phone's hold too.
+  const anyRunning = jobs.some(job => job.state === 'running');
+  useEffect(() => {
+    if (!anyRunning) return;
+    const timer = window.setInterval(() => void loadJobs(), 2000);
+    return () => { window.clearInterval(timer); void onPhoneChanged(); };
+  }, [anyRunning, loadJobs, onPhoneChanged]);
+
+  const backUp = async (userId: number, label: string) => {
+    if (!phone) return;
+    const ok = await showConfirm(
+      `Back up Facebook for ${label} on ${phone.label}? While it runs, every account on this phone goes offline: ` +
+      'its other users are stopped, Facebook is stopped in this user, and ADB restarts as root. Queued jobs for this ' +
+      'phone wait. Afterwards the phone is put back as it was. It usually takes a minute or two.',
+      { title: 'Back up this user?', confirmLabel: 'Back up', variant: 'warning' });
+    if (!ok) return;
+    setStarting(userId);
+    try {
+      await startCapture(phone.serial, userId);
+      showToast(`Backing up ${label}`, 'info');
+      await Promise.all([loadJobs(), onPhoneChanged()]);
+    } catch (reason) {
+      await showAlert(errorText(reason, 'Could not start the backup'), { title: 'Backup not started', variant: 'warning' });
+    } finally {
+      setStarting(null);
+    }
+  };
 
   if (phones.length === 0) {
     return <EmptyState icon={<UserRound className="h-6 w-6" />} title="No phones yet" description="Android users appear once a phone is added and scanned." />;
   }
+  const blocked = !phone ? 'Choose a phone.'
+    : phone.state !== 'device' ? 'Connect the phone to back it up.'
+      : phone.connection !== 'usb' ? 'Connect the phone by USB to back it up: a backup restarts ADB, which drops Wi-Fi.'
+        : running ? 'A backup is already running on this phone.' : null;
   return <div className="space-y-4">
     <div className="max-w-xs">
       <Field label="Phone">
-        <Select value={serial} onValueChange={setSerial} options={phones.map(phone => ({ value: phone.serial, label: phone.label }))} />
+        <Select value={serial} onValueChange={setSerial} options={phones.map(item => ({ value: item.serial, label: item.label }))} />
       </Field>
     </div>
     {library && !library.available && <Alert variant="info">
       Recorded identities come from Hybrid’s backup library, which wasn’t found.{' '}
       <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={onOpenBackups}>Choose its folder</button>.
     </Alert>}
+    {phoneJobs.length > 0 && <JobList jobs={phoneJobs.slice(0, 5)} />}
     {error && <Alert variant="warning">{error}</Alert>}
-    {library?.available && !identities && !error && <Spinner label="Loading users" />}
-    {identities && <>
+    {!identities && !error && <Spinner label="Loading users" />}
+    {identities && identities.users.length === 0 && <EmptyState icon={<UserRound className="h-6 w-6" />}
+      title="No users listed" description="Scan this phone on the Devices page to list its Android users." />}
+    {identities && identities.users.length > 0 && <>
       <div className="overflow-x-auto rounded-panel border border-border">
-        <table className="w-full min-w-[36rem] text-left text-xs">
+        <table className="w-full min-w-[42rem] text-left text-xs">
           <thead className="bg-zinc-900 text-[11px] text-zinc-500">
             <tr><th className="px-3 py-2 font-medium">Android user</th><th className="px-3 py-2 font-medium">Recorded Facebook identity</th>
-              <th className="px-3 py-2 font-medium">From</th></tr>
+              <th className="px-3 py-2 font-medium">From</th><th className="px-3 py-2" /></tr>
           </thead>
           <tbody>
-            {identities.users.map(user => <tr key={user.user_id} className="border-t border-zinc-800/70">
-              <td className="px-3 py-2.5">
-                <p className="font-medium text-zinc-100">{user.name && user.name !== 'null' ? user.name : user.user_id === 0 ? 'Main user' : `User ${user.user_id}`}</p>
-                <p className="text-[11px] text-zinc-500">User {user.user_id}{user.seen_in_last_scan ? '' : ' · not in the last scan'}</p>
-              </td>
-              <td className="px-3 py-2.5">
-                {user.identity?.uid
-                  ? <><p className="text-zinc-100">{user.identity.name || 'Name unknown'}</p>
-                    <p className="select-text text-[11px] text-zinc-400">UID {user.identity.uid}</p></>
-                  : <span className="text-zinc-500">{user.identity ? 'Unknown after a failed restore' : 'Nothing recorded'}</span>}
-              </td>
-              <td className="px-3 py-2.5 text-zinc-400">
-                {user.identity ? <><p>{SOURCE[user.identity.source]}</p>
-                  <p className="text-[11px] text-zinc-500">{fromUnix(user.identity.recorded_at)}</p></> : '—'}
-              </td>
-            </tr>)}
+            {identities.users.map(user => {
+              const label = user.name && user.name !== 'null' ? user.name : user.user_id === 0 ? 'Main user' : `User ${user.user_id}`;
+              return <tr key={user.user_id} className="border-t border-zinc-800/70">
+                <td className="px-3 py-2.5">
+                  <p className="font-medium text-zinc-100">{label}</p>
+                  <p className="text-[11px] text-zinc-500">User {user.user_id}{user.seen_in_last_scan ? '' : ' · not in the last scan'}</p>
+                </td>
+                <td className="px-3 py-2.5">
+                  {user.identity?.uid
+                    ? <><p className="text-zinc-100">{user.identity.name || 'Name unknown'}</p>
+                      <p className="select-text text-[11px] text-zinc-400">UID {user.identity.uid}</p></>
+                    : <span className="text-zinc-500">{user.identity ? 'Unknown after a failed restore' : 'Nothing recorded'}</span>}
+                </td>
+                <td className="px-3 py-2.5 text-zinc-400">
+                  {user.identity ? <><p>{SOURCE[user.identity.source]}</p>
+                    <p className="text-[11px] text-zinc-500">{fromUnix(user.identity.recorded_at)}</p></> : '—'}
+                </td>
+                <td className="px-3 py-2.5 text-right">
+                  {user.user_id > 0 && user.seen_in_last_scan && <Button size="sm" variant="outline"
+                    loading={starting === user.user_id} disabled={!!blocked || starting !== null}
+                    title={blocked ?? 'Copy this user’s Facebook data to Phone Manager’s backups'}
+                    onClick={() => void backUp(user.user_id, label)}>
+                    <Archive className="mr-1.5 h-3.5 w-3.5" />Back up</Button>}
+                </td>
+              </tr>;
+            })}
           </tbody>
         </table>
       </div>
       <p className="text-[11px] text-zinc-500">
-        Identities are what Hybrid last recorded on each user. They aren’t checked against the phone: a user removed and
-        created again keeps the same number, and a login may have changed since. {identities.scanned_at
-          ? `Users from the scan of ${new Date(identities.scanned_at).toLocaleString()}.` : 'Scan the phone on the Devices page to list its users.'}
+        {identities.library_available ? 'Identities are what Hybrid last recorded on each user. They aren’t checked against the phone: a user removed and created again keeps the same number, and a login may have changed since. ' : ''}
+        {identities.scanned_at ? `Users from the scan of ${new Date(identities.scanned_at).toLocaleString()}.` : 'Scan the phone on the Devices page to list its users.'}
       </p>
     </>}
+  </div>;
+}
+
+const JOB_STATE: Record<MaintenanceJob['state'], { label: string; variant: 'info' | 'success' | 'danger' | 'warning' }> = {
+  running: { label: 'Running', variant: 'info' }, succeeded: { label: 'Saved', variant: 'success' },
+  failed: { label: 'Failed', variant: 'danger' }, interrupted: { label: 'Interrupted', variant: 'warning' },
+};
+
+function JobList({ jobs }: { jobs: MaintenanceJob[] }) {
+  return <div className="space-y-2" aria-live="polite">
+    {jobs.map(job => {
+      const state = JOB_STATE[job.state];
+      const last = job.messages[job.messages.length - 1];
+      const warnings = job.result?.warnings ?? [];
+      return <div key={job.id} className="rounded-panel border border-border bg-surface px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          {job.state === 'running' && <Spinner label="Running" className="h-3.5 w-3.5" />}
+          <p className="font-medium text-zinc-100">{job.title}</p>
+          <Badge variant={state.variant}>{state.label}</Badge>
+          <span className="flex-1" />
+          <span className="text-[11px] text-zinc-500">{new Date(job.ended_at ?? job.created_at).toLocaleString()}</span>
+        </div>
+        {job.state === 'running' && last && <p className="mt-1 text-zinc-400">{last.text}…</p>}
+        {job.state === 'succeeded' && job.result && <p className="mt-1 text-zinc-400">{job.result.filename} · {formatSize(job.result.size)}</p>}
+        {job.error && <p className={job.state === 'interrupted' ? 'mt-1 text-amber-300' : 'mt-1 text-red-300'}>{job.error}</p>}
+        {warnings.map(warning => <p key={warning} className="mt-1 text-amber-300">{warning}</p>)}
+      </div>;
+    })}
   </div>;
 }
 
@@ -271,6 +354,8 @@ function BackupsSection({ status, onStatus }: { status: LibraryStatus; onStatus:
   }, [listing, accounts, search]);
 
   return <div className="space-y-4">
+    <OwnBackups />
+    <h2 className="pt-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Hybrid’s library</h2>
     <div className="rounded-panel border border-border bg-surface p-4">
       <div className="flex flex-wrap items-end gap-3">
         <div className="min-w-[18rem] flex-1">
@@ -335,4 +420,45 @@ function BackupsSection({ status, onStatus }: { status: LibraryStatus; onStatus:
       {backups.length === 0 && <p className="text-xs text-zinc-500">No backups match “{search}”.</p>}
     </>}
   </div>;
+}
+
+/** Backups captured here, newest first. */
+function OwnBackups() {
+  const [backups, setBackups] = useState<OwnBackup[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    fetchOwnBackups()
+      .then(result => { if (current) setBackups(result); })
+      .catch(reason => { if (current) setError(errorText(reason, 'Could not load Phone Manager backups')); });
+    return () => { current = false; };
+  }, []);
+  return <section className="space-y-2">
+    <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Phone Manager backups</h2>
+    {error && <Alert variant="warning">{error}</Alert>}
+    {!backups && !error && <Spinner label="Loading backups" />}
+    {backups && backups.length === 0 && <p className="text-xs text-zinc-500">
+      None yet. Back up a user from the Android users tab; its backup appears here.</p>}
+    {backups && backups.length > 0 && <div className="overflow-x-auto rounded-panel border border-border">
+      <table className="w-full min-w-[40rem] text-left text-xs">
+        <thead className="bg-zinc-900 text-[11px] text-zinc-500">
+          <tr><th className="px-3 py-2 font-medium">Backup</th><th className="px-3 py-2 font-medium">Phone and user</th>
+            <th className="px-3 py-2 font-medium">Account at the time</th></tr>
+        </thead>
+        <tbody>
+          {backups.map(backup => <tr key={backup.id} className="border-t border-zinc-800/70 align-top">
+            <td className="px-3 py-2.5">
+              <p className="break-all font-medium text-zinc-100">{backup.filename}</p>
+              <p className="text-[11px] text-zinc-500">{formatSize(backup.size)} · {fromUnix(backup.created)}</p>
+            </td>
+            <td className="px-3 py-2.5 text-zinc-400">
+              <p>{backup.phone_label || backup.phone}</p>
+              <p className="text-[11px] text-zinc-500">{backup.user_name ? `${backup.user_name} · ` : ''}User {backup.user_id} · version {backup.version}</p>
+            </td>
+            <td className="px-3 py-2.5 text-zinc-400">{backup.profile_name ?? <span className="text-zinc-500">No account set up</span>}</td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>}
+  </section>;
 }

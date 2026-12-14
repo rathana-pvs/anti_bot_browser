@@ -87,6 +87,8 @@ export interface PhoneIdentityRow {
 export interface PhoneIdentities {
   serial: string;
   scanned_at: string | null;
+  /** False when Hybrid's library wasn't found: users are listed without recorded identities. */
+  library_available: boolean;
   users: PhoneIdentityRow[];
 }
 
@@ -114,5 +116,49 @@ export async function setLibraryLocation(dataDir: string | null): Promise<Librar
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data_dir: dataDir }),
   });
   if (!res.ok) throw await apiError(res, "Could not use that folder for Hybrid's library");
+  return res.json();
+}
+
+/** A backup, restore or repair started from Phone Manager. Recorded before it starts; never restarted on its own. */
+export interface MaintenanceJob {
+  id: string;
+  operation: 'capture';
+  title: string;
+  target: { phone: string; phone_label: string; user_id: number; user_name: string | null; profile_id: string | null; profile_name: string | null };
+  /** `interrupted`: the worker stopped without an outcome; the phone stays held until freed on the Devices tab. */
+  state: 'running' | 'succeeded' | 'failed' | 'interrupted';
+  stage: string;
+  messages: { at: string; text: string }[];
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  error: string | null;
+  result: { backup_id: string; filename: string; size: number; warnings: string[] } | null;
+}
+
+/** A backup captured by Phone Manager (Hybrid's library is listed separately). */
+export interface OwnBackup {
+  id: string;
+  filename: string;
+  size: number;
+  /** Unix seconds. */
+  created: number;
+  phone: string;
+  phone_label: string | null;
+  user_id: number;
+  user_name: string | null;
+  user_serial: number | null;
+  profile_id: string | null;
+  profile_name: string | null;
+  version: number;
+}
+
+export const fetchJobs = () => get<MaintenanceJob[]>('/jobs', 'Could not load maintenance jobs');
+export const fetchOwnBackups = () => get<OwnBackup[]>('/backups', 'Could not load Phone Manager backups');
+
+/** Starts backing up one Android user's Facebook data; the phone is held until it finishes. */
+export async function startCapture(serial: string, userId: number): Promise<MaintenanceJob> {
+  const res = await fetch(`${BASE()}/phones/${encodeURIComponent(serial)}/users/${userId}/backups`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not start the backup');
   return res.json();
 }

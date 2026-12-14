@@ -81,6 +81,13 @@ async def lifespan(app: FastAPI):
             if held:
                 logger.warning("phone_reservations_kept", extra={"event": "phone_reservations_kept",
                                "phones": [f"{item['phone']}={item['holder']}:{item['state']}" for item in held]})
+            # Maintenance from the last run: wait on workers still running, settle the rest from their
+            # results. An interrupted one keeps its phone held; nothing is restarted.
+            from backend.modules.phone_manager import jobs as phone_manager_jobs
+            still_running = phone_manager_jobs.reconcile()
+            if still_running:
+                logger.warning("maintenance_workers_survived", extra={"event": "maintenance_workers_survived",
+                               "jobs": still_running})
             container_lifecycle.SHUTTING_DOWN = False
             legacy_queue = load_posting_queue()
             container_lifecycle.import_legacy_owners(legacy_queue)

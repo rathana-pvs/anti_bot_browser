@@ -78,7 +78,10 @@ def _process_alive(record: dict[str, Any]) -> bool:
     if not isinstance(pid, int):
         return False
     try:
-        started = psutil.Process(pid).create_time()
+        process = psutil.Process(pid)
+        started = process.create_time()
+        if process.status() == psutil.STATUS_ZOMBIE:
+            return False  # exited; only its exit status is left to collect
     except psutil.NoSuchProcess:
         return False
     except psutil.Error:
@@ -132,15 +135,16 @@ def acquire(serial: str, holder: str, *, profile_id: str | None = None, recovery
         return True, dict(record)
 
 
-def release(serial: str, holder: str | None = None) -> bool:
+def release(serial: str, holder: str | None = None, *, include_interrupted: bool = False) -> bool:
     """Releases the phone. With `holder`, only that holder's reservation is released, so a late
     cleanup never frees a phone someone else has since reserved. An interrupted reservation is
-    released only through `clear_interrupted`."""
+    released only through `clear_interrupted`, or by its own holder with `include_interrupted`
+    once that holder has established the work ended cleanly."""
     with _lock:
         key, record = _find(serial)
         if record is None or (holder is not None and record["holder"] != holder):
             return False
-        if record.get("state") == INTERRUPTED:
+        if record.get("state") == INTERRUPTED and not (include_interrupted and holder is not None):
             return False
         del _load()[key]
         _save()
@@ -159,6 +163,23 @@ def attach_process(serial: str, holder: str, pid: int) -> None:
             started = None
         record.update(pid=pid, pid_started=started)
         _save()
+
+
+def interrupt(serial: str, holder: str) -> bool:
+    """Marks the holder's reservation interrupted: the work stopped without a clean outcome, so the
+    phone stays held until someone checks it and clears it."""
+    with _lock:
+        _, record = _find(serial)
+        if record is None or record["holder"] != holder:
+            return False
+        record.update(state=INTERRUPTED, interrupted_at=_now())
+        _save()
+        return True
+
+
+def process_alive(pid: Any, started: Any) -> bool:
+    """True while `pid` is the process recorded with that start time (not a reused PID)."""
+    return _process_alive({"pid": pid, "pid_started": started})
 
 
 def holder(serial: str) -> dict[str, Any] | None:

@@ -523,6 +523,16 @@ def hold_for_job(serial: str, holder: str, profile_id: str | None = None) -> boo
         return acquired
 
 
+def hold_for_maintenance(serial: str, holder: str, attempt_id: str | None = None) -> tuple[bool, dict]:
+    """Reserves the phone for a maintenance operation. Unlike a queued job's hold, an interrupted
+    one keeps the phone until someone checks it. Returns (acquired, the reservation holding it)."""
+    serial = canonical_serial(serial)
+    with _store_lock:
+        if _switching(serial):
+            return False, {"holder": "switching", "phone": serial}
+        return phone_reservations.acquire(serial, holder, recovery=phone_reservations.REVIEW, attempt_id=attempt_id)
+
+
 def release_job(serial: str, holder: str | None = None) -> None:
     """Releases the phone; with `holder`, only when that job still holds it."""
     phone_reservations.release(serial, holder)

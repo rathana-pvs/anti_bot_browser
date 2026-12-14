@@ -1,0 +1,363 @@
+"""Phase 3 of the mini app plan: backup capture as a durable maintenance job.
+
+A fake phone stands in for ADB; it keeps users, the user on screen, ADB root and staging files, so
+the tests can check the phone is put back as it was, whatever happens."""
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.core import module_registry
+from backend.core.jobs import maintenance_jobs
+from backend.core.resources import phone_reservations
+from backend.modules.phone_manager import jobs, library
+from backend.modules.phone_manager import module as phone_manager_module  # noqa: F401 (registers it)
+from backend.modules.phone_manager.operations import capture as capture_op
+from backend.services import android_devices, android_ownership
+from backend.services.adb_client import AdbError, AndroidUser
+from backend.services.web_gateway import GATEWAY_HEADER
+
+USB = "R58M12345ABC"
+PACKAGE = capture_op.PACKAGE
+
+
+def facebook_tar() -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name, data in (("databases/prefs_db", b"db"), ("shared_prefs/a.xml", b"<map/>")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+class FakePhone:
+    def __init__(self, *, rootable=True, current=12, running=(10, 12), corrupt_copy=False, connection="usb"):
+        self.root = False
+        self.rootable = rootable
+        self.current = current
+        self.running = set(running)
+        self.users_ = [0, 10, 11, 12]
+        self.staged: set[str] = set()
+        self.corrupt_copy = corrupt_copy
+        self.connection = connection
+        self.calls: list[tuple] = []
+        self.tar = facebook_tar()
+
+    # AdbClient surface used by the capture and the admission checks
+    def devices(self):
+        return [{"serial": USB, "aliases": [USB], "state": "device", "connection": self.connection}]
+
+    def users(self, serial):
+        return [AndroidUser(uid, f"u{uid}", 0x10, uid == 0 or uid in self.running) for uid in self.users_]
+
+    def user_serials(self, serial):
+        return {uid: 100 + uid for uid in self.users_}
+
+    def current_user(self, serial):
+        return self.current
+
+    def package_installed(self, serial, user_id, package):
+        return user_id != 0
+
+    def set_adb_root(self, serial, enabled):
+        self.calls.append(("root", enabled))
+        if enabled and not self.rootable:
+            raise AdbError("adbd cannot run as root in production builds")
+        self.root = enabled
+
+    def switch_user(self, serial, user_id):
+        self.calls.append(("switch", user_id))
+        self.current = user_id
+        if user_id:
+            self.running.add(user_id)
+
+    def stop_user(self, serial, user_id):
+        self.calls.append(("stop", user_id))
+        if user_id == self.current:
+            raise AdbError("Can't stop current user")
+        self.running.discard(user_id)
+
+    def start_user(self, serial, user_id):
+        self.calls.append(("start", user_id))
+        self.running.add(user_id)
+
+    def pull(self, serial, remote, local, timeout=180):
+        assert self.root and remote in {f"{path}/app.tar" for path in self.staged}
+        Path(local).write_bytes(self.tar)
+
+    def shell(self, serial, *command, timeout=None):
+        text = " ".join(command)
+        self.calls.append(("shell", text))
+        if command[0] == "id":
+            return "uid=0(root) gid=0(root)" if self.root else "uid=2000(shell)"
+        if command[:3] == ("dumpsys", "activity", "users"):
+            return "\n".join(f"User #{uid}: state=RUNNING_UNLOCKED" for uid in sorted(self.running))
+        if command[0] == "du":
+            return "2048\t/data/user/12"
+        if command[0] == "df":
+            return "Filesystem 1K-blocks Used Available Use% Mounted\n/dev/block 100000000 1 90000000 1% /data"
+        if command[0] == "mkdir":
+            self.staged.add(command[-1])
+            return ""
+        if command[0] == "sh":
+            return "yes" if "/databases" in text or "/shared_prefs" in text else ""
+        if command[0] == "sha256sum":
+            digest = hashlib.sha256(self.tar).hexdigest()
+            return ("0" * 64 if self.corrupt_copy else digest) + "  /data/local/tmp/x/app.tar"
+        if command[:2] == ("rm", "-rf"):
+            self.staged.discard(command[2])
+            return ""
+        return ""
+
+
+def no_progress(stage, message):
+    pass
+
+
+@pytest.fixture
+def phone(tmp_path, monkeypatch):
+    monkeypatch.setattr(android_devices, "DEVICES_FILE", tmp_path / "android_devices.json")
+    android_devices.DEVICES_FILE.write_text(json.dumps({"devices": {USB: {
+        "serial": USB, "aliases": [USB], "label": "Pixel",
+        "last_scan": {"users": [{"user_id": 10, "name": "u10"}, {"user_id": 11, "name": "u11"}]}}}}))
+    monkeypatch.setattr(android_devices, "_switch_locks", {})
+    monkeypatch.setattr(android_devices, "linked_profiles", lambda root=None: [])
+    monkeypatch.setattr(android_ownership, "ensure_primary", lambda serial, client=None: None)
+    maintenance_jobs.reset_for_tests(tmp_path / "maintenance_jobs.json")
+    library.reset_for_tests(tmp_path / "pm_backups")
+    yield FakePhone()
+
+
+# --- the capture itself -----------------------------------------------------------------------------
+
+def test_a_capture_saves_hybrids_format_and_puts_the_phone_back(phone, tmp_path):
+    origin = capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    with tarfile.open(tmp_path / capture_op.ARCHIVE_NAME) as archive:
+        names = sorted(member.name for member in archive)
+    assert names == [f"data/data/{PACKAGE}/databases/prefs_db", f"data/data/{PACKAGE}/shared_prefs/a.xml"]
+    assert origin["user_id"] == 11 and origin["user_serial"] == 111 and origin["warnings"] == []
+    # Back as it was: users 10 and 12 running, 12 on screen, user 11 stopped again, ADB not root,
+    # nothing left in /data/local/tmp.
+    assert phone.running == {10, 12} and phone.current == 12
+    assert not phone.root and not phone.staged
+    # Everything else was stopped before Facebook was copied.
+    first_copy = next(i for i, call in enumerate(phone.calls) if call[0] == "shell" and call[1].startswith("tar "))
+    assert ("stop", 10) in phone.calls[:first_copy] and ("stop", 12) in phone.calls[:first_copy]
+
+
+def test_a_bad_copy_saves_nothing_and_still_puts_the_phone_back(tmp_path):
+    phone = FakePhone(corrupt_copy=True)
+    with pytest.raises(capture_op.CaptureFailed, match="did not match"):
+        capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    assert not (tmp_path / capture_op.ARCHIVE_NAME).exists()
+    assert phone.running == {10, 12} and phone.current == 12 and not phone.root and not phone.staged
+
+
+def test_without_rooted_debugging_nothing_is_touched(tmp_path):
+    phone = FakePhone(rootable=False)
+    with pytest.raises(capture_op.CaptureFailed, match="Rooted debugging"):
+        capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    assert not any(call[0] in ("stop", "switch") for call in phone.calls)
+
+
+def test_the_main_user_and_missing_users_are_refused(tmp_path):
+    with pytest.raises(capture_op.CaptureFailed, match="main user"):
+        capture_op.capture(FakePhone(), USB, 0, tmp_path, no_progress)
+    with pytest.raises(capture_op.CaptureFailed, match="no longer exists"):
+        capture_op.capture(FakePhone(), USB, 42, tmp_path, no_progress)
+
+
+def test_a_failure_to_put_the_phone_back_is_reported(phone, tmp_path, monkeypatch):
+    real_start = phone.start_user
+
+    def flaky_start(serial, user_id):
+        if user_id == 10:
+            raise AdbError("user 10 would not start")
+        real_start(serial, user_id)
+    monkeypatch.setattr(phone, "start_user", flaky_start)
+    origin = capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    assert any("User 10 could not be started again" in warning for warning in origin["warnings"])
+
+
+def test_the_worker_reports_its_outcome_in_result_json(phone, tmp_path):
+    assert capture_op.run_worker(["--serial", USB, "--user", "11", "--out", str(tmp_path)], client=phone) == 0
+    assert capture_op.read_result(tmp_path)["status"] == "succeeded"
+    assert capture_op.run_worker(["--serial", USB, "--user", "0", "--out", str(tmp_path)], client=phone) == 1
+    failed = capture_op.read_result(tmp_path)
+    assert failed["status"] == "failed" and "main user" in failed["error"]
+
+
+# --- the job around it ------------------------------------------------------------------------------
+
+def fake_worker(script: str):
+    """A stand-in worker process running `script` with the staging folder as argv[1]."""
+    def spawn(phone_serial, user_id, staging):
+        return subprocess.Popen([sys.executable, "-c", script, str(staging)], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    return spawn
+
+
+SUCCEEDING = f"""
+import io, json, sys, tarfile, gzip
+from pathlib import Path
+out = Path(sys.argv[1])
+print(json.dumps({{"event": "progress", "stage": "copying", "message": "Copying"}}), flush=True)
+with tarfile.open(out / "backup.tar.gz", "w:gz") as tar:
+    info = tarfile.TarInfo("data/data/{PACKAGE}/databases/db"); info.size = 2
+    tar.addfile(info, io.BytesIO(b"db"))
+(out / "result.json").write_text(json.dumps({{"status": "succeeded", "origin": {{"user_id": 11, "user_name": "u11",
+    "user_serial": 111, "warnings": []}}}}))
+"""
+FAILING = 'import json, sys, pathlib; (pathlib.Path(sys.argv[1]) / "result.json").write_text(json.dumps({"status": "failed", "error": "Unlock this user"}))'
+DYING = "import os; os._exit(9)"
+
+
+def wait_finished(job_id, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = maintenance_jobs.get(job_id)
+        if job["state"] != maintenance_jobs.RUNNING:
+            return job
+        time.sleep(0.05)
+    raise AssertionError("job did not finish")
+
+
+def test_a_capture_job_files_the_backup_and_frees_the_phone(phone, monkeypatch):
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(SUCCEEDING))
+    job = jobs.start_capture(USB, 11, client=phone)
+    assert job["state"] == "running" and android_devices.job_on(USB) == f"maintenance:capture:{job['id']}"
+    assert not android_devices.hold_for_job(USB, "post:e1")  # automation waits
+    done = wait_finished(job["id"])
+    assert done["state"] == "succeeded" and done["result"]["filename"].startswith("facebook-user-11-v1-")
+    assert any(message["text"] == "Copying" for message in done["messages"])
+    [backup] = library.listing()
+    assert backup["phone"] == USB and backup["user_id"] == 11 and backup["user_serial"] == 111 and backup["job_id"] == job["id"]
+    assert (library.LIBRARY_DIR / f"{backup['id']}.tar.gz").is_file()
+    assert not (library.LIBRARY_DIR / "staging" / job["id"]).exists()
+    assert android_devices.job_on(USB) is None
+
+
+def test_a_backup_of_another_user_than_requested_is_not_saved(phone, monkeypatch):
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(SUCCEEDING))  # the stand-in worker reports user 11
+    done = wait_finished(jobs.start_capture(USB, 10, client=phone)["id"])
+    assert done["state"] == "failed" and "different user" in done["error"]
+    assert library.listing() == [] and android_devices.job_on(USB) is None
+
+
+def test_a_reported_failure_frees_the_phone_and_files_nothing(phone, monkeypatch):
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(FAILING))
+    done = wait_finished(jobs.start_capture(USB, 11, client=phone)["id"])
+    assert done["state"] == "failed" and done["error"] == "Unlock this user"
+    assert library.listing() == [] and android_devices.job_on(USB) is None
+
+
+def test_a_worker_that_dies_without_a_result_keeps_the_phone_held(phone, monkeypatch):
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(DYING))
+    done = wait_finished(jobs.start_capture(USB, 11, client=phone)["id"])
+    assert done["state"] == "interrupted"
+    assert phone_reservations.holder(USB)["state"] == phone_reservations.INTERRUPTED
+    assert not android_devices.hold_for_job(USB, "post:e1")
+    with pytest.raises(jobs.PhoneBusy, match="interrupted"):
+        jobs.start_capture(USB, 10, client=phone)
+    phone_reservations.clear_interrupted(USB)
+    assert android_devices.hold_for_job(USB, "post:e1")
+
+
+def test_a_capture_waits_for_nothing_and_says_who_has_the_phone(phone):
+    assert android_devices.hold_for_job(USB, "post:e1")
+    with pytest.raises(jobs.PhoneBusy, match="posting"):
+        jobs.start_capture(USB, 11, client=phone)
+    assert maintenance_jobs.jobs() == []  # a refused capture leaves no job behind
+
+
+def test_a_capture_needs_usb_and_this_pc_as_primary(phone, monkeypatch):
+    with pytest.raises(jobs.AdmissionRefused, match="by USB"):
+        jobs.start_capture(USB, 11, client=FakePhone(connection="wifi"))
+
+    def secondary(serial, client=None):
+        raise ValueError("This phone is managed by Office PC.")
+    monkeypatch.setattr(android_ownership, "ensure_primary", secondary)
+    with pytest.raises(jobs.AdmissionRefused, match="Office PC"):
+        jobs.start_capture(USB, 11, client=phone)
+    assert android_devices.job_on(USB) is None
+
+
+def restart(monkeypatch):
+    monkeypatch.setattr(phone_reservations, "RUN_ID", "next-run")
+    phone_reservations.reset_for_tests(phone_reservations.RESERVATIONS_FILE)
+    maintenance_jobs.reset_for_tests(maintenance_jobs.JOBS_FILE)
+
+
+def started_job(phone, monkeypatch, script):
+    """A capture whose worker runs `script` and is never watched, as if the backend died at once."""
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(script))
+    monkeypatch.setattr(jobs, "_watch_process", lambda job_id, proc: None)
+    return jobs.start_capture(USB, 11, client=phone)
+
+
+def test_after_a_restart_a_finished_worker_is_filed(phone, monkeypatch):
+    job = started_job(phone, monkeypatch, SUCCEEDING)
+    while phone_reservations.process_alive(maintenance_jobs.get(job["id"])["worker_pid"],
+                                           maintenance_jobs.get(job["id"])["worker_started"]):
+        time.sleep(0.05)
+    restart(monkeypatch)
+    phone_reservations.reconcile()
+    assert jobs.reconcile() == []
+    assert maintenance_jobs.get(job["id"])["state"] == "succeeded"
+    assert len(library.listing()) == 1 and android_devices.job_on(USB) is None
+
+
+def test_after_a_restart_a_running_worker_keeps_the_phone_until_it_ends(phone, monkeypatch, tmp_path):
+    gate = tmp_path / "go"
+    job = started_job(phone, monkeypatch, f"""
+import pathlib, time, sys
+while not pathlib.Path({str(gate)!r}).exists(): time.sleep(0.05)
+""" + SUCCEEDING)
+    restart(monkeypatch)
+    phone_reservations.reconcile()
+    assert jobs.reconcile() == [job["id"]]
+    assert android_devices.job_on(USB) == f"maintenance:capture:{job['id']}"
+    assert not android_devices.hold_for_job(USB, "post:e1")
+    gate.touch()
+    assert wait_finished(job["id"])["state"] == "succeeded"
+    assert android_devices.job_on(USB) is None
+
+
+def test_after_a_restart_a_dead_worker_without_a_result_is_interrupted(phone, monkeypatch):
+    job = started_job(phone, monkeypatch, DYING)
+    time.sleep(0.3)
+    restart(monkeypatch)
+    phone_reservations.reconcile()
+    jobs.reconcile()
+    assert maintenance_jobs.get(job["id"])["state"] == "interrupted"
+    assert phone_reservations.holder(USB)["state"] == phone_reservations.INTERRUPTED
+
+
+def test_filing_the_same_job_twice_keeps_one_backup(phone, tmp_path):
+    for _ in range(2):
+        archive = tmp_path / "a.tar.gz"
+        archive.write_bytes(b"x")
+        library.register("job1", archive, {"phone": USB, "user_id": 11})
+    assert len(library.listing()) == 1
+
+
+def test_capture_routes_answer_on_this_pc_only(phone, monkeypatch):
+    app = FastAPI()
+    module_registry.include_modules(app)
+    api = TestClient(app)
+    assert api.post(f"/api/phone-manager/phones/{USB}/users/11/backups", headers={GATEWAY_HEADER: "1"}).status_code == 403
+    assert api.get("/api/phone-manager/jobs", headers={GATEWAY_HEADER: "1"}).status_code == 403
+    assert android_devices.hold_for_job(USB, "post:e1")
+    monkeypatch.setattr(jobs, "AdbClient", lambda: phone)
+    refused = api.post(f"/api/phone-manager/phones/{USB}/users/11/backups")
+    assert refused.status_code == 409 and "posting" in refused.json()["detail"]
