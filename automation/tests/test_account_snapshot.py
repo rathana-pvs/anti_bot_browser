@@ -176,6 +176,27 @@ class ScrollToTopTests(unittest.TestCase):
         self.assertGreater(x, 1920 * .36)  # over the page, not the sidebar
         self.assertEqual(task.vision.read_text.call_count, 2)
 
+    def test_the_profile_address_is_copied_once_a_header_was_read(self):
+        task = self.task(FRONTLINE_AT_TOP)
+        task.client.get_current_url.return_value = "https://www.facebook.com/profile.php?id=61550000000001"
+        self.assertEqual(self.run_capture(task)["profile_url"], "https://www.facebook.com/profile.php?id=61550000000001")
+
+    def test_an_address_that_cannot_be_copied_leaves_the_reading_without_it(self):
+        for broken in (OSError("no clipboard"), None):
+            task = self.task(FRONTLINE_AT_TOP)
+            if isinstance(broken, Exception):
+                task.client.get_current_url.side_effect = broken
+            else:
+                task.client.get_current_url.return_value = broken
+            snapshot = self.run_capture(task)
+            self.assertEqual(snapshot["name"], "Frontline Bulletin")
+            self.assertNotIn("profile_url", snapshot)
+
+    def test_no_header_means_the_address_is_not_copied(self):
+        task = self.task([], [])
+        self.assertIsNone(self.run_capture(task))
+        task.client.get_current_url.assert_not_called()
+
     def test_still_nothing_after_the_scroll_gives_none_and_scrolls_only_once(self):
         task = self.task([], [])
         self.assertIsNone(self.run_capture(task))

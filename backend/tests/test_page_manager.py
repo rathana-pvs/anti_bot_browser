@@ -211,3 +211,121 @@ def test_the_api_creates_a_page_from_a_suggestion_and_refuses_bad_input(env):
     accounts = {row["profile_id"]: row for row in client.get("/api/page-manager/accounts").json()}
     assert accounts["a"]["page_id"] is None and accounts["b"]["page_id"] == PAGE
     assert {row["uid"] for row in client.get("/api/page-manager/candidates").json()} == {ANN, BOB}
+
+
+# --- phase 2: what warming visits read -------------------------------------------------------------
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+NOW = datetime(2026, 12, 14, 9, 0, tzinfo=timezone.utc)
+
+
+def snapshot(url=None, name="Daily News", followers=1500):
+    value = {"kind": "page", "name": name, "followers": followers}
+    if url:
+        value["profile_url"] = url
+    return value
+
+
+def test_the_page_id_or_username_comes_from_the_profile_address():
+    read = facebook_page.address_identity
+    assert read(f"https://www.facebook.com/profile.php?id={PAGE}") == {"page_id": PAGE}
+    assert read(f"https://web.facebook.com/profile.php?id={PAGE}&sk=about") == {"page_id": PAGE}
+    assert read(f"https://www.facebook.com/people/Daily-News/{PAGE}/") == {"page_id": PAGE}
+    assert read(f"https://www.facebook.com/{PAGE}") == {"page_id": PAGE}
+    assert read("https://www.facebook.com/dailynews.kh/") == {"username": "dailynews.kh"}
+    for nothing in ("https://www.facebook.com/me", "https://www.facebook.com/", "https://www.facebook.com/groups/1",
+                    "https://www.facebook.com/profile.php", "https://evil.example/profile.php?id=123456",
+                    "https://facebook.com.evil.example/x", None, 42):
+        assert read(nothing) == {}
+
+
+def test_a_personal_profile_address_is_never_kept():
+    assert facebook_page.sanitize({"kind": "personal", "name": "Ann",
+                                   "profile_url": f"https://www.facebook.com/profile.php?id={PAGE}"}) is None
+
+
+def test_a_visit_links_an_account_without_a_page_and_adds_the_page(env):
+    env["account"]("acc_ann", "Ann", ANN)
+    saved = facebook_page.record("acc_ann", snapshot(f"https://www.facebook.com/profile.php?id={PAGE}"), now=NOW)
+    assert saved["page_id"] == PAGE
+    assert config(env, "acc_ann")["account"]["page_id"] == PAGE
+    page = library.get_page(PAGE)
+    assert (page["name"], page["source"], page["followers"]) == ("Daily News", library.SEEN, 1500)
+    admin = page_of()["admins"][0]
+    assert (admin["uid"], admin["source"], admin["last_seen"]) == (ANN, library.SEEN, NOW.timestamp())
+
+
+def test_readings_are_idempotent_and_build_a_follower_history(env):
+    env["account"]("acc_ann", "Ann", ANN)
+    url = f"https://www.facebook.com/profile.php?id={PAGE}"
+    for days, followers in ((0, 1500), (3, 1600), (3, 1600)):
+        facebook_page.record("acc_ann", snapshot(url, followers=followers), now=NOW + timedelta(days=days))
+    assert len(library.pages()) == 1
+    assert len(page_of()["admins"]) == 1
+    assert [row["followers"] for row in library.follower_history(PAGE)] == [1500, 1600]
+    assert library.get_page(PAGE)["followers"] == 1600
+    assert page_of()["admins"][0]["last_seen"] == (NOW + timedelta(days=3)).timestamp()
+
+
+def test_a_name_the_person_gave_is_kept_and_a_placeholder_is_replaced(env):
+    env["account"]("acc_ann", "Ann", ANN)
+    env["account"]("acc_bob", "Bob", BOB)
+    library.create_page(PAGE, "Our news Page")
+    facebook_page.record("acc_ann", snapshot(f"https://www.facebook.com/profile.php?id={PAGE}"), now=NOW)
+    assert library.get_page(PAGE)["name"] == "Our news Page"
+    facebook_page.record("acc_bob", {"kind": "page", "followers": 10,
+                                     "profile_url": f"https://www.facebook.com/profile.php?id={OTHER}"}, now=NOW)
+    assert library.get_page(OTHER)["name"] == f"Page {OTHER}"
+    facebook_page.record("acc_bob", snapshot(f"https://www.facebook.com/profile.php?id={OTHER}", name="Sports"),
+                         now=NOW + timedelta(days=1))
+    assert library.get_page(OTHER)["name"] == "Sports"
+
+
+def test_an_account_showing_another_page_keeps_its_working_page(env):
+    library.create_page(PAGE, "Daily News")
+    env["account"]("acc_ann", "Ann", ANN, page_id=PAGE)
+    facebook_page.record("acc_ann", snapshot(f"https://www.facebook.com/profile.php?id={OTHER}"), now=NOW)
+    assert config(env, "acc_ann")["account"]["page_id"] == PAGE
+    assert library.get_page(OTHER) is None
+    assert page_of()["admins"][0]["account"]["shows_other_page"] == OTHER
+    assert page_of()["followers"] is None  # the count read on the other Page is not this Page's
+
+
+def test_a_username_links_only_to_the_one_known_page_with_it(env):
+    env["account"]("acc_ann", "Ann", ANN)
+    facebook_page.record("acc_ann", snapshot("https://www.facebook.com/dailynews.kh"), now=NOW)
+    assert "page_id" not in config(env, "acc_ann")["account"]  # no ID, no known Page: nothing is created
+    assert library.pages() == []
+    library.create_page(PAGE, "Daily News", username="DailyNews.kh")
+    facebook_page.record("acc_ann", snapshot("https://www.facebook.com/dailynews.kh"), now=NOW)
+    assert config(env, "acc_ann")["account"]["page_id"] == PAGE
+
+
+def test_an_account_without_a_uid_is_linked_and_a_detached_one_is_not(env):
+    env["account"]("acc_cara", "Cara")
+    env["account"]("acc_dan", "Dan", DAN, phone=True, detached=True)
+    url = f"https://www.facebook.com/profile.php?id={PAGE}"
+    facebook_page.record("acc_cara", snapshot(url), now=NOW)
+    facebook_page.record("acc_dan", snapshot(url), now=NOW)
+    assert config(env, "acc_cara")["account"]["page_id"] == PAGE
+    assert "page_id" not in config(env, "acc_dan")["account"]
+    page = page_of()
+    assert [admin["account"]["profile_id"] for admin in page["admins"]] == ["acc_cara"]
+    assert page["admins"][0]["listed"] is False
+
+
+def test_page_manager_failing_never_loses_the_reading(env, monkeypatch):
+    env["account"]("acc_ann", "Ann", ANN)
+    monkeypatch.setattr(pages, "record_reading", lambda *args: (_ for _ in ()).throw(RuntimeError("db locked")))
+    saved = facebook_page.record("acc_ann", snapshot(f"https://www.facebook.com/profile.php?id={PAGE}"), now=NOW)
+    assert saved["page_id"] == PAGE and facebook_page.load("acc_ann")["page_id"] == PAGE
+
+
+def test_the_follower_history_api(env):
+    env["account"]("acc_ann", "Ann", ANN)
+    facebook_page.record("acc_ann", snapshot(f"https://www.facebook.com/profile.php?id={PAGE}"), now=NOW)
+    app = FastAPI()
+    app.include_router(router)
+    rows = TestClient(app).get(f"/api/page-manager/pages/{PAGE}/followers").json()
+    assert [(row["followers"], row["profile_id"]) for row in rows] == [(1500, "acc_ann")]

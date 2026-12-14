@@ -1,6 +1,8 @@
 """The Page name and follower count that warming visits read from each account's own Page.
 
-Only Facebook Pages are tracked; a personal profile is never updated.
+Only Facebook Pages are tracked; a personal profile is never updated. On the PC the visit also
+copies the profile's address: `profile.php?id=N` gives the Page ID, and `/username` the Page's
+username. Each saved reading is passed on to Page Manager, which links the account to its Page.
 
 Account data, kept in its own small file in the account's folder so that
 saving it can never overwrite an edit to the account's settings. Only a
@@ -9,8 +11,10 @@ saved before: an unreadable follower line never wipes a good number.
 """
 
 import json
+import re
 import threading
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
 
 from backend.config import PROFILES_DIR
 from backend.services.profile_service import atomic_write_json
@@ -21,7 +25,36 @@ MAX_FOLLOWERS = 10_000_000_000
 # Older than this, the next Auto warming visit starts on the profile to read it again.
 REFRESH_AFTER = timedelta(days=3)
 
+ID_RE = re.compile(r"[0-9]{5,30}")
+USERNAME_RE = re.compile(r"[A-Za-z0-9.]{3,80}")
+# First path parts that are Facebook's own pages, never a Page's username.
+NOT_A_USERNAME = {"me", "home.php", "profile.php", "watch", "reel", "reels", "groups", "events", "marketplace",
+                  "gaming", "friends", "messages", "notifications", "settings", "login", "login.php",
+                  "checkpoint", "photo", "photo.php", "story.php", "permalink.php", "bookmarks", "pages",
+                  "people", "search", "hashtag", "help", "privacy", "policies", "business", "ads"}
+
 _lock = threading.Lock()
+
+
+def address_identity(url) -> dict:
+    """{page_id} or {username} from the address of the account's own profile; {} when it shows neither."""
+    if not isinstance(url, str) or len(url) > 2000:
+        return {}
+    parsed = urlparse(url.strip() if "://" in url else f"https://{url.strip()}")
+    host = (parsed.hostname or "").casefold()
+    if host != "facebook.com" and not host.endswith(".facebook.com"):
+        return {}
+    parts = [part for part in parsed.path.split("/") if part]
+    if parts == ["profile.php"]:
+        found = parse_qs(parsed.query).get("id", [])
+        return {"page_id": found[0]} if len(found) == 1 and ID_RE.fullmatch(found[0]) else {}
+    if len(parts) >= 2 and parts[0].casefold() == "people" and ID_RE.fullmatch(parts[-1]):
+        return {"page_id": parts[-1]}
+    if len(parts) == 1 and USERNAME_RE.fullmatch(parts[0]) and parts[0].casefold() not in NOT_A_USERNAME:
+        if ID_RE.fullmatch(parts[0]):
+            return {"page_id": parts[0]}  # facebook.com/<id> opens the profile with that ID
+        return {"username": parts[0]}
+    return {}
 
 
 def _path(profile_id: str):
@@ -46,7 +79,10 @@ def sanitize(snapshot) -> dict | None:
     if isinstance(followers, int) and not isinstance(followers, bool) and 0 <= followers < MAX_FOLLOWERS:
         clean["followers"] = followers
     # A Page whose name could not be read (a script shown as boxes) still gets its follower count.
-    return clean if "name" in clean or "followers" in clean else None
+    if "name" not in clean and "followers" not in clean:
+        return None
+    clean.update(address_identity(snapshot.get("profile_url")))
+    return clean
 
 
 def load(profile_id: str) -> dict | None:
@@ -69,10 +105,20 @@ def record(profile_id: str, snapshot, execution_id: str | None = None, now: date
     now = now or datetime.now(timezone.utc)
     with _lock:
         saved = load(profile_id) or {}
+        if "page_id" in clean or "username" in clean:
+            # A new address replaces the old one whole: an ID and a username from different visits
+            # could belong to different Pages.
+            saved.pop("page_id", None)
+            saved.pop("username", None)
         value = {**saved, **clean, "seen_at": now.isoformat(), "execution_id": execution_id}
         if "followers" in clean:
             value["followers_seen_at"] = now.isoformat()
         atomic_write_json(path, value)
+    try:
+        from backend.modules.page_manager import pages as page_manager
+        page_manager.record_reading(profile_id, clean, now)
+    except Exception as error:  # Page Manager is extra: the reading is saved either way
+        print(f"[Facebook page] Page Manager could not use the reading for {profile_id}: {error}")
     return value
 
 

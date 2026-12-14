@@ -1,9 +1,11 @@
-"""What a warming visit sees on the account's own profile: the name and follower count.
+"""What a warming visit sees on the account's own profile: the name, follower count and address.
 
 Read right after the login check has loaded the account's own profile, from a
 screenshot and one text read of the header. When the header is not on screen it
 scrolls to the top of the page once and reads again; it never clicks or
-navigates. Any doubt or error means no snapshot rather than a wrong one: a visit
+navigates. Once a header was read, the profile's address is copied from the
+address bar (exact, unlike reading it from a screenshot): it carries the Page ID
+or the Page's username. Any doubt or error means no snapshot rather than a wrong one: a visit
 must never fail because this could not be read.
 """
 
@@ -141,6 +143,16 @@ def _scroll_to_top(task) -> None:
     time.sleep(SETTLE_SECONDS)
 
 
+def _profile_address(task) -> str | None:
+    """The address of the profile on screen, copied from the address bar; None on any doubt."""
+    try:
+        url = task.client.get_current_url()
+    except Exception as exc:
+        task.log("DEBUG", f"Could not copy the profile's address: {exc}")
+        return None
+    return url if isinstance(url, str) and url.startswith("https://") and "facebook.com" in url else None
+
+
 def capture(task) -> dict | None:
     """Read the snapshot from the Page on screen; None for a personal profile, or on any doubt or error.
 
@@ -161,6 +173,9 @@ def capture(task) -> dict | None:
     if snapshot is None:
         task.log("DEBUG", "The profile header was not readable; page name and followers not updated.")
         return None
+    url = _profile_address(task)
+    if url:
+        snapshot["profile_url"] = url
     followers = snapshot.get("followers")
     task.log("INFO", f"Profile header: {snapshot.get('name', 'name not readable')!r}"
                      + (f", {followers:,} followers" if followers is not None else ", followers not shown"))

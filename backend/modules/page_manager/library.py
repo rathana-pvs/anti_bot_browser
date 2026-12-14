@@ -22,8 +22,9 @@ from backend.config import DATA_DIR
 LIBRARY_DIR = DATA_DIR / "page_manager"
 ID_RE = re.compile(r"[0-9]{5,30}")
 ROLES = ("admin", "editor", "moderator", "unknown")
-# How an admin became known: entered by hand, or because an account works as the Page.
-MANUAL, ACCOUNT = "manual", "account"
+# How a Page or an admin became known: entered by hand, because an account works as the Page, or
+# because a warming visit saw the account switched into the Page.
+MANUAL, ACCOUNT, SEEN = "manual", "account", "seen"
 ACTIVE, ARCHIVED = "active", "archived"
 MAX_TEXT = {"name": 120, "username": 80, "category": 80, "group_name": 60, "notes": 2000}
 
@@ -42,7 +43,15 @@ MIGRATIONS = [
          first_seen REAL NOT NULL, last_seen REAL, removed_at REAL,
          PRIMARY KEY (page_id, uid));
        CREATE INDEX page_admins_uid ON page_admins(uid);""",
+    """ALTER TABLE pages ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';
+       CREATE TABLE page_followers (
+         page_id TEXT NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE, seen_at TEXT NOT NULL,
+         followers INTEGER NOT NULL, profile_id TEXT,
+         PRIMARY KEY (page_id, seen_at));""",
 ]
+# The name a Page gets when it is found by a visit that could not read its name.
+PLACEHOLDER_NAME = "Page {}"
+USERNAME_RE = re.compile(r"[A-Za-z0-9.]{3,80}")
 
 
 class PageError(ValueError):
@@ -119,8 +128,9 @@ def _clean_tags(tags: Any) -> list[str]:
 
 def create_page(page_id: str, name: str, *, username: str | None = None, category: str | None = None,
                 group_name: str | None = None, notes: str = "", tags: list | None = None,
-                followers: int | None = None, followers_seen_at: str | None = None) -> dict[str, Any]:
-    record = {"page_id": parse_page_id(page_id), "name": _text("name", name, required=True),
+                followers: int | None = None, followers_seen_at: str | None = None,
+                source: str = MANUAL) -> dict[str, Any]:
+    record = {"source": source if source in (MANUAL, SEEN) else MANUAL, "page_id": parse_page_id(page_id), "name": _text("name", name, required=True),
               "username": _text("username", username) or None, "category": _text("category", category) or None,
               "group_name": _text("group_name", group_name) or None, "notes": _text("notes", notes) or "",
               "tags_json": json.dumps(_clean_tags(tags or [])),
@@ -236,6 +246,81 @@ def set_admin_role(page_id: str, uid: str, role: str) -> dict[str, Any]:
                 return dict(db.execute("SELECT * FROM page_admins WHERE page_id = ? AND uid = ?", (page_id, uid)).fetchone())
         finally:
             db.close()
+
+
+def page_by_username(username: str | None) -> str | None:
+    """The Page ID of the one known Page with this username (case ignored), or None."""
+    if not username or not USERNAME_RE.fullmatch(username):
+        return None
+    with _lock:
+        db = _connect()
+        try:
+            rows = db.execute("SELECT page_id FROM pages WHERE username = ? COLLATE NOCASE", (username,)).fetchall()
+        finally:
+            db.close()
+    return rows[0]["page_id"] if len(rows) == 1 else None
+
+
+def record_seen(page_id: str, *, name: str | None = None, username: str | None = None,
+                followers: int | None = None, seen_at: str | None = None, profile_id: str | None = None) -> None:
+    """What a visit read on a known Page. A name the person gave is kept: only a placeholder name is
+    replaced. A missing username is filled. A follower count newer than the Page's is kept, and each
+    reading is added to the Page's follower history."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                row = db.execute("SELECT * FROM pages WHERE page_id = ?", (page_id,)).fetchone()
+                if row is None:
+                    return
+                values: dict[str, Any] = {}
+                if name and row["name"] == PLACEHOLDER_NAME.format(page_id):
+                    values["name"] = name[:MAX_TEXT["name"]]
+                if username and not row["username"] and USERNAME_RE.fullmatch(username):
+                    values["username"] = username
+                if isinstance(followers, int) and followers >= 0 and seen_at:
+                    if not row["followers_seen_at"] or seen_at > row["followers_seen_at"]:
+                        values.update(followers=followers, followers_seen_at=seen_at)
+                    db.execute("INSERT OR IGNORE INTO page_followers (page_id, seen_at, followers, profile_id) "
+                               "VALUES (?, ?, ?, ?)", (page_id, seen_at, followers, profile_id))
+                if values:
+                    values["updated"] = time.time()
+                    db.execute(f"UPDATE pages SET {', '.join(f'{key} = ?' for key in values)} WHERE page_id = ?",
+                               (*values.values(), page_id))
+        finally:
+            db.close()
+
+
+def admin_seen(page_id: str, uid: str, when: float | None = None) -> None:
+    """A visit saw this identity working as the Page: it is an admin (added if new, with source
+    `seen`), and its last-seen time moves forward. A removed admin seen again comes back."""
+    uid = valid_uid(uid)
+    when = when or time.time()
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                if not db.execute("SELECT 1 FROM pages WHERE page_id = ?", (page_id,)).fetchone():
+                    return
+                db.execute("""INSERT INTO page_admins (page_id, uid, role, source, first_seen, last_seen)
+                              VALUES (?, ?, 'unknown', ?, ?, ?)
+                              ON CONFLICT(page_id, uid) DO UPDATE SET removed_at = NULL,
+                                last_seen = MAX(COALESCE(page_admins.last_seen, 0), excluded.last_seen)""",
+                           (page_id, uid, SEEN, when, when))
+        finally:
+            db.close()
+
+
+def follower_history(page_id: str, limit: int = 200) -> list[dict[str, Any]]:
+    """The Page's follower readings, oldest first."""
+    with _lock:
+        db = _connect()
+        try:
+            rows = db.execute("SELECT seen_at, followers, profile_id FROM page_followers WHERE page_id = ? "
+                              "ORDER BY seen_at DESC LIMIT ?", (page_id, limit)).fetchall()
+        finally:
+            db.close()
+    return [dict(row) for row in reversed(rows)]
 
 
 def remove_admin(page_id: str, uid: str) -> None:

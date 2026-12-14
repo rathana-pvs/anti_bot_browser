@@ -15,13 +15,15 @@ export interface PageAccount {
   stage: string | null;
   hold_note: string | null;
   where: { surface: 'pc' | 'phone'; label: string; phone?: string; android_user_id?: number };
+  /** The Page the last warming visit saw, when it is not the working Page. */
+  shows_other_page: string | null;
 }
 
 export interface PageAdmin {
   uid: string | null;
   name: string | null;
   role: AdminRole;
-  source: 'manual' | 'account';
+  source: 'manual' | 'account' | 'seen';
   /** False for an account that works as the Page but whose UID is not known yet. */
   listed: boolean;
   first_seen: number | null;
@@ -41,6 +43,8 @@ export interface FacebookPage {
   tags: string[];
   notes: string;
   status: 'active' | 'archived';
+  /** How the Page became known: added by hand, or found by a warming visit. */
+  source: 'manual' | 'seen';
   followers: number | null;
   followers_seen_at: string | null;
   created: number;
@@ -96,6 +100,9 @@ export interface PageName { page_id: string; name: string; status: 'active' | 'a
 export const fetchPageNames = () => get<PageName[]>('/pages/names', 'Could not load Page names');
 export const fetchPages = () => get<PagesOverview>('/pages', 'Could not load Pages');
 export const fetchAdminCandidates = () => get<AdminCandidate[]>('/candidates', 'Could not load identities');
+export interface FollowerReading { seen_at: string; followers: number; profile_id: string | null }
+export const fetchFollowerHistory = (pageId: string) =>
+  get<FollowerReading[]>(`${page(pageId)}/followers`, 'Could not load the follower history');
 export const fetchPageAccounts = () => get<AccountChoice[]>('/accounts', 'Could not load accounts');
 
 export const createPage = (value: NewPage) => send<FacebookPage>('/pages', 'POST', value, 'Could not add the Page');

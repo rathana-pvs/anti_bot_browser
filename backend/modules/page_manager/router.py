@@ -92,6 +92,12 @@ def delete_page(page_id: str) -> dict:
     return {"deleted": page_id}
 
 
+@router.get("/pages/{page_id}/followers")
+def follower_history(page_id: str) -> list[dict]:
+    """The Page's follower count as warming visits read it, oldest first."""
+    return library.follower_history(page_id)
+
+
 @router.post("/pages/{page_id}/admins")
 def add_admin(page_id: str, body: NewAdmin) -> dict:
     try:

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Archive, ArchiveRestore, ExternalLink, Flag, Pencil, Plus, RefreshCw, Trash2, UserMinus, UserPlus, Users } from 'lucide-react';
 import {
-  AccountChoice, AdminCandidate, AdminRole, AdminState, FacebookPage, NewPage, PageAdmin, PageSuggestion, PagesOverview,
-  addPageAdmin, createPage, deletePage, fetchAdminCandidates, fetchPageAccounts, fetchPages, removePageAdmin,
+  AccountChoice, AdminCandidate, AdminRole, AdminState, FacebookPage, FollowerReading, NewPage, PageAdmin, PageSuggestion, PagesOverview,
+  addPageAdmin, createPage, deletePage, fetchAdminCandidates, fetchFollowerHistory, fetchPageAccounts, fetchPages, removePageAdmin,
   setPageAdminRole, setWorkingPage, updatePage,
 } from '../../services/pageManager';
 import { Alert } from '../../components/ui/Alert';
@@ -34,6 +34,13 @@ const ROLES: { value: AdminRole; label: string }[] = [
 
 const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 const fromUnix = (seconds: number | null) => seconds ? new Date(seconds * 1000).toLocaleDateString() : '—';
+/** An admin not seen working as its Page for longer than this is pointed out. */
+const NOT_SEEN_DAYS = 7;
+const daysSince = (seconds: number) => Math.floor((Date.now() / 1000 - seconds) / 86400);
+const seenText = (seconds: number) => {
+  const days = daysSince(seconds);
+  return days <= 0 ? 'Seen today' : days === 1 ? 'Seen yesterday' : `Seen ${days} days ago`;
+};
 const formatFollowers = (value: number | null) => value == null ? '—' : new Intl.NumberFormat(undefined, { notation: 'compact' }).format(value);
 const ALL = '__all__';
 const NO_GROUP = '__none__';
@@ -178,6 +185,13 @@ function PageDetail({ page, minLive, onChanged, onDeleted, onOpenAccount }: {
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState<'account' | 'admin' | null>(null);
   const admins = page.admins.filter(admin => !admin.removed_at);
+  const [history, setHistory] = useState<FollowerReading[]>([]);
+  useEffect(() => {
+    let current = true;
+    fetchFollowerHistory(page.page_id).then(rows => { if (current) setHistory(rows); }).catch(() => { if (current) setHistory([]); });
+    return () => { current = false; };
+  }, [page.page_id, page.followers_seen_at]);
+  const trend = followerTrend(history);
 
   const run = async (action: () => Promise<unknown>, failure: string, success?: string) => {
     try {
@@ -223,10 +237,13 @@ function PageDetail({ page, minLive, onChanged, onDeleted, onOpenAccount }: {
         <h2 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
           {page.name}
           {page.status === 'archived' && <Badge>Archived</Badge>}
+          {page.source === 'seen' && <Badge className="whitespace-nowrap" variant="info" title="A warming visit saw an account switched into this Page and added it.">Found by warming</Badge>}
         </h2>
         <p className="mt-1 text-xs text-zinc-500">
           Page ID {page.page_id}{page.username ? ` · @${page.username}` : ''}{page.category ? ` · ${page.category}` : ''}
           {' · '}{formatFollowers(page.followers)} followers
+          {trend && <span className={trend.change < 0 ? 'text-amber-400' : 'text-emerald-400'} title={`From ${trend.from.toLocaleString()} to ${trend.to.toLocaleString()} over ${trend.days} days of warming readings`}>
+            {' '}({trend.change >= 0 ? '+' : ''}{formatFollowers(trend.change)} in {trend.days} days)</span>}
         </p>
         {(page.group_name || page.tags.length > 0) && <div className="mt-2 flex flex-wrap gap-1">
           {page.group_name && <Badge variant="info">{page.group_name}</Badge>}
@@ -284,10 +301,15 @@ function PageDetail({ page, minLive, onChanged, onDeleted, onOpenAccount }: {
                     {admin.account.where.label}
                     {admin.account.page_id !== page.page_id && <span className="block text-[11px] text-amber-400">
                       {admin.account.page_id ? 'Works as another Page' : 'No working Page set'}</span>}
+                    {admin.account.page_id === page.page_id && admin.account.shows_other_page && <span className="block text-[11px] text-amber-400"
+                      title="The last warming visit saw this account switched into another Page. Its working Page was not changed.">
+                      Facebook showed another Page (ID {admin.account.shows_other_page})</span>}
                   </> : <span className="text-zinc-500">No account</span>}
                 </td>
                 <td className="px-3 py-2">
                   <Badge className="whitespace-nowrap" variant={STATE[admin.state].variant} title={admin.account?.hold_note ?? STATE[admin.state].hint}>{STATE[admin.state].label}</Badge>
+                  {admin.last_seen && <span className={`mt-1 block whitespace-nowrap text-[11px] ${daysSince(admin.last_seen) > NOT_SEEN_DAYS ? 'text-amber-400' : 'text-zinc-500'}`}
+                    title="When a warming visit last saw this identity working as the Page">{seenText(admin.last_seen)}</span>}
                 </td>
                 <td className="px-3 py-2 text-zinc-400">
                   {admin.backups.count > 0 ? `${admin.backups.count} · latest ${fromUnix(admin.backups.latest)}` : '—'}
@@ -307,6 +329,17 @@ function PageDetail({ page, minLive, onChanged, onDeleted, onOpenAccount }: {
     {adding === 'account' && <AddAccountDialog page={page} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
     {adding === 'admin' && <AddAdminDialog page={page} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
   </div>;
+}
+
+/** The follower change over the last 30 days of readings, or null with fewer than two of them. */
+function followerTrend(history: FollowerReading[]) {
+  const latest = history[history.length - 1];
+  if (!latest) return null;
+  const since = Date.parse(latest.seen_at) - 30 * 86400_000;
+  const first = history.find(row => Date.parse(row.seen_at) >= since);
+  if (!first || first === latest) return null;
+  const days = Math.max(1, Math.round((Date.parse(latest.seen_at) - Date.parse(first.seen_at)) / 86400_000));
+  return { from: first.followers, to: latest.followers, change: latest.followers - first.followers, days };
 }
 
 /** Add a Page (with `initial`, from a suggestion), or edit one (with `page`). */

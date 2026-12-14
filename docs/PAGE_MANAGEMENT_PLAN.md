@@ -1,7 +1,8 @@
 # Page management plan
 
-Status: Phase 1 is implemented (`backend/modules/page_manager/`, the Pages screen, and the
-working Page on the Accounts list). Phases 2–6 are not started.
+Status: Phases 1 and 2 are implemented (`backend/modules/page_manager/`, the Pages screen, the
+working Page on the Accounts list, and Page IDs read by PC warming visits). Phases 3–6 are not
+started.
 
 Today the app manages accounts. A Facebook Page is usually run by several
 accounts (its admins), but the app has no record of the Page itself: each
@@ -104,6 +105,22 @@ Goal: no manual linking for accounts that already run.
 - Tests: snapshot parsing, the Page and admin upsert being idempotent, and
   mismatch handling.
 
+### As built
+
+- PC visits copy the address of the account's own profile (clipboard, exact) once the header was
+  read: `profile.php?id=N`, `/people/Name/N` and `/N` give the Page ID; `/username` is matched to
+  the one known Page with that username, and otherwise nothing is created.
+- Phone visits do not read the Page ID yet: the app shows no address. Phone accounts are linked
+  through suggestions or by hand, and their UID comes from Phone Manager.
+- The PC UID (`c_user`) is not read yet. The cookie is encrypted in the profile's cookie store and
+  the desktop runtime has no decryption library; Phase 3 can add it. PC accounts without a UID are
+  still listed under their working Page ("UID not known yet").
+- A Page found by a visit has source `seen` and a placeholder name until a name is read; a name the
+  person gave is never replaced. Follower readings go to `page_followers`; the screen shows the
+  change over the last 30 days.
+- An account that shows another Page keeps its working Page; the Pages screen points it out.
+- Admins show when a visit last saw them; more than 7 days is marked.
+
 ## Phase 3: Page health
 
 Goal: see a risky Page before it is lost.
@@ -158,10 +175,6 @@ Goal: posts, schedules and batches target a Page, and the app picks the admin.
 3. Pages are a local feature; the worker protocol is not changed.
 4. Existing Page readings are never merged by name automatically.
 
-## Open questions
-
-- Should a Page be required for a new account (choose a Page when creating it),
-  or stay optional?
-- Role names: is admin / editor / moderator enough, or are Business Suite task
-  access levels needed?
-- Phase 3's "not seen recently" threshold: start at 7 days?
+5. A Page stays optional for an account.
+6. Roles are admin / editor / moderator / unknown.
+7. An admin not seen for more than 7 days is pointed out.

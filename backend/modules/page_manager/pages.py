@@ -10,6 +10,10 @@ the Pages are read, never stored:
 
 An account also has a working Page (`account.page_id` in its config): the Page it is switched into
 and posts as. An account working as a Page is listed under it even while its UID is not known yet.
+
+Warming visits read which Page an account shows (`record_reading`). An account with no working
+Page is linked to it, and a Page not known yet is added. An account that shows another Page than
+its working Page keeps its settings: the difference is shown, and the person decides.
 """
 from __future__ import annotations
 
@@ -123,11 +127,15 @@ def _account(config: dict, devices: dict, health: dict) -> dict[str, Any]:
         state = "attention"
     else:
         state = "live"
+    reading = facebook_page.load(config["id"])
+    seen = (reading or {}).get("page_id")
+    working = account.get("page_id") if isinstance(account.get("page_id"), str) else None
     return {"profile_id": config["id"], "name": config.get("name") or config["id"],
             "uid": uid if isinstance(uid, str) and library.ID_RE.fullmatch(uid) else None,
-            "page_id": account.get("page_id") if isinstance(account.get("page_id"), str) else None,
-            "state": state, "stage": stage, "hold_note": (hold or {}).get("note"),
-            "where": _where(config, devices), "reading": facebook_page.load(config["id"])}
+            "page_id": working, "state": state, "stage": stage, "hold_note": (hold or {}).get("note"),
+            "where": _where(config, devices), "reading": reading,
+            # The Page the last visit saw, when it is not the working Page.
+            "shows_other_page": seen if seen and working and seen != working else None}
 
 
 def accounts() -> list[dict[str, Any]]:
@@ -161,7 +169,9 @@ def overview() -> dict[str, Any]:
                 if account["uid"] and account["uid"] in listed_uids:
                     continue
                 admins.append(_admin(account["uid"], None, account, backups.get(account["uid"] or ""), names))
-        readings = [a["account"]["reading"] for a in admins if a["account"] and a["account"]["reading"]]
+        # Only readings of this Page: an account may have shown another Page on its last visit.
+        readings = [a["account"]["reading"] for a in admins if a["account"] and a["account"]["reading"]
+                    and a["account"]["reading"].get("page_id") in (None, page["page_id"])]
         page.update(_followers(page, readings))
         live = sum(admin["state"] == "live" for admin in admins if not admin["removed_at"])
         page.update(admins=admins, live_admins=live,
@@ -264,6 +274,52 @@ def set_working_page(profile_id: str, page_id: str | None) -> dict[str, Any]:
     if page_id is not None and isinstance(uid, str) and library.ID_RE.fullmatch(uid):
         library.add_admin(page_id, uid, source=library.ACCOUNT)
     return {"profile_id": profile_id, "page_id": page_id}
+
+
+def _account_config(profile_id: str) -> dict[str, Any] | None:
+    path = android_devices.PROFILES_DIR / profile_id / "config.json"
+    if not profile_id or "/" in profile_id or "\\" in profile_id or profile_id.startswith("."):
+        return None
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return config if isinstance(config, dict) else None
+
+
+def record_reading(profile_id: str, reading: dict, when: datetime) -> str | None:
+    """Uses a warming visit's reading of the Page an account shows (see `facebook_page.record`).
+
+    Returns what happened: "linked" (the account now works as the Page, which is added when new),
+    "confirmed" (it already did), "other_page" (it works as another Page; nothing changes), or None
+    when the reading names no Page that can be told apart by ID."""
+    page_id = reading.get("page_id")
+    if not (isinstance(page_id, str) and library.ID_RE.fullmatch(page_id)):
+        page_id = library.page_by_username(reading.get("username"))
+    if not page_id:
+        return None
+    config = _account_config(profile_id)
+    if config is None or android_devices.detached_reason(config.get("runtime")):
+        return None
+    account = config.get("account") or {}
+    working = account.get("page_id") if isinstance(account.get("page_id"), str) else None
+    if working and working != page_id:
+        return "other_page"
+    seen_at = when.isoformat()
+    if library.get_page(page_id) is None:
+        try:
+            library.create_page(page_id, reading.get("name") or library.PLACEHOLDER_NAME.format(page_id),
+                                username=reading.get("username"), source=library.SEEN)
+        except PageError:
+            pass  # added at the same moment by another reading
+    library.record_seen(page_id, name=reading.get("name"), username=reading.get("username"),
+                        followers=reading.get("followers"), seen_at=seen_at, profile_id=profile_id)
+    if not working:
+        _update_account_page(profile_id, page_id)
+    uid = account.get("facebook_uid")
+    if isinstance(uid, str) and library.ID_RE.fullmatch(uid):
+        library.admin_seen(page_id, uid, when.timestamp())
+    return "confirmed" if working else "linked"
 
 
 def remove_admin(page_id: str, uid: str) -> None:
