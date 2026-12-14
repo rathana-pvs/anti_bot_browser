@@ -18,6 +18,7 @@ its working Page keeps its settings: the difference is shown, and the person dec
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime
 from typing import Any
 
@@ -27,6 +28,9 @@ from backend.services import android_devices, facebook_page
 from backend.services.profile_service import atomic_write_json, creation_lock
 
 MIN_LIVE_ADMINS = 2
+# An admin whose account is live but no visit has seen working as the Page for longer than this may
+# have been removed from the Page on Facebook.
+NOT_SEEN_DAYS = 7
 
 
 def _configs() -> list[dict[str, Any]]:
@@ -135,7 +139,8 @@ def _account(config: dict, devices: dict, health: dict) -> dict[str, Any]:
             "page_id": working, "state": state, "stage": stage, "hold_note": (hold or {}).get("note"),
             "where": _where(config, devices), "reading": reading,
             # The Page the last visit saw, when it is not the working Page.
-            "shows_other_page": seen if seen and working and seen != working else None}
+            "shows_other_page": seen if seen and working and seen != working else None,
+            "proxy_id": (config.get("network") or {}).get("proxy_id") or None}
 
 
 def accounts() -> list[dict[str, Any]]:
@@ -150,6 +155,7 @@ def overview() -> dict[str, Any]:
     """Every Page with its admins, and what could become Pages: accounts that read a Page name but
     have no working Page yet, grouped by that name. Names are not IDs, so nothing is merged here."""
     active = accounts()
+    now = time.time()
     by_uid = {entry["uid"]: entry for entry in active if entry["uid"]}
     backups = _backups()
     names = _identity_names()
@@ -177,9 +183,59 @@ def overview() -> dict[str, Any]:
         page.update(admins=admins, live_admins=live,
                     admin_count=sum(not admin["removed_at"] for admin in admins),
                     at_risk=page["status"] == library.ACTIVE and live < MIN_LIVE_ADMINS)
+        page["health"] = health(page, now)
         result.append(page)
     return {"pages": result, "suggestions": _suggestions(active, result),
-            "min_live_admins": MIN_LIVE_ADMINS}
+            "min_live_admins": MIN_LIVE_ADMINS, "not_seen_days": NOT_SEEN_DAYS}
+
+
+def _proxies() -> dict[str, dict]:
+    try:
+        from backend.services.proxy_service import pool_by_id
+        return pool_by_id()
+    except Exception:
+        return {}
+
+
+def health(page: dict, now: float) -> dict[str, Any]:
+    """What could lose this Page, worst first: {level: ok|warning|danger, issues: [{code, level, text}]}.
+
+    - no live admin, or fewer than MIN_LIVE_ADMINS;
+    - every live admin behind one proxy, or on one phone: one failure takes them all down;
+    - a live admin no visit has seen working as the Page for NOT_SEEN_DAYS: maybe removed on Facebook.
+    An archived Page is not checked."""
+    issues: list[dict[str, str]] = []
+    if page["status"] != library.ACTIVE:
+        return {"level": "ok", "issues": issues}
+
+    def add(code: str, level: str, text: str) -> None:
+        issues.append({"code": code, "level": level, "text": text})
+    current = [admin for admin in page["admins"] if not admin["removed_at"]]
+    live = [admin for admin in current if admin["state"] == "live" and admin["account"]]
+    if not live:
+        add("no_live_admin", "danger", "No admin is live: posting and recovery depend on accounts that are "
+                                       "on hold, need attention, or exist only in backups.")
+    elif len(live) < MIN_LIVE_ADMINS:
+        add("few_live_admins", "warning", f"Only {len(live)} admin is live. Keep at least {MIN_LIVE_ADMINS}, "
+                                          "so losing one account does not lose the Page.")
+    if len(live) >= 2:
+        proxies = {admin["account"]["proxy_id"] for admin in live}
+        if len(proxies) == 1 and None not in proxies:
+            proxy = _proxies().get(next(iter(proxies))) or {}
+            label = f" ({proxy['host']})" if proxy.get("host") else ""
+            add("same_proxy", "warning", f"Every live admin uses the same proxy{label}. If it fails or is "
+                                         "flagged, all of them are affected.")
+        phones = {admin["account"]["where"].get("phone") for admin in live}
+        if len(phones) == 1 and None not in phones:
+            add("same_phone", "warning", f"Every live admin is on the same phone "
+                                         f"({live[0]['account']['where']['label'].split(' · ')[0]}).")
+    stale = [admin for admin in live if admin["last_seen"] and now - admin["last_seen"] > NOT_SEEN_DAYS * 86400]
+    if stale:
+        names = ", ".join(admin["name"] or admin["uid"] or "?" for admin in stale)
+        add("not_seen", "warning", f"Not seen working as this Page for over {NOT_SEEN_DAYS} days: {names}. "
+                                   "Check that they are still admins on Facebook.")
+    level = "danger" if any(issue["level"] == "danger" for issue in issues) else "warning" if issues else "ok"
+    return {"level": level, "issues": issues}
 
 
 def _admin(uid: str | None, row: dict | None, account: dict | None, backups: dict | None,
@@ -320,6 +376,29 @@ def record_reading(profile_id: str, reading: dict, when: datetime) -> str | None
     if isinstance(uid, str) and library.ID_RE.fullmatch(uid):
         library.admin_seen(page_id, uid, when.timestamp())
     return "confirmed" if working else "linked"
+
+
+def read_pc_identities() -> dict[str, Any]:
+    """Reads every PC account's browser identity now (see `browser_identity`): records UIDs not known
+    yet and links accounts to the Page their browser acts as. Returns counts and the accounts held."""
+    from backend.services import browser_identity
+    summary: dict[str, Any] = {"read": 0, "unreadable": 0, "uids_recorded": 0, "linked": 0, "held": []}
+    for config in _configs():
+        if (config.get("runtime") or {}).get("kind") == android_devices.ANDROID_RUNTIME:
+            continue
+        result = browser_identity.refresh(config["id"])
+        if result is None:
+            summary["unreadable"] += 1
+            continue
+        summary["read"] += 1
+        if result["uid_change"] == "recorded":
+            summary["uids_recorded"] += 1
+        elif result["uid_change"]:
+            summary["held"].append({"profile_id": config["id"], "name": config.get("name") or config["id"],
+                                    "reason": result["uid_change"]})
+        if result["page"] == "linked":
+            summary["linked"] += 1
+    return summary
 
 
 def remove_admin(page_id: str, uid: str) -> None:

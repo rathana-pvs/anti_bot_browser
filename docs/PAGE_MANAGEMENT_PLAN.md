@@ -1,8 +1,8 @@
 # Page management plan
 
-Status: Phases 1 and 2 are implemented (`backend/modules/page_manager/`, the Pages screen, the
-working Page on the Accounts list, and Page IDs read by PC warming visits). Phases 3–6 are not
-started.
+Status: Phases 1–3 are implemented (`backend/modules/page_manager/`, the Pages screen, the
+working Page on the Accounts list, Page IDs read by PC warming visits, the PC browser identity,
+and Page health). Phases 4–6 are not started.
 
 Today the app manages accounts. A Facebook Page is usually run by several
 accounts (its admins), but the app has no record of the Page itself: each
@@ -134,6 +134,20 @@ Goal: see a risky Page before it is lost.
 - **Trends**: a followers chart from `page_followers`.
 - These show on the Pages list as a health column and filter, and in the
   existing notification area.
+
+### As built
+
+- `backend/services/browser_identity.py` reads `c_user` (UID) and `i_user` (the Page the identity
+  is switched into) from the PC browser profile's cookie store on this machine. Only those two
+  cookies are read; nothing is uploaded. It runs after each PC warming visit, and the Pages
+  screen's "Read PC identities" reads every PC account at once. UID rules match Phone Manager:
+  recorded once; a duplicate or changed identity puts the account on hold.
+- Health per Page: no live admin (danger), fewer than 2 live, every live admin behind one proxy
+  or on one phone, a live admin not seen for 7 days. Shown as an icon on the list, a filter, and
+  the problems in the Page detail. "Same country" was left out: Pages usually serve one country
+  on purpose, so it would always warn.
+- A followers chart (with a table view) from `page_followers`.
+- There is no notification area in the app yet, so health stays on the Pages screen.
 
 ## Phase 4: restore an admin from the Page
 

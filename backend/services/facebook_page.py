@@ -82,6 +82,10 @@ def sanitize(snapshot) -> dict | None:
     if "name" not in clean and "followers" not in clean:
         return None
     clean.update(address_identity(snapshot.get("profile_url")))
+    page_id = snapshot.get("page_id")
+    if not clean.get("page_id") and isinstance(page_id, str) and ID_RE.fullmatch(page_id):
+        clean.pop("username", None)
+        clean["page_id"] = page_id
     return clean
 
 
@@ -123,10 +127,18 @@ def record(profile_id: str, snapshot, execution_id: str | None = None, now: date
 
 
 def record_from_result(profile_id: str, result, execution_id: str | None = None) -> None:
-    """Best effort from a finished warming result: never raises into result handling."""
+    """Best effort from a finished warming result: never raises into result handling. On the PC the
+    browser's identity (UID and the Page it acts as) is read first, so the reading links to it."""
+    from backend.services import browser_identity
+    identity = browser_identity.refresh_quietly(profile_id)
     try:
         if isinstance(result, dict) and result.get("account_snapshot") is not None:
-            record(profile_id, result["account_snapshot"], execution_id)
+            snapshot = result["account_snapshot"]
+            if (isinstance(snapshot, dict) and not snapshot.get("profile_url") and identity
+                    and identity.get("page_id") and identity.get("uid_change") not in ("held_duplicate", "held_mismatch")):
+                # The address could not be copied: the browser's own cookie says which Page it showed.
+                snapshot = {**snapshot, "page_id": identity["page_id"]}
+            record(profile_id, snapshot, execution_id)
     except Exception as error:
         print(f"[Facebook page] Could not save the page name and followers for {profile_id}: {error}")
 

@@ -123,6 +123,12 @@ def remove_admin(page_id: str, uid: str) -> dict:
     return {"removed": uid}
 
 
+@router.post("/read-pc-identities")
+def read_pc_identities() -> dict:
+    """Reads each PC account's UID and acting Page from its browser on this machine."""
+    return pages.read_pc_identities()
+
+
 @router.get("/candidates")
 def list_candidates() -> list[dict]:
     """Identities that can be added as admins, with the account that is each, if any."""

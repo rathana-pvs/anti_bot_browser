@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Archive, ArchiveRestore, ExternalLink, Flag, Pencil, Plus, RefreshCw, Trash2, UserMinus, UserPlus, Users } from 'lucide-react';
+import { AlertTriangle, Archive, ArchiveRestore, ExternalLink, Flag, OctagonAlert, Pencil, Plus, RefreshCw, ScanSearch, Trash2, UserMinus, UserPlus, Users } from 'lucide-react';
 import {
-  AccountChoice, AdminCandidate, AdminRole, AdminState, FacebookPage, FollowerReading, NewPage, PageAdmin, PageSuggestion, PagesOverview,
+  AccountChoice, AdminCandidate, AdminRole, AdminState, FacebookPage, FollowerReading, NewPage, PageAdmin, PageHealth, PageSuggestion, PagesOverview,
   addPageAdmin, createPage, deletePage, fetchAdminCandidates, fetchFollowerHistory, fetchPageAccounts, fetchPages, removePageAdmin,
-  setPageAdminRole, setWorkingPage, updatePage,
+  readPcIdentities, setPageAdminRole, setWorkingPage, updatePage,
 } from '../../services/pageManager';
+import { FollowersChart } from './FollowersChart';
 import { Alert } from '../../components/ui/Alert';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -34,8 +35,6 @@ const ROLES: { value: AdminRole; label: string }[] = [
 
 const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 const fromUnix = (seconds: number | null) => seconds ? new Date(seconds * 1000).toLocaleDateString() : '—';
-/** An admin not seen working as its Page for longer than this is pointed out. */
-const NOT_SEEN_DAYS = 7;
 const daysSince = (seconds: number) => Math.floor((Date.now() / 1000 - seconds) / 86400);
 const seenText = (seconds: number) => {
   const days = daysSince(seconds);
@@ -54,7 +53,9 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
   const [search, setSearch] = useState('');
   const [group, setGroup] = useState(ALL);
   const [status, setStatus] = useState<'active' | 'archived' | 'all'>('active');
-  const [atRiskOnly, setAtRiskOnly] = useState(false);
+  const [attentionOnly, setAttentionOnly] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const { showAlert, showToast } = useAppDialog();
   const [creating, setCreating] = useState<Partial<NewPage> | null>(null);
 
   const load = useCallback(async () => {
@@ -82,17 +83,45 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
       .some(value => value.toLowerCase().includes(text))) return false;
     if (group === NO_GROUP ? !!page.group_name : group !== ALL && page.group_name !== group) return false;
     if (status !== 'all' && page.status !== status) return false;
-    return !atRiskOnly || page.at_risk;
-  }), [overview, search, group, status, atRiskOnly]);
+    return !attentionOnly || page.health.level !== 'ok';
+  }), [overview, search, group, status, attentionOnly]);
 
   const current = overview?.pages.find(page => page.page_id === selected) ?? null;
-  const atRisk = (overview?.pages ?? []).filter(page => page.at_risk).length;
+  const danger = (overview?.pages ?? []).filter(page => page.health.level === 'danger').length;
+  const warning = (overview?.pages ?? []).filter(page => page.health.level === 'warning').length;
+
+  const scanPc = async () => {
+    setScanning(true);
+    try {
+      const scan = await readPcIdentities();
+      const parts = [`${scan.read} PC account${scan.read === 1 ? '' : 's'} read`];
+      if (scan.uids_recorded) parts.push(`${scan.uids_recorded} UID${scan.uids_recorded === 1 ? '' : 's'} recorded`);
+      if (scan.linked) parts.push(`${scan.linked} linked to a Page`);
+      if (scan.unreadable) parts.push(`${scan.unreadable} without a browser profile yet`);
+      if (scan.held.length) {
+        await showAlert(`${parts.join(', ')}.\n\nPut on hold, because the identity in the browser is not the one this account is:\n`
+          + scan.held.map(item => `• ${item.name}: ${item.reason === 'held_duplicate' ? 'another account already is this identity' : 'the identity in the browser changed'}`).join('\n'),
+          { title: 'Some accounts were put on hold', variant: 'warning' });
+      } else {
+        showToast(`${parts.join(', ')}.`, 'success');
+      }
+    } catch (error) {
+      await showAlert(errorText(error, 'Could not read the PC identities'), { title: 'Not read', variant: 'warning' });
+    } finally {
+      setScanning(false);
+      void load();
+    }
+  };
 
   return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
     <header className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3">
       <h1 className="text-sm font-semibold text-zinc-100">Pages</h1>
-      {overview && <span className="text-xs text-zinc-500">{overview.pages.length} Pages{atRisk > 0 && <> · <span className="text-amber-400">{atRisk} with fewer than {overview.min_live_admins} live admins</span></>}</span>}
+      {overview && <span className="text-xs text-zinc-500">{overview.pages.length} Pages{danger > 0 && <> · <span className="text-red-400">{danger} with no live admin</span></>}{warning > 0 && <> · <span className="text-amber-400">{warning} need attention</span></>}</span>}
       <div className="flex-1" />
+      <Button size="sm" variant="outline" onClick={() => void scanPc()} loading={scanning}
+        title="Read each PC account's Facebook UID, and the Page it is switched into, from its browser on this computer. Nothing is uploaded.">
+        <ScanSearch className="mr-1.5 h-3.5 w-3.5" />Read PC identities
+      </Button>
       <Button size="sm" variant="outline" onClick={() => void load()} loading={loading}>
         <RefreshCw className="mr-1.5 h-3.5 w-3.5" />Refresh
       </Button>
@@ -110,8 +139,8 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
               options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All' }]} />
           </div>
           <label className="flex items-center gap-2 text-xs text-zinc-400">
-            <Checkbox checked={atRiskOnly} onCheckedChange={setAtRiskOnly} ariaLabel="Only Pages at risk" />
-            Only Pages with too few live admins
+            <Checkbox checked={attentionOnly} onCheckedChange={setAttentionOnly} ariaLabel="Only Pages that need attention" />
+            Only Pages that need attention
           </label>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
@@ -124,17 +153,17 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
           {visible.map(page => <button key={page.page_id} type="button" onClick={() => setSelected(page.page_id)}
             className={cn('mb-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors',
               page.page_id === selected ? 'bg-zinc-800' : 'hover:bg-zinc-900')}>
-            <Flag className={cn('h-4 w-4 shrink-0', page.at_risk ? 'text-amber-400' : 'text-zinc-500')} />
+            <HealthIcon health={page.health} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium text-zinc-100">{page.name}</span>
               <span className="block truncate text-[11px] text-zinc-500">{formatFollowers(page.followers)} followers{page.group_name ? ` · ${page.group_name}` : ''}</span>
             </span>
-            <Badge variant={page.at_risk ? 'warning' : 'success'} title="Live admins out of all admins">{page.live_admins}/{page.admin_count}</Badge>
+            <Badge variant={page.health.level === 'danger' ? 'danger' : page.at_risk ? 'warning' : 'success'} title="Live admins out of all admins">{page.live_admins}/{page.admin_count}</Badge>
           </button>)}
         </div>
       </aside>
       <section className="min-h-0 flex-1 overflow-y-auto p-5">
-        {current ? <PageDetail page={current} minLive={overview.min_live_admins} onChanged={load} onOpenAccount={onOpenAccount}
+        {current ? <PageDetail page={current} notSeenDays={overview.not_seen_days} onChanged={load} onOpenAccount={onOpenAccount}
           onDeleted={() => { setSelected(null); void load(); }} />
           : <EmptyState icon={<Flag className="h-6 w-6" />} title="Choose a Page"
             description="Each Page lists its admins by Facebook UID, and where each one is: a live account, on hold, or only in a backup." />}
@@ -178,8 +207,8 @@ function Suggestions({ suggestions, pages, onCreate, onChanged }: {
   </div>;
 }
 
-function PageDetail({ page, minLive, onChanged, onDeleted, onOpenAccount }: {
-  page: FacebookPage; minLive: number; onChanged: () => void; onDeleted: () => void; onOpenAccount: (profileId: string) => void;
+function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: {
+  page: FacebookPage; notSeenDays: number; onChanged: () => void; onDeleted: () => void; onOpenAccount: (profileId: string) => void;
 }) {
   const { showConfirm, showAlert, showToast } = useAppDialog();
   const [editing, setEditing] = useState(false);
@@ -260,10 +289,11 @@ function PageDetail({ page, minLive, onChanged, onDeleted, onOpenAccount }: {
       <Button size="sm" variant="ghost" aria-label="Delete Page" onClick={() => void confirmDeletePage()}><Trash2 className="h-3.5 w-3.5" /></Button>
     </div>
 
-    {page.status === 'active' && page.at_risk && <Alert variant="warning">
-      {page.live_admins === 0 ? 'No admin of this Page is live. ' : `Only ${page.live_admins} admin is live. `}
-      Keep at least {minLive} live admins, so losing one account does not lose the Page.
-    </Alert>}
+    {page.health.issues.length > 0 && <div className="space-y-2">
+      {page.health.issues.map(issue => <Alert key={issue.code} variant={issue.level === 'danger' ? 'danger' : 'warning'}>{issue.text}</Alert>)}
+    </div>}
+
+    {history.length > 1 && <FollowersChart history={history} />}
 
     {page.notes && <p className="whitespace-pre-wrap rounded-lg border border-border bg-surface px-3 py-2 text-xs text-zinc-300">{page.notes}</p>}
 
@@ -308,7 +338,7 @@ function PageDetail({ page, minLive, onChanged, onDeleted, onOpenAccount }: {
                 </td>
                 <td className="px-3 py-2">
                   <Badge className="whitespace-nowrap" variant={STATE[admin.state].variant} title={admin.account?.hold_note ?? STATE[admin.state].hint}>{STATE[admin.state].label}</Badge>
-                  {admin.last_seen && <span className={`mt-1 block whitespace-nowrap text-[11px] ${daysSince(admin.last_seen) > NOT_SEEN_DAYS ? 'text-amber-400' : 'text-zinc-500'}`}
+                  {admin.last_seen && <span className={`mt-1 block whitespace-nowrap text-[11px] ${daysSince(admin.last_seen) > notSeenDays ? 'text-amber-400' : 'text-zinc-500'}`}
                     title="When a warming visit last saw this identity working as the Page">{seenText(admin.last_seen)}</span>}
                 </td>
                 <td className="px-3 py-2 text-zinc-400">
@@ -329,6 +359,14 @@ function PageDetail({ page, minLive, onChanged, onDeleted, onOpenAccount }: {
     {adding === 'account' && <AddAccountDialog page={page} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
     {adding === 'admin' && <AddAdminDialog page={page} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
   </div>;
+}
+
+/** The Page's health as an icon with its label for screen readers and a hover title. */
+function HealthIcon({ health }: { health: PageHealth }) {
+  const title = health.issues.map(issue => issue.text).join('\n') || 'No problems found';
+  if (health.level === 'danger') return <OctagonAlert className="h-4 w-4 shrink-0 text-red-400" aria-label="Danger" role="img"><title>{title}</title></OctagonAlert>;
+  if (health.level === 'warning') return <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" aria-label="Needs attention" role="img"><title>{title}</title></AlertTriangle>;
+  return <Flag className="h-4 w-4 shrink-0 text-zinc-500" aria-label="Healthy" role="img"><title>{title}</title></Flag>;
 }
 
 /** The follower change over the last 30 days of readings, or null with fewer than two of them. */

@@ -27,7 +27,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pages, "_backups", lambda: state["backups"])
     monkeypatch.setattr(pages, "_identity_names", lambda: state["names"])
 
-    def account(profile_id, name, uid=None, *, page_id=None, phone=False, hold=False, detached=False, reading=None):
+    monkeypatch.setattr(pages, "_proxies", lambda: {"px1": {"host": "1.2.3.4"}})
+
+    def account(profile_id, name, uid=None, *, page_id=None, phone=False, hold=False, detached=False, reading=None,
+                proxy=None):
         runtime = {"kind": "android_user", "device_serial": "PHONE1", "android_user_id": 3,
                    "android_user_name": "Work", "detached": detached} if phone else {"kind": "docker"}
         acct = {}
@@ -40,7 +43,7 @@ def env(tmp_path, monkeypatch):
         folder = profiles / profile_id
         folder.mkdir()
         (folder / "config.json").write_text(json.dumps({"id": profile_id, "name": name, "runtime": runtime,
-                                                        "account": acct}))
+                                                        "account": acct, "network": {"proxy_id": proxy}}))
         if reading:
             (folder / "facebook_page.json").write_text(json.dumps(reading))
     state["account"] = account
@@ -329,3 +332,46 @@ def test_the_follower_history_api(env):
     app.include_router(router)
     rows = TestClient(app).get(f"/api/page-manager/pages/{PAGE}/followers").json()
     assert [(row["followers"], row["profile_id"]) for row in rows] == [(1500, "acc_ann")]
+
+
+# --- phase 3: Page health --------------------------------------------------------------------------
+
+def codes(page):
+    return [issue["code"] for issue in page["health"]["issues"]]
+
+
+def test_health_is_danger_with_no_live_admin_and_a_warning_with_one(env):
+    library.create_page(PAGE, "Daily News")
+    env["account"]("acc_bob", "Bob", BOB, page_id=PAGE, hold=True)
+    assert (page_of()["health"]["level"], codes(page_of())) == ("danger", ["no_live_admin"])
+    env["account"]("acc_ann", "Ann", ANN, page_id=PAGE)
+    assert (page_of()["health"]["level"], codes(page_of())) == ("warning", ["few_live_admins"])
+    library.update_page(PAGE, {"status": "archived"})
+    assert page_of()["health"] == {"level": "ok", "issues": []}
+
+
+def test_live_admins_behind_one_proxy_or_on_one_phone_are_not_spread(env):
+    library.create_page(PAGE, "Daily News")
+    env["account"]("acc_ann", "Ann", ANN, page_id=PAGE, proxy="px1")
+    env["account"]("acc_bob", "Bob", BOB, page_id=PAGE, proxy="px1")
+    assert codes(page_of()) == ["same_proxy"] and "1.2.3.4" in page_of()["health"]["issues"][0]["text"]
+    env["account"]("acc_cara", "Cara", CARA, page_id=PAGE)  # no proxy: spread again
+    assert page_of()["health"]["level"] == "ok"
+
+    library.create_page(OTHER, "Sports")
+    env["account"]("acc_p1", "P1", "61500000005", page_id=OTHER, phone=True)
+    env["account"]("acc_p2", "P2", "61500000006", page_id=OTHER, phone=True)
+    assert codes(page_of(OTHER)) == ["same_phone"]
+
+
+def test_a_live_admin_not_seen_for_a_week_is_pointed_out(env, monkeypatch):
+    library.create_page(PAGE, "Daily News")
+    env["account"]("acc_ann", "Ann", ANN, page_id=PAGE)
+    env["account"]("acc_cara", "Cara", CARA, page_id=PAGE)
+    library.admin_seen(PAGE, ANN, NOW.timestamp())
+    library.admin_seen(PAGE, CARA, NOW.timestamp())
+    monkeypatch.setattr(pages.time, "time", lambda: (NOW + timedelta(days=6)).timestamp())
+    assert page_of()["health"]["level"] == "ok"
+    library.admin_seen(PAGE, CARA, (NOW + timedelta(days=5)).timestamp())
+    monkeypatch.setattr(pages.time, "time", lambda: (NOW + timedelta(days=8)).timestamp())
+    assert codes(page_of()) == ["not_seen"] and "Ann" in page_of()["health"]["issues"][0]["text"]

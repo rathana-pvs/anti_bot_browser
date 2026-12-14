@@ -17,6 +17,7 @@ export interface PageAccount {
   where: { surface: 'pc' | 'phone'; label: string; phone?: string; android_user_id?: number };
   /** The Page the last warming visit saw, when it is not the working Page. */
   shows_other_page: string | null;
+  proxy_id: string | null;
 }
 
 export interface PageAdmin {
@@ -53,6 +54,14 @@ export interface FacebookPage {
   admin_count: number;
   live_admins: number;
   at_risk: boolean;
+  health: PageHealth;
+}
+
+export type HealthLevel = 'ok' | 'warning' | 'danger';
+/** What could lose a Page, worst first. An archived Page is always ok. */
+export interface PageHealth {
+  level: HealthLevel;
+  issues: { code: 'no_live_admin' | 'few_live_admins' | 'same_proxy' | 'same_phone' | 'not_seen'; level: HealthLevel; text: string }[];
 }
 
 export interface PageSuggestion {
@@ -67,6 +76,7 @@ export interface PagesOverview {
   pages: FacebookPage[];
   suggestions: PageSuggestion[];
   min_live_admins: number;
+  not_seen_days: number;
 }
 
 export interface AdminCandidate { uid: string; name: string | null; profile_id: string | null; where: string }
@@ -116,6 +126,15 @@ export const setPageAdminRole = (pageId: string, uid: string, role: AdminRole) =
   send(`${page(pageId)}/admins/${encodeURIComponent(uid)}`, 'PATCH', { role }, 'Could not change the role');
 export const removePageAdmin = (pageId: string, uid: string) =>
   send(`${page(pageId)}/admins/${encodeURIComponent(uid)}`, 'DELETE', undefined, 'Could not remove the admin');
+
+export interface PcIdentityScan {
+  read: number;
+  unreadable: number;
+  uids_recorded: number;
+  linked: number;
+  held: { profile_id: string; name: string; reason: 'held_duplicate' | 'held_mismatch' }[];
+}
+export const readPcIdentities = () => send<PcIdentityScan>('/read-pc-identities', 'POST', undefined, 'Could not read the PC identities');
 
 export const setWorkingPage = (profileId: string, pageId: string | null) =>
   send<{ profile_id: string; page_id: string | null }>(`/accounts/${encodeURIComponent(profileId)}/page`, 'PUT',
