@@ -37,6 +37,7 @@ import { NavRail, AppPage } from './components/NavRail';
 import { AccountsPage } from './components/accounts/AccountsPage';
 import { DevicesPage } from './components/devices/DevicesPage';
 import { PhoneManagerPage } from './modules/phone-manager/PhoneManagerPage';
+import { PagesPage } from './modules/page-manager/PagesPage';
 import { useDevices } from './components/devices/useDevices';
 import { CleanProgress, createDeviceUser, startPhoneClean, importDeviceUser, startAccountSetup } from './services/devices';
 import type { PhoneAccountRequest } from './components/devices/PhoneAccountForm';
@@ -631,6 +632,11 @@ export const App: React.FC = () => {
           </RetainedPage>
         </main>
 
+        <main className={`flex-1 flex min-w-0 overflow-hidden ${page === 'pages' ? '' : 'hidden'}`}>
+          <RetainedPage active={page === 'pages'}>
+            <PagesPage active={page === 'pages'} onOpenAccount={profileId => openAccountPage(profileId)} />
+          </RetainedPage>
+        </main>
         <main className={`flex-1 flex min-w-0 overflow-hidden ${page === 'phone-manager' ? '' : 'hidden'}`}>
           <RetainedPage active={page === 'phone-manager'}>
             <PhoneManagerPage active={page === 'phone-manager'} />

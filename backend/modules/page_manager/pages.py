@@ -1,0 +1,284 @@
+"""Pages as the person sees them: each Page with its admins and where each admin is right now.
+
+An admin is an identity (UID). Its place is worked out from the accounts and backups every time
+the Pages are read, never stored:
+- live: an active account is this identity, and it is not on hold or needing attention;
+- held: the account is on hold;
+- attention: the account's health needs attention (logged out, checkpoint, refused actions);
+- backup_only: no active account, but a backup of this identity is in a library;
+- missing: neither.
+
+An account also has a working Page (`account.page_id` in its config): the Page it is switched into
+and posts as. An account working as a Page is listed under it even while its UID is not known yet.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any
+
+from backend.modules.page_manager import library
+from backend.modules.page_manager.library import PageError
+from backend.services import android_devices, facebook_page
+from backend.services.profile_service import atomic_write_json, creation_lock
+
+MIN_LIVE_ADMINS = 2
+
+
+def _configs() -> list[dict[str, Any]]:
+    root = android_devices.PROFILES_DIR
+    configs = []
+    for path in sorted(root.glob("*/config.json")) if root.exists() else []:
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(config, dict):
+            config.setdefault("id", path.parent.name)
+            configs.append(config)
+    return configs
+
+
+def _health() -> dict[str, dict]:
+    try:
+        from backend.services.account_health import all_health
+        from backend.services.queue_service import load_posting_queue
+        return all_health(load_posting_queue())
+    except Exception as error:  # health is advice; Pages still list without it
+        print(f"[Page Manager] Could not read account health: {error}")
+        return {}
+
+
+def _backups() -> dict[str, dict[str, Any]]:
+    """Per UID: how many backups the two libraries hold for it, and the newest one's date."""
+    found: dict[str, dict[str, Any]] = {}
+
+    def add(uid: str | None, when: Any, source: str) -> None:
+        if not uid:
+            return
+        entry = found.setdefault(uid, {"count": 0, "latest": None, "sources": []})
+        entry["count"] += 1
+        if source not in entry["sources"]:
+            entry["sources"].append(source)
+        stamp = _timestamp(when)
+        if stamp is not None and (entry["latest"] is None or stamp > entry["latest"]):
+            entry["latest"] = stamp
+    try:
+        from backend.modules.phone_manager import library as phone_library
+        for backup in phone_library.listing():
+            add(backup.get("identity_uid"), backup.get("created"), "phone_manager")
+    except Exception as error:
+        print(f"[Page Manager] Could not read Phone Manager backups: {error}")
+    try:
+        from backend.modules.phone_manager import hybrid_library
+        if hybrid_library.status().get("available"):
+            for backup in hybrid_library.listing()["backups"]:
+                add(backup.get("account_uid"), backup.get("uploaded"), "hybrid")
+    except Exception as error:
+        print(f"[Page Manager] Could not read Hybrid backups: {error}")
+    return found
+
+
+def _timestamp(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _identity_names() -> dict[str, str]:
+    try:
+        from backend.modules.phone_manager import library as phone_library
+        return {row["uid"]: row["name"] for row in phone_library.identities() if row.get("name")}
+    except Exception:
+        return {}
+
+
+def _where(config: dict, devices: dict) -> dict[str, Any]:
+    runtime = config.get("runtime") or {}
+    if runtime.get("kind") == android_devices.ANDROID_RUNTIME:
+        serial = android_devices.canonical_serial(runtime.get("device_serial") or "")
+        label = (devices.get(serial) or {}).get("label") or serial
+        user = runtime.get("android_user_name") or f"user {runtime.get('android_user_id')}"
+        return {"surface": "phone", "label": f"{label} · {user}", "phone": serial,
+                "android_user_id": runtime.get("android_user_id")}
+    return {"surface": "pc", "label": "PC"}
+
+
+def _account(config: dict, devices: dict, health: dict) -> dict[str, Any]:
+    account = config.get("account") or {}
+    uid = account.get("facebook_uid")
+    hold = account.get("on_hold") if isinstance(account.get("on_hold"), dict) else None
+    detached = bool(android_devices.detached_reason(config.get("runtime")))
+    stage = (health.get(config["id"]) or {}).get("stage")
+    if detached:
+        state = None
+    elif hold and hold.get("since"):
+        state = "held"
+    elif stage == "attention":
+        state = "attention"
+    else:
+        state = "live"
+    return {"profile_id": config["id"], "name": config.get("name") or config["id"],
+            "uid": uid if isinstance(uid, str) and library.ID_RE.fullmatch(uid) else None,
+            "page_id": account.get("page_id") if isinstance(account.get("page_id"), str) else None,
+            "state": state, "stage": stage, "hold_note": (hold or {}).get("note"),
+            "where": _where(config, devices), "reading": facebook_page.load(config["id"])}
+
+
+def accounts() -> list[dict[str, Any]]:
+    """Every active (not detached) account, with its UID, working Page, state and where it is."""
+    devices = android_devices.load_store().get("devices", {})
+    health = _health()
+    return [entry for entry in (_account(config, devices, health) for config in _configs())
+            if entry["state"] is not None]
+
+
+def overview() -> dict[str, Any]:
+    """Every Page with its admins, and what could become Pages: accounts that read a Page name but
+    have no working Page yet, grouped by that name. Names are not IDs, so nothing is merged here."""
+    active = accounts()
+    by_uid = {entry["uid"]: entry for entry in active if entry["uid"]}
+    backups = _backups()
+    names = _identity_names()
+    result = []
+    for page in library.pages():
+        admins = []
+        listed_uids: set[str] = set()
+        listed_profiles: set[str] = set()
+        for row in page.pop("admin_rows"):
+            account = by_uid.get(row["uid"])
+            admins.append(_admin(row["uid"], row, account, backups.get(row["uid"]), names))
+            listed_uids.add(row["uid"])
+            if account:
+                listed_profiles.add(account["profile_id"])
+        for account in active:
+            if account["page_id"] == page["page_id"] and account["profile_id"] not in listed_profiles:
+                if account["uid"] and account["uid"] in listed_uids:
+                    continue
+                admins.append(_admin(account["uid"], None, account, backups.get(account["uid"] or ""), names))
+        readings = [a["account"]["reading"] for a in admins if a["account"] and a["account"]["reading"]]
+        page.update(_followers(page, readings))
+        live = sum(admin["state"] == "live" for admin in admins if not admin["removed_at"])
+        page.update(admins=admins, live_admins=live,
+                    admin_count=sum(not admin["removed_at"] for admin in admins),
+                    at_risk=page["status"] == library.ACTIVE and live < MIN_LIVE_ADMINS)
+        result.append(page)
+    return {"pages": result, "suggestions": _suggestions(active, result),
+            "min_live_admins": MIN_LIVE_ADMINS}
+
+
+def _admin(uid: str | None, row: dict | None, account: dict | None, backups: dict | None,
+           names: dict[str, str]) -> dict[str, Any]:
+    if account:
+        state = account["state"]
+    elif backups:
+        state = "backup_only"
+    else:
+        state = "missing"
+    return {"uid": uid, "name": (account or {}).get("name") or names.get(uid or "") or None,
+            "role": (row or {}).get("role", "unknown"), "source": (row or {}).get("source", library.ACCOUNT),
+            "listed": row is not None, "first_seen": (row or {}).get("first_seen"),
+            "last_seen": (row or {}).get("last_seen"), "removed_at": (row or {}).get("removed_at"),
+            "state": state, "account": account, "backups": backups or {"count": 0, "latest": None, "sources": []}}
+
+
+def _followers(page: dict, readings: list[dict]) -> dict[str, Any]:
+    """The newest follower count: the Page's own, or what its accounts' visits read later."""
+    best = {"followers": page.get("followers"), "followers_seen_at": page.get("followers_seen_at")}
+    for reading in readings:
+        seen = reading.get("followers_seen_at") or reading.get("seen_at")
+        if isinstance(reading.get("followers"), int) and (best["followers_seen_at"] is None
+                                                          or (seen and seen > best["followers_seen_at"])):
+            best = {"followers": reading["followers"], "followers_seen_at": seen}
+    return best
+
+
+def _suggestions(active: list[dict], known_pages: list[dict]) -> list[dict[str, Any]]:
+    """Accounts with no working Page, grouped by the Page name their visits read. A group whose name
+    is also a known Page's name points to it, so the person can add the accounts to that Page."""
+    known = {page["page_id"] for page in known_pages}
+    by_name: dict[str, list[str]] = {}
+    for page in known_pages:
+        by_name.setdefault(page["name"].casefold(), []).append(page["page_id"])
+    groups: dict[str, dict[str, Any]] = {}
+    for account in active:
+        reading = account["reading"] or {}
+        name = reading.get("name")
+        if account["page_id"] in known or not name:
+            continue
+        group = groups.setdefault(name.casefold(), {"name": name, "accounts": [], "followers": None,
+                                                    "matching_pages": by_name.get(name.casefold(), [])})
+        group["accounts"].append({"profile_id": account["profile_id"], "name": account["name"],
+                                  "uid": account["uid"], "where": account["where"]})
+        if isinstance(reading.get("followers"), int):
+            group["followers"] = max(group["followers"] or 0, reading["followers"])
+    return sorted(groups.values(), key=lambda group: (-len(group["accounts"]), group["name"].casefold()))
+
+
+def candidates() -> list[dict[str, Any]]:
+    """Identities that can be added as admins: active accounts with a known UID, and identities
+    Phone Manager knows (from phones or backups) that no active account is."""
+    active = accounts()
+    rows = [{"uid": entry["uid"], "name": entry["name"], "profile_id": entry["profile_id"],
+             "where": entry["where"]["label"]} for entry in active if entry["uid"]]
+    seen = {row["uid"] for row in rows}
+    names = _identity_names()
+    for uid in sorted(_backups().keys() | names.keys()):
+        if uid not in seen:
+            rows.append({"uid": uid, "name": names.get(uid), "profile_id": None, "where": "Backup or Phone Manager only"})
+    return rows
+
+
+def _update_account_page(profile_id: str, page_id: str | None) -> dict[str, Any]:
+    path = android_devices.PROFILES_DIR / profile_id / "config.json"
+    if "/" in profile_id or "\\" in profile_id or profile_id.startswith(".") or not path.is_file():
+        raise PageError("That account does not exist.")
+    with creation_lock():
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise PageError("That account's settings could not be read.") from error
+        if android_devices.detached_reason(config.get("runtime")):
+            raise PageError("This account lost its phone user and can't work as a Page.")
+        account = config.setdefault("account", {})
+        if page_id is None:
+            account.pop("page_id", None)
+        else:
+            account["page_id"] = page_id
+        atomic_write_json(path, config)
+    return config
+
+
+def set_working_page(profile_id: str, page_id: str | None) -> dict[str, Any]:
+    """Sets (or clears, with None) the Page an account works as. When the account's UID is known,
+    that identity becomes an admin of the Page as well."""
+    if page_id is not None and library.get_page(page_id) is None:
+        raise PageError("That Page is not in Page Manager.")
+    config = _update_account_page(profile_id, page_id)
+    uid = (config.get("account") or {}).get("facebook_uid")
+    if page_id is not None and isinstance(uid, str) and library.ID_RE.fullmatch(uid):
+        library.add_admin(page_id, uid, source=library.ACCOUNT)
+    return {"profile_id": profile_id, "page_id": page_id}
+
+
+def remove_admin(page_id: str, uid: str) -> None:
+    """Removes an admin by hand. An account still working as this Page keeps it listed, so it must
+    be moved to another Page (or none) first."""
+    for entry in accounts():
+        if entry["uid"] == uid and entry["page_id"] == page_id:
+            raise PageError(f"{entry['name']} works as this Page. Change its working Page first.")
+    library.remove_admin(page_id, uid)
+
+
+def delete_page(page_id: str) -> None:
+    """Deletes a Page and its admin list. Refused while any account works as it."""
+    working = [entry["name"] for entry in accounts() if entry["page_id"] == page_id]
+    if working:
+        raise PageError(f"{', '.join(working)} still work as this Page. Change their working Page first, "
+                        "or archive the Page instead.")
+    library.delete_page(page_id)

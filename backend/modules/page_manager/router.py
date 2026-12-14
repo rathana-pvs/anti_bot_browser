@@ -1,0 +1,138 @@
+"""Page Manager routes. Desktop-only: the module registry refuses them through the web gateway."""
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from backend.modules.page_manager import library, pages
+from backend.modules.page_manager.library import PageError
+
+router = APIRouter(prefix="/api/page-manager", tags=["page-manager"])
+
+
+class NewPage(BaseModel):
+    page_id: str
+    name: str
+    username: Optional[str] = None
+    category: Optional[str] = None
+    group_name: Optional[str] = None
+    notes: str = ""
+    tags: list[str] = []
+    followers: Optional[int] = None
+    # Accounts that work as this Page from now on (a suggestion's accounts, say).
+    profile_ids: list[str] = []
+
+
+class PageChanges(BaseModel):
+    name: Optional[str] = None
+    username: Optional[str] = None
+    category: Optional[str] = None
+    group_name: Optional[str] = None
+    notes: Optional[str] = None
+    tags: Optional[list[str]] = None
+    status: Optional[str] = None
+
+
+class NewAdmin(BaseModel):
+    uid: str
+    role: str = "unknown"
+
+
+class AdminChanges(BaseModel):
+    role: str
+
+
+class WorkingPage(BaseModel):
+    page_id: Optional[str] = None
+
+
+def _refused(error: PageError) -> HTTPException:
+    return HTTPException(status_code=400, detail=str(error))
+
+
+@router.get("/pages")
+def list_pages() -> dict:
+    """Every Page with its admins and where each is, and suggested Pages from accounts' readings."""
+    return pages.overview()
+
+
+@router.get("/pages/names")
+def page_names() -> list[dict]:
+    """Each Page's ID, name and status only: cheap, for labelling accounts with their working Page."""
+    return [{"page_id": page["page_id"], "name": page["name"], "status": page["status"]} for page in library.pages()]
+
+
+@router.post("/pages")
+def create_page(body: NewPage) -> dict:
+    try:
+        page = library.create_page(body.page_id, body.name, username=body.username, category=body.category,
+                                   group_name=body.group_name, notes=body.notes, tags=body.tags,
+                                   followers=body.followers)
+        for profile_id in body.profile_ids:
+            pages.set_working_page(profile_id, page["page_id"])
+    except PageError as error:
+        raise _refused(error) from error
+    return page
+
+
+@router.patch("/pages/{page_id}")
+def update_page(page_id: str, body: PageChanges) -> dict:
+    try:
+        return library.update_page(page_id, body.model_dump(exclude_unset=True))
+    except PageError as error:
+        raise _refused(error) from error
+
+
+@router.delete("/pages/{page_id}")
+def delete_page(page_id: str) -> dict:
+    try:
+        pages.delete_page(page_id)
+    except PageError as error:
+        raise _refused(error) from error
+    return {"deleted": page_id}
+
+
+@router.post("/pages/{page_id}/admins")
+def add_admin(page_id: str, body: NewAdmin) -> dict:
+    try:
+        return library.add_admin(page_id, body.uid, body.role)
+    except PageError as error:
+        raise _refused(error) from error
+
+
+@router.patch("/pages/{page_id}/admins/{uid}")
+def update_admin(page_id: str, uid: str, body: AdminChanges) -> dict:
+    try:
+        return library.set_admin_role(page_id, uid, body.role)
+    except PageError as error:
+        raise _refused(error) from error
+
+
+@router.delete("/pages/{page_id}/admins/{uid}")
+def remove_admin(page_id: str, uid: str) -> dict:
+    try:
+        pages.remove_admin(page_id, uid)
+    except PageError as error:
+        raise _refused(error) from error
+    return {"removed": uid}
+
+
+@router.get("/candidates")
+def list_candidates() -> list[dict]:
+    """Identities that can be added as admins, with the account that is each, if any."""
+    return pages.candidates()
+
+
+@router.get("/accounts")
+def list_accounts() -> list[dict]:
+    """Active accounts with their UID and working Page, to choose from when adding one to a Page."""
+    return [{key: entry[key] for key in ("profile_id", "name", "uid", "page_id", "state")} | {"where": entry["where"]["label"]}
+            for entry in pages.accounts()]
+
+
+@router.put("/accounts/{profile_id}/page")
+def set_working_page(profile_id: str, body: WorkingPage) -> dict:
+    try:
+        return pages.set_working_page(profile_id, body.page_id)
+    except PageError as error:
+        raise _refused(error) from error

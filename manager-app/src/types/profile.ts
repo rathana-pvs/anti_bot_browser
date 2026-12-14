@@ -140,6 +140,10 @@ export interface ProfileAccount {
   stage_override?: AccountStageOverride | '' | null;
   /** Set by the user: nothing automatic runs until the hold is released. */
   on_hold?: { since: string; note: string } | null;
+  /** The Facebook identity the account is, once known. Set by the server only. */
+  facebook_uid?: string | null;
+  /** The Page the account works as (Page Manager). Set by the server only. */
+  page_id?: string | null;
 }
 
 export type AccountStage = 'new' | 'warming_up' | 'ready' | 'resting' | 'attention' | 'on_hold';

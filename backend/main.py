@@ -173,6 +173,7 @@ app.include_router(web_access_router.router)
 # Mini app modules: each module's routes are guarded by its declared access level.
 from backend.core import module_registry
 from backend.modules.phone_manager import module as _phone_manager_module  # noqa: F401 (registers it)
+from backend.modules.page_manager import module as _page_manager_module  # noqa: F401 (registers it)
 app.include_router(module_registry.router)
 module_registry.include_modules(app)
 

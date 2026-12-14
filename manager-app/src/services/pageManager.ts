@@ -1,0 +1,115 @@
+import { API_BASE, apiError } from './api';
+
+const BASE = () => `${API_BASE}/page-manager`;
+
+export type AdminRole = 'admin' | 'editor' | 'moderator' | 'unknown';
+/** Where an admin is now: an active account (live, held, attention), only a backup, or neither. */
+export type AdminState = 'live' | 'held' | 'attention' | 'backup_only' | 'missing';
+
+export interface PageAccount {
+  profile_id: string;
+  name: string;
+  uid: string | null;
+  page_id: string | null;
+  state: 'live' | 'held' | 'attention';
+  stage: string | null;
+  hold_note: string | null;
+  where: { surface: 'pc' | 'phone'; label: string; phone?: string; android_user_id?: number };
+}
+
+export interface PageAdmin {
+  uid: string | null;
+  name: string | null;
+  role: AdminRole;
+  source: 'manual' | 'account';
+  /** False for an account that works as the Page but whose UID is not known yet. */
+  listed: boolean;
+  first_seen: number | null;
+  last_seen: number | null;
+  removed_at: number | null;
+  state: AdminState;
+  account: PageAccount | null;
+  backups: { count: number; latest: number | null; sources: ('phone_manager' | 'hybrid')[] };
+}
+
+export interface FacebookPage {
+  page_id: string;
+  name: string;
+  username: string | null;
+  category: string | null;
+  group_name: string | null;
+  tags: string[];
+  notes: string;
+  status: 'active' | 'archived';
+  followers: number | null;
+  followers_seen_at: string | null;
+  created: number;
+  updated: number;
+  admins: PageAdmin[];
+  admin_count: number;
+  live_admins: number;
+  at_risk: boolean;
+}
+
+export interface PageSuggestion {
+  name: string;
+  followers: number | null;
+  accounts: { profile_id: string; name: string; uid: string | null; where: PageAccount['where'] }[];
+  /** Known Pages with the same name: the accounts may belong there. */
+  matching_pages: string[];
+}
+
+export interface PagesOverview {
+  pages: FacebookPage[];
+  suggestions: PageSuggestion[];
+  min_live_admins: number;
+}
+
+export interface AdminCandidate { uid: string; name: string | null; profile_id: string | null; where: string }
+export interface AccountChoice { profile_id: string; name: string; uid: string | null; page_id: string | null; state: string; where: string }
+
+export interface NewPage {
+  page_id: string;
+  name: string;
+  username?: string | null;
+  category?: string | null;
+  group_name?: string | null;
+  notes?: string;
+  tags?: string[];
+  followers?: number | null;
+  profile_ids?: string[];
+}
+
+async function send<T>(path: string, method: string, body: unknown, fallback: string): Promise<T> {
+  const res = await fetch(`${BASE()}${path}`, {
+    method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw await apiError(res, fallback);
+  return res.json();
+}
+
+const get = <T>(path: string, fallback: string) => send<T>(path, 'GET', undefined, fallback);
+const page = (pageId: string) => `/pages/${encodeURIComponent(pageId)}`;
+
+export interface PageName { page_id: string; name: string; status: 'active' | 'archived' }
+export const fetchPageNames = () => get<PageName[]>('/pages/names', 'Could not load Page names');
+export const fetchPages = () => get<PagesOverview>('/pages', 'Could not load Pages');
+export const fetchAdminCandidates = () => get<AdminCandidate[]>('/candidates', 'Could not load identities');
+export const fetchPageAccounts = () => get<AccountChoice[]>('/accounts', 'Could not load accounts');
+
+export const createPage = (value: NewPage) => send<FacebookPage>('/pages', 'POST', value, 'Could not add the Page');
+export const updatePage = (pageId: string, changes: Partial<Pick<FacebookPage, 'name' | 'username' | 'category' | 'group_name' | 'notes' | 'tags' | 'status'>>) =>
+  send<FacebookPage>(page(pageId), 'PATCH', changes, 'Could not save the Page');
+export const deletePage = (pageId: string) => send<{ deleted: string }>(page(pageId), 'DELETE', undefined, 'Could not delete the Page');
+
+export const addPageAdmin = (pageId: string, uid: string, role: AdminRole) =>
+  send(`${page(pageId)}/admins`, 'POST', { uid, role }, 'Could not add the admin');
+export const setPageAdminRole = (pageId: string, uid: string, role: AdminRole) =>
+  send(`${page(pageId)}/admins/${encodeURIComponent(uid)}`, 'PATCH', { role }, 'Could not change the role');
+export const removePageAdmin = (pageId: string, uid: string) =>
+  send(`${page(pageId)}/admins/${encodeURIComponent(uid)}`, 'DELETE', undefined, 'Could not remove the admin');
+
+export const setWorkingPage = (profileId: string, pageId: string | null) =>
+  send<{ profile_id: string; page_id: string | null }>(`/accounts/${encodeURIComponent(profileId)}/page`, 'PUT',
+    { page_id: pageId }, "Could not change the account's Page");

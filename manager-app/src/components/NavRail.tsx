@@ -1,11 +1,12 @@
 import { ReactNode } from 'react';
-import { Activity, Clock, Film, Globe, Send, MonitorSmartphone, Settings, Smartphone, Users } from 'lucide-react';
+import { Activity, Clock, Film, Flag, Globe, Send, MonitorSmartphone, Settings, Smartphone, Users } from 'lucide-react';
 import { cn } from './ui/cn';
 
-export type AppPage = 'accounts' | 'post' | 'queue' | 'studio' | 'devices' | 'phone-manager' | 'proxies';
+export type AppPage = 'accounts' | 'post' | 'queue' | 'studio' | 'devices' | 'phone-manager' | 'pages' | 'proxies';
 
 const ITEMS: { value: AppPage; label: string; icon: ReactNode }[] = [
   { value: 'accounts', label: 'Accounts', icon: <Users className="h-5 w-5" /> },
+  { value: 'pages', label: 'Pages', icon: <Flag className="h-5 w-5" /> },
   { value: 'queue', label: 'Queue', icon: <Clock className="h-5 w-5" /> },
   { value: 'post', label: 'Post', icon: <Send className="h-5 w-5" /> },
   { value: 'studio', label: 'Studio', icon: <Film className="h-5 w-5" /> },

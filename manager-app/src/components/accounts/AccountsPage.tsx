@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink, FileUp, FolderOpen, FolderPlus, ListChecks, Loader2, Monitor, Plus, Rows3, Search, Smartphone, Users, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink, FileUp, Flag, FolderOpen, FolderPlus, ListChecks, Loader2, Monitor, Plus, Rows3, Search, Smartphone, Users, X } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import { ProxyItem, proxyAddressLabel, proxyHolders } from '../../types/proxy';
 import { QueueExecutionItem } from '../../types/automation';
@@ -9,6 +9,7 @@ import { Button } from '../ui/Button';
 import { Checkbox } from '../ui/Checkbox';
 import { EmptyState } from '../ui/EmptyState';
 import { Input } from '../ui/Input';
+import { Select } from '../ui/Select';
 import { useContextMenu } from '../ui/ContextMenu';
 import { cn } from '../ui/cn';
 import { SortButton, sortRows, useSort } from '../ui/sort';
@@ -24,6 +25,7 @@ import { formatTime, kindLabel } from '../queue/queueModel';
 import { DeviceChip } from './DeviceChip';
 import { ProxyShareBadge } from './ProxyShareBadge';
 import { pageCells } from './facebookPage';
+import { PageName, fetchPageNames } from '../../services/pageManager';
 import { DeviceEntry, PC_DEVICE, deviceEntries, deviceKeyOf, deviceSummary } from './accountDevices';
 import { DeviceList } from './DeviceList';
 import type { ActionMenuItem } from '../ui/ActionMenu';
@@ -36,11 +38,18 @@ const readGroupByDevice = () => { try { return localStorage.getItem(GROUP_BY_DEV
 type StatusFilter = 'all' | 'running' | 'stopped';
 type AccountSortKey = 'name' | 'page' | 'followers' | 'device' | 'status' | 'network' | 'period';
 
+const ANY_PAGE = '__any__';
+const NO_PAGE = '__none__';
+
+/** The Page Manager Page the account works as, if it has one that still exists. */
+const workingPage = (profile: Profile, pages: Map<string, PageName>) =>
+  profile.account?.page_id ? pages.get(profile.account.page_id) ?? null : null;
+
 function accountSortValue(profile: Profile, key: AccountSortKey,
-  ctx: { devices: AndroidDevice[]; proxies: ProxyItem[]; activity: Map<string, AccountActivity> }): string | number | null {
+  ctx: { devices: AndroidDevice[]; proxies: ProxyItem[]; activity: Map<string, AccountActivity>; pages: Map<string, PageName> }): string | number | null {
   switch (key) {
     case 'name': return profile.name;
-    case 'page': return pageCells(profile.facebook_page).sortName;
+    case 'page': return workingPage(profile, ctx.pages)?.name ?? pageCells(profile.facebook_page).sortName;
     case 'followers': return pageCells(profile.facebook_page).sortFollowers;
     case 'device': return deviceLabel(profile, ctx.devices);
     case 'status': return isAndroid(profile) ? phoneStatus(profile, ctx.devices)?.label ?? null : STATUS_LABEL[profile.status];
@@ -70,6 +79,16 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [folder, setFolder] = useState(ALL_FOLDERS);
   const [search, setSearch] = useState('');
+  const [pageFilter, setPageFilter] = useState(ANY_PAGE);
+  const [pageNames, setPageNames] = useState<Map<string, PageName>>(new Map());
+  // Page Manager's Pages, to show each account's working Page. Read again each time the list is shown.
+  useEffect(() => {
+    if (!active) return;
+    let current = true;
+    fetchPageNames().then(names => { if (current) setPageNames(new Map(names.map(page => [page.page_id, page]))); })
+      .catch(() => { /* the list still shows the Page name read on Facebook */ });
+    return () => { current = false; };
+  }, [active]);
   // Set by a row's "accounts on this proxy" badge.
   const [proxyFilter, setProxyFilter] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -152,12 +171,14 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
       if (status === 'running' && p.status !== 'running') return false;
       if (status === 'stopped' && p.status === 'running') return false;
       if (deviceFilter && deviceKeyOf(p, devices) !== deviceFilter) return false;
-      return !q || [p.name, p.id, p.group || '', deviceLabel(p, devices)].some(value => value.toLowerCase().includes(q));
+      const page = workingPage(p, pageNames);
+      if (pageFilter === NO_PAGE ? !!page : pageFilter !== ANY_PAGE && page?.page_id !== pageFilter) return false;
+      return !q || [p.name, p.id, p.group || '', deviceLabel(p, devices), page?.name ?? ''].some(value => value.toLowerCase().includes(q));
     });
     // A clicked column sorts the whole list; otherwise group accounts by folder, then name.
-    if (sort) return sortRows(filtered, sort, (p, key) => accountSortValue(p, key, { devices, proxies, activity }));
+    if (sort) return sortRows(filtered, sort, (p, key) => accountSortValue(p, key, { devices, proxies, activity, pages: pageNames }));
     return filtered.sort((a, b) => Number(!a.group) - Number(!b.group) || (a.group || '').localeCompare(b.group || '') || a.name.localeCompare(b.name));
-  }, [profiles, devices, proxies, status, deviceFilter, folder, search, stages, stageFilter, sort, activity, filterProxy]);
+  }, [profiles, devices, proxies, status, deviceFilter, folder, search, stages, stageFilter, sort, activity, filterProxy, pageNames, pageFilter]);
 
   // Grouped, each device's accounts keep the list's order under that device's header.
   const sections = useMemo(() => {
@@ -228,7 +249,7 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
     void folderHandlers.moveTo(moving, target).then(done => { if (done && draggedSelection) clearSelection(); });
   };
 
-  const renderRow = (profile: Profile) => <AccountRow key={profile.id} profile={profile} devices={devices}
+  const renderRow = (profile: Profile) => <AccountRow key={profile.id} profile={profile} devices={devices} workingPage={workingPage(profile, pageNames)}
     onOpenDevice={() => { const key = deviceKeyOf(profile, devices); onOpenDevice(key === PC_DEVICE ? null : key); }} activity={activity.get(profile.id)!} stage={stages.get(profile.id)!}
             network={networkSignal(profile, proxies)} proxyShare={<ProxyShareBadge profile={profile} proxies={proxies} profiles={profiles}
               active={!!filterProxy && proxyHolders(filterProxy).includes(profile.id)} onFilter={toggleProxyFilter} />} selected={selected.has(profile.id)} busy={busyIds.has(profile.id)} onToggle={() => toggle(profile.id)}
@@ -282,6 +303,11 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
         <button type="button" className={chip(status === 'all')} onClick={() => setStatus('all')}>Any status</button>
         <button type="button" className={chip(status === 'running')} onClick={() => setStatus('running')}>Running</button>
         <button type="button" className={chip(status === 'stopped')} onClick={() => setStatus('stopped')}>Not running</button>
+        {pageNames.size > 0 && <div className="w-48">
+          <Select value={pageFilter} onValueChange={setPageFilter} ariaLabel="Working Page" className="min-h-8 py-1"
+            options={[{ value: ANY_PAGE, label: 'Any Page' }, { value: NO_PAGE, label: 'No working Page' },
+              ...[...pageNames.values()].sort((a, b) => a.name.localeCompare(b.name)).map(page => ({ value: page.page_id, label: page.name }))]} />
+        </div>}
         {filterProxy && <>
           <span className="mx-1 h-4 w-px bg-zinc-800" aria-hidden="true" />
           <button type="button" className={cn(chip(true), 'inline-flex items-center gap-1.5')} onClick={() => setProxyFilter(null)}
@@ -377,8 +403,10 @@ function Signal({ signal, onOpenQueue }: { signal: HealthSignal; onOpenQueue?: (
     : <span title={signal.hint} className={cn('whitespace-nowrap', TONE_CLASS[signal.tone])}>{signal.label}</span>;
 }
 
-function AccountRow({ profile, devices, onOpenDevice, network, proxyShare, activity, stage, selected, busy, onToggle, onOpen, onOpenQueue, onDragStart, menuItems, onContextMenu, onMenuKey }: {
+function AccountRow({ profile, devices, workingPage: worksAs, onOpenDevice, network, proxyShare, activity, stage, selected, busy, onToggle, onOpen, onOpenQueue, onDragStart, menuItems, onContextMenu, onMenuKey }: {
   profile: Profile; devices: AndroidDevice[];
+  /** The Page Manager Page this account works as, if any. */
+  workingPage: PageName | null;
   /** Opens the account's device on the Devices page. */
   onOpenDevice: () => void; network: HealthSignal; proxyShare: React.ReactNode; activity: AccountActivity; stage: StageView; selected: boolean; busy: boolean;
   onToggle: () => void; onOpen: () => void; onOpenQueue: () => void; onDragStart: (event: React.DragEvent) => void; menuItems: () => ReturnType<typeof accountMenu>;
@@ -407,7 +435,11 @@ function AccountRow({ profile, devices, onOpenDevice, network, proxyShare, activ
       <p className="flex min-w-0 items-center gap-1.5 text-[11px] text-zinc-500"><StageBadge view={stage} compact quietReady />
         <span className="truncate">{profile.group || 'No folder'}</span></p>
     </div>
-    <div className="min-w-0 truncate text-[11px] text-zinc-300" title={page.pageHint}>{page.page}</div>
+    {worksAs
+      ? <div className="flex min-w-0 items-center gap-1 text-[11px] text-zinc-300"
+        title={`Works as ${worksAs.name} (Page ID ${worksAs.page_id}) in Pages.${page.sortName ? ` Last read on Facebook: ${page.page}.` : ''}`}>
+        <Flag className="h-3 w-3 shrink-0 text-blue-400" aria-label="Working Page" /><span className="truncate">{worksAs.name}</span></div>
+      : <div className="min-w-0 truncate text-[11px] text-zinc-300" title={page.pageHint}>{page.page}</div>}
     <div className="text-[11px] tabular-nums text-zinc-300" title={page.followersHint}>{page.followers}</div>
     <div className="min-w-0"><DeviceChip profile={profile} devices={devices} onClick={onOpenDevice} /></div>
     <div className="min-w-0">
