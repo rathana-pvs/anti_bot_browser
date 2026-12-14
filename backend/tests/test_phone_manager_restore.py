@@ -282,12 +282,18 @@ def phone(tmp_path, monkeypatch):
     for profile_id, user_id, name in (("acct11", 11, "Alice"),):
         folder = tmp_path / "profiles" / profile_id
         folder.mkdir(parents=True)
-        (folder / "config.json").write_text(json.dumps(account_config(profile_id, user_id, name)))
+        (folder / "config.json").write_text(json.dumps({**account_config(profile_id, user_id, name),
+                                                        "account": {"facebook_uid": ALICE_UID}}))
     monkeypatch.setattr(android_ownership, "ensure_primary", lambda serial, client=None: None)
     monkeypatch.setattr(hybrid_library, "hybrid_running", lambda: None)
     maintenance_jobs.reset_for_tests(tmp_path / "maintenance_jobs.json")
     library.reset_for_tests(tmp_path / "pm_backups")
     yield FilesPhone()
+
+
+# Alice's own data: the backup holds her UID, and the fixture's account "Alice" is that identity.
+ALICE_UID = "61500000009"
+ALICE_FILES = {**NEW, "shared_prefs/authentication.xml": f'<map><string name="uid">{ALICE_UID}</string></map>'.encode()}
 
 
 def own_backup(tmp_path, files, profile_id=None, profile_name=None, job_id="capture-1"):
@@ -350,7 +356,12 @@ def test_restoring_another_identity_needs_confirmation_then_unlinks_and_holds_th
 
 
 def test_restoring_the_accounts_own_backup_keeps_it_linked(phone, tmp_path, monkeypatch):
-    backup = own_backup(tmp_path, NEW, profile_id="acct11", profile_name="Alice")
+    # The same identity: the backup holds UID 61500000001 and the account is that identity.
+    auth = {"shared_prefs/authentication.xml": b'<map><string name="uid">61500000001</string></map>'}
+    backup = own_backup(tmp_path, {**NEW, **auth}, profile_id="acct11", profile_name="Alice")
+    config = config_of(tmp_path, "acct11")
+    config["account"] = {"facebook_uid": "61500000001"}
+    (tmp_path / "profiles" / "acct11" / "config.json").write_text(json.dumps(config))
     assert jobs.restore_preview(USB, 11, "phone_manager", backup["id"])["same_identity"]
     monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED, snapshot=SNAPSHOT)))
     done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
@@ -367,7 +378,7 @@ def test_a_user_without_an_account_needs_no_confirmation(phone, tmp_path, monkey
 
 
 def test_an_interrupted_restore_files_the_snapshot_and_keeps_the_phone(phone, tmp_path, monkeypatch):
-    backup = own_backup(tmp_path, NEW, profile_id="acct11")
+    backup = own_backup(tmp_path, ALICE_FILES, profile_id="acct11")
     monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(
         snapshot=SNAPSHOT, state={"stage": "restoring", "data_changed": True}, die=True)))
     done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
@@ -379,7 +390,7 @@ def test_an_interrupted_restore_files_the_snapshot_and_keeps_the_phone(phone, tm
 
 
 def test_a_failed_rollback_keeps_the_phone_held_and_a_rolled_back_one_frees_it(phone, tmp_path, monkeypatch):
-    backup = own_backup(tmp_path, NEW, profile_id="acct11")
+    backup = own_backup(tmp_path, ALICE_FILES, profile_id="acct11")
     monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(snapshot=SNAPSHOT, result={
         "status": "failed", "error": "both failed", "rollback_failed": True, "data_changed": True})))
     done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
@@ -459,7 +470,7 @@ def test_the_restore_routes(phone, tmp_path, monkeypatch):
     wait_finished(started.json()["id"])
     users = client.get(f"/api/phone-manager/phones/{USB}/identities").json()["users"]
     user11 = next(user for user in users if user["user_id"] == 11)
-    assert user11["identity"]["source"] == "restore_here" and user11["account"] is None
+    assert user11["identity"]["source"] == "pm_restored" and user11["account"] is None
 
 
 def test_a_detached_account_cannot_be_opened_or_cleaned(phone, tmp_path, monkeypatch):
@@ -474,7 +485,7 @@ def test_a_detached_account_cannot_be_opened_or_cleaned(phone, tmp_path, monkeyp
 
 
 def test_after_a_restart_a_finished_restore_is_settled(phone, tmp_path, monkeypatch):
-    backup = own_backup(tmp_path, NEW, profile_id="acct11")
+    backup = own_backup(tmp_path, ALICE_FILES, profile_id="acct11")
     monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED, snapshot=SNAPSHOT)))
     monkeypatch.setattr(jobs, "_watch_process", lambda job_id, proc: proc.wait())
     job = jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)

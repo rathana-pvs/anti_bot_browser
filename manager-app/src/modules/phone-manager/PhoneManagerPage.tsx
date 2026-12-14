@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Archive, ArchiveRestore, FolderOpen, Lock, RefreshCw, Smartphone, Usb, UserRound, Wifi } from 'lucide-react';
+import { Archive, ArchiveRestore, Copy, Eye, FolderOpen, Lock, RefreshCw, ScanSearch, Smartphone, Usb, UserRound, Wifi } from 'lucide-react';
 import { AndroidDevice, DeviceListResponse } from '../../types/device';
 import { fetchDevices } from '../../services/devices';
 import {
-  BackupSource, CaptureResult, LibraryListing, LibraryStatus, MaintenanceJob, OwnBackup, PhoneIdentities, PhoneIdentityRow,
+  AccountChange, BackupSource, CaptureResult, Identity, IdentityCredentials, LibraryListing, ReadResult, LibraryStatus, MaintenanceJob, OwnBackup, PhoneIdentities, PhoneIdentityRow,
   PhoneReservation, RecordedIdentity, RestorePreview, RestoreResult, clearInterruptedReservation, fetchJobs, fetchLibrary,
   fetchLibraryStatus, fetchOwnBackups, fetchPhoneIdentities, fetchReservations, fetchRestorePreview, setLibraryLocation,
-  startCapture, startRestore,
+  fetchIdentities, fetchIdentityCredentials, startCapture, startRead, startRestore,
 } from '../../services/phoneManager';
 import { Alert } from '../../components/ui/Alert';
 import { Badge } from '../../components/ui/Badge';
@@ -21,11 +21,12 @@ import { Spinner } from '../../components/ui/Spinner';
 import { Tabs } from '../../components/ui/Tabs';
 import { useAppDialog } from '../../components/ui/AppDialogProvider';
 
-type Section = 'devices' | 'users' | 'backups';
+type Section = 'devices' | 'users' | 'identities' | 'backups';
 
 const SECTIONS = [
   { value: 'devices' as const, label: 'Devices' },
   { value: 'users' as const, label: 'Android users' },
+  { value: 'identities' as const, label: 'Identities' },
   { value: 'backups' as const, label: 'Backups' },
 ];
 
@@ -36,8 +37,16 @@ const ACTIVITY: Record<string, string> = {
 
 const SOURCE: Record<RecordedIdentity['source'], string> = {
   phone: 'Read from phone', restore: 'Restored', backup: 'Backed up from here', 'restore-failed': 'Restore failed',
-  restore_here: 'Restored by Phone Manager',
+  pm_read: 'Read from the phone', pm_captured: 'Seen in a backup', pm_restored: 'Restored here',
 };
+
+/** What happened to the account linked to the user, after the phone showed who is on it. */
+function accountChangeText(change: AccountChange | null | undefined) {
+  if (!change) return null;
+  if (change.change === 'recorded') return { warn: false, text: `${change.name} is now recorded as this Facebook identity.` };
+  if (change.change === 'held_duplicate') return { warn: true, text: `${change.name} was put on hold: this identity is already the account ${change.other?.name ?? 'another account'}.` };
+  return { warn: true, text: `${change.name} was put on hold: the phone shows another Facebook identity (UID ${change.found}) on its user.` };
+}
 
 const userLabel = (user: Pick<PhoneIdentityRow, 'name' | 'user_id'>) =>
   user.name && user.name !== 'null' ? user.name : user.user_id === 0 ? 'Main user' : `User ${user.user_id}`;
@@ -103,6 +112,7 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
       {phones && section === 'devices' && <DevicesSection phones={phones} reservations={reservations} onChanged={load} />}
       {phones && section === 'users' && <UsersSection phones={phones.devices} library={library} serial={usersPhone}
         onSerial={setUsersPhone} onOpenBackups={() => setSection('backups')} onPhoneChanged={load} />}
+      {section === 'identities' && <IdentitiesSection />}
       {section === 'backups' && library && <BackupsSection status={library} onStatus={setLibrary} onRestore={setRestoring} />}
     </div>
     {restoring && phones && <RestoreDialog choice={restoring} phones={phones.devices} onClose={() => setRestoring(null)}
@@ -219,6 +229,24 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
     return () => { window.clearInterval(timer); void onPhoneChanged(); setSettled(count => count + 1); };
   }, [anyRunning, loadJobs, onPhoneChanged]);
 
+  const read = async (userId: number, label: string) => {
+    if (!phone) return;
+    const ok = await showConfirm(
+      `Read which Facebook account is on ${label}? ADB restarts as root for a few seconds, and the user is started with ` +
+      'Facebook closed if it was stopped. Other users keep running; queued jobs for this phone wait. Nothing is changed.',
+      { title: 'Read this user?', confirmLabel: 'Read', variant: 'default' });
+    if (!ok) return;
+    setStarting(userId);
+    try {
+      await startRead(phone.serial, userId);
+      await Promise.all([loadJobs(), onPhoneChanged()]);
+    } catch (reason) {
+      await showAlert(errorText(reason, 'Could not start reading the user'), { title: 'Read not started', variant: 'warning' });
+    } finally {
+      setStarting(null);
+    }
+  };
+
   const backUp = async (userId: number, label: string) => {
     if (!phone) return;
     const ok = await showConfirm(
@@ -275,7 +303,9 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
                 <td className="px-3 py-2.5">
                   <p className="font-medium text-zinc-100">{label}</p>
                   <p className="text-[11px] text-zinc-500">User {user.user_id}{user.seen_in_last_scan ? '' : ' · not in the last scan'}</p>
-                  {user.account && <p className="text-[11px] text-zinc-400">Account: {user.account.name}</p>}
+                  {user.account && <p className="text-[11px] text-zinc-400">Account: {user.account.name}
+                    {user.account.facebook_uid ? '' : ' · identity not known yet'}</p>}
+                  {user.account?.mismatch && <Badge variant="warning" className="mt-1">Different identity on the phone</Badge>}
                 </td>
                 <td className="px-3 py-2.5">
                   {user.identity?.uid
@@ -288,11 +318,17 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
                     <p className="text-[11px] text-zinc-500">{fromUnix(user.identity.recorded_at)}</p></> : '—'}
                 </td>
                 <td className="px-3 py-2.5 text-right">
-                  {user.user_id > 0 && user.seen_in_last_scan && <Button size="sm" variant="outline"
-                    loading={starting === user.user_id} disabled={!!blocked || starting !== null}
-                    title={blocked ?? 'Copy this user’s Facebook data to Phone Manager’s backups'}
-                    onClick={() => void backUp(user.user_id, label)}>
-                    <Archive className="mr-1.5 h-3.5 w-3.5" />Back up</Button>}
+                  {user.user_id > 0 && user.seen_in_last_scan && <div className="flex justify-end gap-2">
+                    <Button size="sm" variant="ghost" disabled={!!blocked || starting !== null}
+                      title={blocked ?? 'Read which Facebook account is logged in on this user'}
+                      onClick={() => void read(user.user_id, label)}>
+                      <ScanSearch className="mr-1.5 h-3.5 w-3.5" />Read</Button>
+                    <Button size="sm" variant="outline"
+                      loading={starting === user.user_id} disabled={!!blocked || starting !== null}
+                      title={blocked ?? 'Copy this user’s Facebook data to Phone Manager’s backups'}
+                      onClick={() => void backUp(user.user_id, label)}>
+                      <Archive className="mr-1.5 h-3.5 w-3.5" />Back up</Button>
+                  </div>}
                 </td>
               </tr>;
             })}
@@ -300,7 +336,8 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
         </table>
       </div>
       <p className="text-[11px] text-zinc-500">
-        {identities.library_available ? 'Identities are what Hybrid last recorded on each user. They aren’t checked against the phone: a user removed and created again keeps the same number, and a login may have changed since. ' : ''}
+        {'“Read from the phone”, “Seen in a backup” and “Restored here” come from the phone itself. '}
+        {identities.library_available ? 'Older entries are what Hybrid recorded; they aren’t checked against the phone. ' : ''}
         {identities.scanned_at ? `Users from the scan of ${new Date(identities.scanned_at).toLocaleString()}.` : 'Scan the phone on the Devices page to list its users.'}
       </p>
     </>}
@@ -338,14 +375,35 @@ function JobList({ jobs }: { jobs: MaintenanceJob[] }) {
   </div>;
 }
 
+function identityText(identity: { uid: string | null; name: string | null } | undefined) {
+  if (!identity?.uid) return 'No logged-in Facebook account found.';
+  return `${identity.name ?? 'Name unknown'} · UID ${identity.uid}`;
+}
+
+function ChangeLine({ change }: { change: AccountChange | null | undefined }) {
+  const text = accountChangeText(change);
+  return text ? <p className={text.warn ? 'text-amber-300' : 'text-zinc-400'}>{text.text}</p> : null;
+}
+
 function JobOutcome({ job }: { job: MaintenanceJob }) {
+  if (job.operation === 'read') {
+    const result = job.result as ReadResult;
+    return <div className="mt-1 space-y-0.5 text-zinc-400">
+      <p>{result.facebook_installed ? identityText(result.identity) : 'Facebook is not installed for this user.'}</p>
+      <ChangeLine change={result.account_change} />
+    </div>;
+  }
   if (job.operation === 'capture') {
     const result = job.result as CaptureResult;
-    return <p className="mt-1 text-zinc-400">{result.filename} · {formatSize(result.size)}</p>;
+    return <div className="mt-1 space-y-0.5 text-zinc-400">
+      <p>{result.filename} · {formatSize(result.size)}{result.identity ? ` · ${identityText(result.identity)}` : ''}</p>
+      <ChangeLine change={result.account_change} />
+    </div>;
   }
   const result = job.result as RestoreResult;
   return <div className="mt-1 space-y-0.5 text-zinc-400">
-    <p>Restored and verified {result.files ?? 0} files. Facebook was not opened.</p>
+    <p>Restored and verified {result.files ?? 0} files{result.identity ? ` · ${identityText(result.identity)}` : ''}. Facebook was not opened.</p>
+    <ChangeLine change={result.account_change} />
     {result.snapshot_backup_id && <p>The previous data is saved as a “Before restore” backup.</p>}
     {result.detached_profile_id && <p className="text-amber-300">
       {result.detached_profile_name ?? 'The account'} was unlinked from this user and put on hold. Import the restored
@@ -623,6 +681,104 @@ function RestoreDialog({ choice, phones, onClose, onStarted }: {
         </Alert>}
       </>}
       {error && <Alert variant="warning">{error}</Alert>}
+    </div>
+  </Dialog>;
+}
+
+/** Facebook identities Phone Manager knows of: who they are, which account is them, where they were seen. */
+function IdentitiesSection() {
+  const [rows, setRows] = useState<Identity[] | null>(null);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [revealing, setRevealing] = useState<Identity | null>(null);
+  useEffect(() => {
+    let current = true;
+    fetchIdentities()
+      .then(result => { if (current) setRows(result); })
+      .catch(reason => { if (current) setError(errorText(reason, 'Could not load identities')); });
+    return () => { current = false; };
+  }, []);
+  const shown = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return (rows ?? []).filter(row => !needle || [row.uid, row.name, ...row.accounts.map(account => account.name)]
+      .some(value => value?.toLowerCase().includes(needle)));
+  }, [rows, search]);
+
+  if (error) return <Alert variant="warning">{error}</Alert>;
+  if (!rows) return <Spinner label="Loading identities" />;
+  if (rows.length === 0) return <EmptyState icon={<UserRound className="h-6 w-6" />} title="No identities yet"
+    description="An identity is added when a user is read, backed up or restored. Read a user from the Android users tab." />;
+  return <div className="space-y-3">
+    <div className="max-w-xs"><Input value={search} onChange={event => setSearch(event.target.value)}
+      placeholder="Search by name, UID or account" aria-label="Search identities" /></div>
+    <div className="overflow-x-auto rounded-panel border border-border">
+      <table className="w-full min-w-[48rem] text-left text-xs">
+        <thead className="bg-zinc-900 text-[11px] text-zinc-500">
+          <tr><th className="px-3 py-2 font-medium">Facebook identity</th><th className="px-3 py-2 font-medium">Account</th>
+            <th className="px-3 py-2 font-medium">Last seen on</th><th className="px-3 py-2 font-medium">Backups</th>
+            <th className="px-3 py-2 font-medium">Saved login</th></tr>
+        </thead>
+        <tbody>
+          {shown.map(row => <tr key={row.uid} className="border-t border-zinc-800/70 align-top">
+            <td className="px-3 py-2.5">
+              <p className="font-medium text-zinc-100">{row.name ?? 'Name unknown'}</p>
+              <p className="select-text text-[11px] text-zinc-400">UID {row.uid}</p>
+            </td>
+            <td className="px-3 py-2.5 text-zinc-400">
+              {row.accounts.length === 0 ? <span className="text-zinc-500">No account</span>
+                : row.accounts.map(account => <p key={account.profile_id}>{account.name}{account.detached ? ' · unlinked' : ''}</p>)}
+            </td>
+            <td className="px-3 py-2.5 text-zinc-400">
+              {row.on_users.length === 0 ? <span className="text-zinc-500">Not on a phone</span>
+                : row.on_users.map(user => <p key={`${user.phone}-${user.user_id}`}>{user.phone} · user {user.user_id}
+                  <span className="text-[11px] text-zinc-500"> · {fromUnix(user.at)}</span></p>)}
+            </td>
+            <td className="px-3 py-2.5 text-zinc-400">{row.backups}</td>
+            <td className="px-3 py-2.5">
+              {row.has_password || row.has_2fa
+                ? <Button size="sm" variant="ghost" onClick={() => setRevealing(row)}><Eye className="mr-1.5 h-3.5 w-3.5" />Show</Button>
+                : <span className="text-zinc-500">None saved</span>}
+            </td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+    {shown.length === 0 && <p className="text-xs text-zinc-500">No identities match “{search}”.</p>}
+    {revealing && <CredentialsDialog identity={revealing} onClose={() => setRevealing(null)} />}
+  </div>;
+}
+
+/** Fetches one identity's saved login only when opened; nothing is kept after it closes. */
+function CredentialsDialog({ identity, onClose }: { identity: Identity; onClose: () => void }) {
+  const { showToast } = useAppDialog();
+  const [values, setValues] = useState<IdentityCredentials | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    fetchIdentityCredentials(identity.uid)
+      .then(result => { if (current) setValues(result); })
+      .catch(reason => { if (current) setError(errorText(reason, 'Could not load the saved login')); });
+    return () => { current = false; };
+  }, [identity.uid]);
+  const copy = async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      showToast(`${label} copied`, 'info');
+    } catch {
+      showToast('Could not copy', 'warning');
+    }
+  };
+  const row = (label: string, value: string) => <div className="flex items-center gap-2">
+    <span className="w-20 shrink-0 text-zinc-500">{label}</span>
+    <code className="min-w-0 flex-1 select-text break-all rounded bg-zinc-900 px-2 py-1 text-zinc-100">{value || '—'}</code>
+    {value && <Button size="sm" variant="ghost" onClick={() => void copy(label, value)} aria-label={`Copy ${label}`}><Copy className="h-3.5 w-3.5" /></Button>}
+  </div>;
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title="Saved login"
+    description={`${identity.name ?? 'Name unknown'} · UID ${identity.uid}`}>
+    <div className="space-y-2 text-xs">
+      {error && <Alert variant="warning">{error}</Alert>}
+      {!values && !error && <Spinner label="Loading" />}
+      {values && <>{row('Password', values.password)}{row('2FA secret', values.secret)}</>}
     </div>
   </Dialog>;
 }

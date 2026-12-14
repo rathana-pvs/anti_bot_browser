@@ -4,7 +4,7 @@ from pydantic import BaseModel
 
 from backend.core.jobs import maintenance_jobs
 from backend.core.resources import phone_reservations
-from backend.modules.phone_manager import hybrid_library, jobs, library
+from backend.modules.phone_manager import hybrid_library, identities, jobs, library
 from backend.services import android_devices
 
 router = APIRouter(prefix="/api/phone-manager", tags=["phone-manager"])
@@ -70,29 +70,38 @@ def phone_identities(serial: str) -> dict:
     if record is None:
         raise HTTPException(status_code=404, detail="Device not found")
     try:
-        identities = hybrid_library.identities_for_phone({phone, *record.get("aliases", [])})
+        recorded = hybrid_library.identities_for_phone({phone, *record.get("aliases", [])})
         library_available = True
     except hybrid_library.LibraryUnavailable:
-        identities, library_available = {}, False  # the users are still listed, without recorded identities
-    # A restore made here is newer evidence than anything Hybrid recorded for that user.
-    for entry in reversed(library.restores_for_phone(phone)):
-        current = identities.get(entry["user_id"])
-        if current is None or (current.get("recorded_at") or 0) <= entry["finished"]:
-            identities[entry["user_id"]] = {
-                "uid": entry.get("account_uid"), "name": entry.get("account_name"), "source": "restore_here",
-                "status": "success", "recorded_at": entry["finished"], "binding_status": "historical",
-                "backup_filename": entry.get("backup_filename")}
+        recorded, library_available = {}, False  # the users are still listed, without recorded identities
+    # What Phone Manager itself saw on a user (a read, a backup, a restore) came from the phone and
+    # is newer evidence than Hybrid's records; it counts only for the same user serial.
     scanned = (record.get("last_scan") or {}).get("users") or []
+    serials = {user["user_id"]: user.get("user_serial") for user in scanned}
+    for held in library.current_holders(phone):
+        if held["user_serial"] is not None and serials.get(held["user_id"]) not in (None, held["user_serial"]):
+            continue
+        current = recorded.get(held["user_id"])
+        if current is None or (current.get("recorded_at") or 0) <= held["at"]:
+            recorded[held["user_id"]] = {"uid": held["uid"], "name": held["name"], "source": f"pm_{held['how']}",
+                                         "status": "success", "recorded_at": held["at"], "binding_status": "observed"}
 
-    def account(user_id: int) -> dict | None:
+    def account(user_id: int, identity: dict | None) -> dict | None:
         link = jobs.linked_account(phone, user_id)
-        return link and {"profile_id": link["profile_id"], "name": link["name"]}
+        if not link:
+            return None
+        uid = identities.account_uid(link["profile_id"])
+        seen = identity and identity.get("binding_status") == "observed" and identity.get("uid")
+        return {"profile_id": link["profile_id"], "name": link["name"], "facebook_uid": uid,
+                "mismatch": bool(uid and seen and seen != uid)}
 
-    users = [{"user_id": user["user_id"], "name": user.get("name"), "user_serial": user.get("user_serial"),
-              "seen_in_last_scan": True, "identity": identities.pop(user["user_id"], None),
-              "account": account(user["user_id"])} for user in scanned]
+    users = []
+    for user in scanned:
+        identity = recorded.pop(user["user_id"], None)
+        users.append({"user_id": user["user_id"], "name": user.get("name"), "user_serial": user.get("user_serial"),
+                      "seen_in_last_scan": True, "identity": identity, "account": account(user["user_id"], identity)})
     users += [{"user_id": user_id, "name": None, "user_serial": None, "seen_in_last_scan": False,
-               "identity": identity, "account": None} for user_id, identity in sorted(identities.items())]
+               "identity": identity, "account": None} for user_id, identity in sorted(recorded.items())]
     return {"serial": phone, "scanned_at": (record.get("last_scan") or {}).get("scanned_at"),
             "library_available": library_available, "users": users}
 
@@ -146,6 +155,39 @@ def restore_backup(serial: str, user_id: int, request: RestoreRequest) -> dict:
                                               replace_account=request.replace_account))
     except jobs.AdmissionRefused as exc:
         raise _refusal(exc) from exc
+
+
+@router.post("/phones/{serial}/users/{user_id}/read")
+def read_identity(serial: str, user_id: int) -> dict:
+    """Starts reading which Facebook identity a user holds, from Facebook's own files."""
+    try:
+        return _public_job(jobs.start_read(serial, user_id))
+    except jobs.AdmissionRefused as exc:
+        raise _refusal(exc) from exc
+
+
+@router.get("/identities")
+def list_identities() -> list[dict]:
+    """Facebook identities known to Phone Manager, with the accounts that are them. No credentials."""
+    accounts: dict[str, list] = {}
+    root = android_devices.PROFILES_DIR
+    for folder in sorted(root.iterdir()) if root.exists() else []:
+        uid = identities.account_uid(folder.name)
+        if uid:
+            config = identities._config(folder.name) or {}
+            accounts.setdefault(uid, []).append({
+                "profile_id": config.get("id") or folder.name, "name": config.get("name") or folder.name,
+                "detached": bool(android_devices.detached_reason(config.get("runtime")))})
+    return [{**row, "accounts": accounts.get(row["uid"], [])} for row in library.identities()]
+
+
+@router.get("/identities/{uid}/credentials")
+def identity_credentials(uid: str) -> dict:
+    """One identity's saved password and 2FA secret, for the desktop's reveal action."""
+    found = library.credentials(uid)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Identity not found")
+    return found
 
 
 @router.get("/jobs")

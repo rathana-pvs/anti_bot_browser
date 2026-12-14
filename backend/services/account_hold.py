@@ -30,8 +30,9 @@ TRAVEL_SAME_ZONE = 4        # another state in the same time zone
 TRAVEL_SAME_COUNTRY = 8     # another time zone in the same country
 TRAVEL_ABROAD = 20          # another country
 TRAVEL_UNKNOWN = 8
-# Keys only these helpers write; the account settings form never changes them.
-SERVER_KEYS = ("on_hold", "proxy_restart")
+# Keys only the server writes; the account settings form never changes them. `facebook_uid` is the
+# Facebook identity the account is (Phone Manager); once set it never changes.
+SERVER_KEYS = ("on_hold", "proxy_restart", "facebook_uid")
 NETWORK_KEYS = ("mode", "proxy_id", "proxy_host", "proxy_port", "proxy_user")
 WAITING_STATUSES = ("pending", "ready")
 

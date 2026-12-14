@@ -40,7 +40,7 @@ import psutil
 from backend.config import AUTOMATION_PYTHON, AUTOMATION_RUNNER, ROOT_DIR
 from backend.core.jobs import maintenance_jobs
 from backend.core.resources import phone_reservations
-from backend.modules.phone_manager import hybrid_library, library
+from backend.modules.phone_manager import hybrid_library, identities, library
 from backend.modules.phone_manager.operations import capture as capture_op
 from backend.modules.phone_manager.operations import restore as restore_op
 from backend.services import android_devices
@@ -49,7 +49,8 @@ from backend.services.adb_client import AdbClient, AdbError
 MODULE = "phone_manager"
 CAPTURE = "capture"
 RESTORE = "restore"
-OPERATIONS = (CAPTURE, RESTORE)
+READ = "read"
+OPERATIONS = (CAPTURE, RESTORE, READ)
 SOURCES = ("phone_manager", "hybrid")
 WORKER = AUTOMATION_RUNNER.with_name("phone_manager_worker.py")
 
@@ -197,6 +198,44 @@ def _watch_pid(job_id: str, pid: int) -> None:
     settle(job_id)
 
 
+# --- reading a user's identity -----------------------------------------------------------------------
+
+def start_read(serial: str, user_id: int, client: AdbClient | None = None) -> dict[str, Any]:
+    """Admits and starts reading which Facebook identity a user holds; returns the job."""
+    client = client or AdbClient()
+    phone, record, scanned, account = _admit(serial, user_id, client, "read")
+    target = {"phone": phone, "phone_label": record.get("label") or phone, "user_id": user_id,
+              "user_name": scanned.get("name"), "user_serial": scanned.get("user_serial"),
+              "profile_id": account and account["profile_id"], "profile_name": account and account["name"]}
+    extra = ("--user-serial", str(scanned["user_serial"])) if scanned.get("user_serial") is not None else ()
+    job_id = maintenance_jobs.new_id()
+    return _launch(job_id, READ, target, f"Read who is on user {user_id} on {target['phone_label']}",
+                   lambda staging: _spawn(READ, phone, user_id, staging, *extra))
+
+
+def _settle_read(job: dict[str, Any]) -> dict[str, Any] | None:
+    job_id, target = job["id"], job["target"]
+    phone, holder = target["phone"], _holder(job_id, READ)
+    result = capture_op.read_result(library.LIBRARY_DIR / "staging" / job_id)
+    library.discard_staging(job_id)
+    if result is None:
+        # ADB may still be root, or the user left started: keep the phone held for a look.
+        phone_reservations.interrupt(phone, holder)
+        return maintenance_jobs.finish(job_id, maintenance_jobs.INTERRUPTED,
+                                       error="The read stopped without finishing. Check the phone, then free it on the Devices tab.")
+    phone_reservations.release(phone, holder, include_interrupted=True)
+    if result.get("status") != "succeeded":
+        return maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error=result.get("error") or "The read failed.")
+    found = result.get("identity") or {}
+    if found.get("user_id") != target["user_id"]:
+        return maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error="The worker read a different user than requested.")
+    identity = {"uid": found.get("uid"), "name": found.get("name")}
+    account_change = _learned(phone, {**target, "user_serial": found.get("user_serial")}, identity, library.READ, job_id)
+    return maintenance_jobs.finish(job_id, maintenance_jobs.SUCCEEDED, result={
+        "identity": identity, "facebook_installed": found.get("facebook_installed", True),
+        "account_change": account_change, "warnings": found.get("warnings") or []})
+
+
 # --- restore ------------------------------------------------------------------------------------------
 
 def resolve_source(source: str, backup_id: str) -> dict[str, Any]:
@@ -205,10 +244,19 @@ def resolve_source(source: str, backup_id: str) -> dict[str, Any]:
         backup = library.get(backup_id)
         if backup is None:
             raise NotFound("That backup is not in Phone Manager's library.")
+        uid, name = backup.get("identity_uid"), None
+        if uid is None:
+            # A backup filed before identities were recorded: read it once from the archive.
+            found = identities.identity_in_archive(library.archive_path(backup))
+            uid, name = found["uid"], found["name"]
+            if uid:
+                library.set_backup_identity(backup_id, uid)
+                library.upsert_identity(uid, name, "capture")
+        known = next((row for row in library.identities() if row["uid"] == uid), None) if uid else None
         return {"source": source, "backup_id": backup_id, "path": library.archive_path(backup),
                 "sha256": backup["sha256"], "size": backup["size"], "filename": backup["filename"],
-                "profile_id": backup.get("profile_id"), "account_name": backup.get("profile_name"),
-                "account_uid": None, "kind": backup.get("kind")}
+                "profile_id": backup.get("profile_id"), "account_uid": uid,
+                "account_name": (known and known["name"]) or name or backup.get("profile_name"), "kind": backup.get("kind")}
     if source == "hybrid":
         try:
             path, row = hybrid_library.backup_file(backup_id)
@@ -222,10 +270,11 @@ def resolve_source(source: str, backup_id: str) -> dict[str, Any]:
 
 def restore_effect(backup: dict[str, Any], account: dict | None) -> dict[str, Any]:
     """What a restore does to the account linked to the user. It is the same identity only when the
-    backup is a Phone Manager backup of that very account; accounts record no Facebook UID, so
-    anything else is treated as a different identity."""
-    same = bool(account and backup.get("profile_id") and backup["profile_id"] == account["profile_id"])
-    return {"account": account and {"profile_id": account["profile_id"], "name": account["name"]},
+    backup's UID and the account's `facebook_uid` are both known and equal; anything else, an unknown
+    UID on either side included, counts as a different identity."""
+    account_uid = account and identities.account_uid(account["profile_id"])
+    same = bool(account_uid and backup.get("account_uid") == account_uid)
+    return {"account": account and {"profile_id": account["profile_id"], "name": account["name"], "facebook_uid": account_uid},
             "same_identity": same, "detaches_account": bool(account) and not same}
 
 
@@ -288,6 +337,16 @@ def start_restore(serial: str, user_id: int, source: str, backup_id: str, *, rep
 
 # --- settling ---------------------------------------------------------------------------------------
 
+def _learned(phone: str, target: dict, found: dict, how: str, job_id: str) -> dict | None:
+    """What the phone was shown to hold on a user: recorded, filed as an identity, and applied to
+    the account linked to that user (one identity per account; a changed identity holds it)."""
+    library.observe(phone, target["user_id"], target.get("user_serial"), found.get("uid"), found.get("name"), how, job_id)
+    if not found.get("uid"):
+        return None
+    library.upsert_identity(found["uid"], found.get("name"), how)
+    return identities.apply_to_account(phone, target["user_id"], found["uid"])
+
+
 def settle(job_id: str) -> dict[str, Any] | None:
     """Decides a finished worker's job from its result.json and frees the phone when that is safe."""
     with _finishing:
@@ -296,6 +355,8 @@ def settle(job_id: str) -> dict[str, Any] | None:
             return job
         if job["operation"] == RESTORE:
             return _settle_restore(job)
+        if job["operation"] == READ:
+            return _settle_read(job)
         return _settle_capture(job)
 
 
@@ -320,17 +381,19 @@ def _settle_capture(job: dict[str, Any]) -> dict[str, Any] | None:
         # What the job was started for is authoritative; the worker adds what it read on the phone.
         origin = {**reported, **job["target"]}
         archive = staging / capture_op.ARCHIVE_NAME
+        found = identities.identity_in_archive(archive)
         try:
-            backup = library.register(job_id, archive, origin)
+            backup = library.register(job_id, archive, origin, identity_uid=found["uid"])
         except Exception as exc:  # noqa: BLE001
             phone_reservations.release(phone, holder, include_interrupted=True)
             return maintenance_jobs.finish(job_id, maintenance_jobs.FAILED,
                                            error=f"The backup was taken but could not be saved: {exc}")
         library.discard_staging(job_id)
+        account_change = _learned(phone, origin, found, library.CAPTURED, job_id)
         phone_reservations.release(phone, holder, include_interrupted=True)
         return maintenance_jobs.finish(job_id, maintenance_jobs.SUCCEEDED, result={
             "backup_id": backup["id"], "filename": backup["filename"], "size": backup["size"],
-            "warnings": origin.get("warnings") or []})
+            "identity": found, "account_change": account_change, "warnings": origin.get("warnings") or []})
     library.discard_staging(job_id)
     phone_reservations.release(phone, holder, include_interrupted=True)
     return maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error=result.get("error") or "The backup failed.")
@@ -347,14 +410,21 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
     snapshot_backup, snapshot_error = None, None
     snapshot = restore_op.read_snapshot(staging)
     if snapshot and snapshot.get("had_data"):
+        before = identities.identity_in_archive(staging / restore_op.SNAPSHOT_NAME)
         try:
+            if before["uid"]:
+                library.upsert_identity(before["uid"], before["name"], "capture")
             snapshot_backup = library.register(
                 job_id, staging / restore_op.SNAPSHOT_NAME,
                 {**target, "user_serial": snapshot.get("user_serial", target.get("user_serial"))},
-                kind=library.KIND_BEFORE_RESTORE, note=f"Before restoring {target.get('backup_filename')}")
+                kind=library.KIND_BEFORE_RESTORE, note=f"Before restoring {target.get('backup_filename')}",
+                identity_uid=before["uid"])
         except Exception as exc:  # noqa: BLE001
             snapshot_error = f"The previous data could not be filed; it stays in {staging}: {exc}"
     snapshot_id = snapshot_backup and snapshot_backup["id"]
+    written = identities.identity_in_archive(staging / restore_op.SOURCE_NAME)
+    if not written["uid"] and target.get("account_uid"):
+        written = {"uid": target["account_uid"], "name": target.get("account_name")}
 
     def finish(state_name: str, *, error: str | None = None, result_fields: dict | None = None,
                keep_held: bool = False) -> dict[str, Any] | None:
@@ -386,6 +456,8 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
             detached = android_devices.detach_from_user(
                 target["detach_profile_id"],
                 f"User {target['user_id']} on {target['phone_label']} was restored from {target.get('backup_filename')}")
+        account_change = _learned(phone, {**target, "user_serial": restored.get("user_serial")}, written,
+                                  library.RESTORED, job_id)
         library.record_restore({
             "job_id": job_id, "phone": phone, "user_id": target["user_id"], "user_serial": restored.get("user_serial"),
             "source": target["source"], "backup_id": target["backup_id"], "backup_filename": target.get("backup_filename"),
@@ -393,7 +465,8 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
             "snapshot_backup_id": snapshot_id, "detached_profile_id": target["detach_profile_id"] if detached else None,
             "finished": time.time()})
         return finish(maintenance_jobs.SUCCEEDED, result_fields={
-            "files": restored.get("files"), "detached_profile_id": target["detach_profile_id"] if detached else None,
+            "files": restored.get("files"), "identity": written, "account_change": account_change,
+            "detached_profile_id": target["detach_profile_id"] if detached else None,
             "detached_profile_name": target.get("profile_name") if detached else None,
             "warnings": restored.get("warnings") or []})
     return finish(maintenance_jobs.FAILED, keep_held=bool(result.get("rollback_failed")),

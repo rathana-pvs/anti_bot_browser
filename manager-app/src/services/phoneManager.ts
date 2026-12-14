@@ -70,17 +70,49 @@ export interface LibraryListing {
 export interface RecordedIdentity {
   uid: string | null;
   name: string | null;
-  /** `restore_here`: restored by Phone Manager; newer than anything Hybrid recorded for that user. */
-  source: 'phone' | 'restore' | 'backup' | 'restore-failed' | 'restore_here';
+  /** `pm_*`: seen by Phone Manager on the phone itself (read, backed up, restored); newer than Hybrid's records. */
+  source: 'phone' | 'restore' | 'backup' | 'restore-failed' | 'pm_read' | 'pm_captured' | 'pm_restored';
   /** Unix seconds. */
   recorded_at: number;
-  binding_status: 'historical';
-  backup_filename?: string | null;
+  /** `historical`: Hybrid's record. `observed`: Phone Manager saw it on this very user. */
+  binding_status: 'historical' | 'observed';
 }
 
 export interface LinkedAccount {
   profile_id: string;
   name: string;
+  /** The Facebook identity the account is, once known. Never changes. */
+  facebook_uid?: string | null;
+  /** The phone showed another identity on the user than the account is. */
+  mismatch?: boolean;
+}
+
+/** A Facebook identity. Its password and 2FA secret are only fetched by the reveal action. */
+export interface Identity {
+  uid: string;
+  name: string | null;
+  notes: string;
+  source: string;
+  /** Unix seconds. */
+  created: number;
+  updated: number;
+  has_password: boolean;
+  has_2fa: boolean;
+  backups: number;
+  on_users: { phone: string; user_id: number; user_serial: number | null; how: string; at: number }[];
+  accounts: { profile_id: string; name: string; detached: boolean }[];
+}
+
+export interface IdentityCredentials { uid: string; name: string | null; password: string; secret: string; extra: string[] }
+
+export interface FoundIdentity { uid: string | null; name: string | null }
+
+export interface AccountChange {
+  profile_id: string;
+  name: string;
+  change: 'recorded' | 'held_mismatch' | 'held_duplicate';
+  found?: string;
+  other?: { profile_id: string; name: string };
 }
 
 export interface PhoneIdentityRow {
@@ -131,7 +163,7 @@ export async function setLibraryLocation(dataDir: string | null): Promise<Librar
 /** A backup, restore or repair started from Phone Manager. Recorded before it starts; never restarted on its own. */
 export interface MaintenanceJob {
   id: string;
-  operation: 'capture' | 'restore';
+  operation: 'capture' | 'restore' | 'read';
   title: string;
   target: {
     phone: string; phone_label: string; user_id: number; user_name: string | null; profile_id: string | null; profile_name: string | null;
@@ -146,10 +178,17 @@ export interface MaintenanceJob {
   started_at: string | null;
   ended_at: string | null;
   error: string | null;
-  result: CaptureResult | RestoreResult | null;
+  result: CaptureResult | RestoreResult | ReadResult | null;
 }
 
-export interface CaptureResult { backup_id: string; filename: string; size: number; warnings: string[] }
+export interface CaptureResult {
+  backup_id: string; filename: string; size: number; warnings: string[];
+  identity?: FoundIdentity; account_change?: AccountChange | null;
+}
+
+export interface ReadResult {
+  identity: FoundIdentity; facebook_installed: boolean; account_change: AccountChange | null; warnings: string[];
+}
 
 export interface RestoreResult {
   /** The user's previous data, filed as a "Before restore" backup; null if it had none. */
@@ -159,6 +198,8 @@ export interface RestoreResult {
   detached_profile_name?: string | null;
   data_changed?: boolean;
   warnings?: string[];
+  identity?: FoundIdentity;
+  account_change?: AccountChange | null;
 }
 
 /** A backup captured by Phone Manager (Hybrid's library is listed separately). */
@@ -218,5 +259,16 @@ export async function startRestore(serial: string, userId: number, source: Backu
     body: JSON.stringify({ source, backup_id: backupId, replace_account: replaceAccount }),
   });
   if (!res.ok) throw await apiError(res, 'Could not start the restore');
+  return res.json();
+}
+
+export const fetchIdentities = () => get<Identity[]>('/identities', 'Could not load identities');
+export const fetchIdentityCredentials = (uid: string) =>
+  get<IdentityCredentials>(`/identities/${encodeURIComponent(uid)}/credentials`, 'Could not load the saved login');
+
+/** Starts reading which Facebook identity a user holds; the phone is held until it finishes. */
+export async function startRead(serial: string, userId: number): Promise<MaintenanceJob> {
+  const res = await fetch(`${BASE()}/phones/${encodeURIComponent(serial)}/users/${userId}/read`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not start reading the user');
   return res.json();
 }

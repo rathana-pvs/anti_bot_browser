@@ -87,6 +87,66 @@ def detached_reason(runtime: dict | None) -> str | None:
     return None
 
 
+# Which Facebook identity (UID) an Android user was last seen to hold, set by the Phone Manager module
+# when it is installed: (serial, user_id, user_serial) -> UID or None.
+_identity_source = None
+
+
+def use_identity_source(source) -> None:
+    global _identity_source
+    _identity_source = source
+
+
+def identity_owner(uid: str, except_profile: str | None = None) -> dict | None:
+    """The active (not detached) account, PC or phone, that already is this Facebook identity."""
+    if not PROFILES_DIR.exists():
+        return None
+    for folder in sorted(PROFILES_DIR.iterdir()):
+        if folder.name == except_profile:
+            continue
+        try:
+            config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (config.get("account") or {}).get("facebook_uid") == uid and not detached_reason(config.get("runtime")):
+            return {"profile_id": config.get("id") or folder.name, "name": config.get("name") or folder.name}
+    return None
+
+
+def _update_account(profile_id: str, change) -> bool:
+    path = PROFILES_DIR / profile_id / "config.json"
+    with creation_lock():
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if change(config) is False:
+            return False
+        atomic_write_json(path, config)
+    return True
+
+
+def set_facebook_uid(profile_id: str, uid: str) -> bool:
+    """Records which Facebook identity the account is. Only ever set once: an account is one identity."""
+    def change(config):
+        account = config.setdefault("account", {})
+        if account.get("facebook_uid"):
+            return False
+        account["facebook_uid"] = uid
+    return _update_account(profile_id, change)
+
+
+def hold_account(profile_id: str, note: str) -> bool:
+    """Puts the account on hold (nothing automatic runs for it) with the reason."""
+    from backend.services import account_hold
+
+    def change(config):
+        if account_hold.on_hold(config):
+            return False
+        account_hold.hold(config, note, datetime.now(dt_timezone.utc))
+    return _update_account(profile_id, change)
+
+
 def detach_from_user(profile_id: str, reason: str) -> bool:
     """A restore put another Facebook identity into this account's Android user. An account is one
     identity, so it no longer has a phone user: it is unlinked (the user it had is kept in
@@ -968,6 +1028,13 @@ def import_user(serial: str, user_id: int, name: str, group: str = "", proxy_id:
     with creation_lock():
         if _profile_for(linked_profiles(), serial, user_id, user.get("user_serial")):
             raise ValueError("This Android user is already linked to an account.")
+        # One Facebook identity is one account: a user known to hold an identity that another
+        # account already is can't become a second account.
+        uid = _identity_source(serial, user_id, user.get("user_serial")) if _identity_source else None
+        owner = uid and identity_owner(uid)
+        if owner:
+            raise ValueError(f"This user's Facebook identity is already the account \"{owner['name']}\". "
+                             "One identity is one account; retire that account first to move it.")
         # An account read from the phone keeps its ID, so it is the same account on every PC.
         if not profile_id or (PROFILES_DIR / profile_id).exists():
             profile_id, _, _ = allocate_profile_identity(PROFILES_DIR)
@@ -976,6 +1043,8 @@ def import_user(serial: str, user_id: int, name: str, group: str = "", proxy_id:
         proxy = proxy_service.assign_proxy_by_id(profile_id, proxy_id, surface="phone") if proxy_id else None
         try:
             profile = _android_profile(profile_id, name, group.strip(), serial, user, proxy)
+            if uid:
+                profile.setdefault("account", {})["facebook_uid"] = uid
             profile_dir.mkdir(parents=True, exist_ok=False)
             atomic_write_json(profile_dir / "config.json", profile)
         except Exception:

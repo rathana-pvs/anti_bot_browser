@@ -12,6 +12,7 @@ is idempotent per job, so finishing a job again after a restart never files it t
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import sqlite3
 import threading
@@ -43,7 +44,23 @@ MIGRATIONS = [
          account_uid TEXT, account_name TEXT, snapshot_backup_id TEXT,
          detached_profile_id TEXT, finished REAL NOT NULL);
        CREATE INDEX restores_phone_user ON restores(phone, user_id, finished);""",
+    # Facebook identities (credentials live here only) and what each Android user was seen to hold.
+    """CREATE TABLE identities (
+         uid TEXT PRIMARY KEY, name TEXT, password TEXT NOT NULL DEFAULT '', secret TEXT NOT NULL DEFAULT '',
+         extra_json TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
+         updated REAL NOT NULL, source TEXT NOT NULL);
+       CREATE TABLE observations (
+         id INTEGER PRIMARY KEY, phone TEXT NOT NULL, user_id INTEGER NOT NULL, user_serial INTEGER,
+         uid TEXT, name TEXT, how TEXT NOT NULL, at REAL NOT NULL, job_id TEXT);
+       CREATE INDEX observations_phone_user ON observations(phone, user_id, at);
+       ALTER TABLE backups ADD COLUMN identity_uid TEXT;
+       CREATE INDEX backups_identity ON backups(identity_uid);""",
 ]
+
+# How an Android user's identity became known: read from its files, copied by a backup, or written
+# by a restore (verified file by file). All three come from the phone itself.
+READ, CAPTURED, RESTORED = "read", "captured", "restored"
+_IDENTITY_PUBLIC = ("uid", "name", "notes", "created", "updated", "source")
 
 KIND_BACKUP = "backup"
 KIND_BEFORE_RESTORE = "before_restore"
@@ -86,7 +103,7 @@ def _sha256(path: Path) -> str:
 
 
 def register(job_id: str, archive: Path, origin: dict[str, Any], *, kind: str = KIND_BACKUP,
-             note: str | None = None) -> dict[str, Any]:
+             note: str | None = None, identity_uid: str | None = None) -> dict[str, Any]:
     """Files a staged archive; returns its record. A job already filed returns its existing record.
     A restore job files at most one archive: the snapshot taken before it changed anything."""
     with _lock:
@@ -106,7 +123,8 @@ def register(job_id: str, archive: Path, origin: dict[str, Any], *, kind: str = 
                       "phone_label": origin.get("phone_label"), "user_id": origin["user_id"],
                       "user_name": origin.get("user_name"), "user_serial": origin.get("user_serial"),
                       "profile_id": origin.get("profile_id"), "profile_name": origin.get("profile_name"),
-                      "job_id": job_id, "version": version, "kind": kind, "note": note}
+                      "job_id": job_id, "version": version, "kind": kind, "note": note,
+                      "identity_uid": identity_uid}
             archive.replace(destination)
             destination.chmod(0o600)
             try:
@@ -153,6 +171,108 @@ def restores_for_phone(phone: str) -> list[dict[str, Any]]:
         try:
             return [dict(row) for row in db.execute(
                 "SELECT * FROM restores WHERE phone = ? ORDER BY finished DESC", (phone,))]
+        finally:
+            db.close()
+
+
+# --- identities --------------------------------------------------------------------------------------
+
+def _now() -> float:
+    return time.time()
+
+
+def upsert_identity(uid: str, name: str | None, source: str, *, password: str | None = None,
+                    secret: str | None = None, extra: list | None = None) -> None:
+    """Adds an identity, or updates its name (and credentials when given). A known name is never
+    replaced by an unknown one."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                now = _now()
+                db.execute("""INSERT INTO identities (uid, name, created, updated, source) VALUES (?, ?, ?, ?, ?)
+                              ON CONFLICT(uid) DO UPDATE SET name = COALESCE(excluded.name, identities.name),
+                                                             updated = excluded.updated""",
+                           (uid, name, now, now, source))
+                if password is not None or secret is not None or extra is not None:
+                    db.execute("""UPDATE identities SET password = COALESCE(?, password), secret = COALESCE(?, secret),
+                                  extra_json = COALESCE(?, extra_json) WHERE uid = ?""",
+                               (password, secret, None if extra is None else json.dumps(extra), uid))
+        finally:
+            db.close()
+
+
+def identities() -> list[dict[str, Any]]:
+    """Every identity with its backups and the users it was last seen on. Credentials are never
+    returned here: only whether each is saved."""
+    with _lock:
+        db = _connect()
+        try:
+            rows = [{**{key: row[key] for key in _IDENTITY_PUBLIC}, "has_password": bool(row["has_password"]),
+                     "has_2fa": bool(row["has_2fa"]), "backups": row["backups"]}
+                    for row in db.execute(f"""
+                        SELECT {', '.join('i.' + key for key in _IDENTITY_PUBLIC)}, i.password != '' AS has_password,
+                               i.secret != '' AS has_2fa,
+                               (SELECT COUNT(*) FROM backups b WHERE b.identity_uid = i.uid) AS backups
+                        FROM identities i ORDER BY i.name COLLATE NOCASE, i.uid""")]
+        finally:
+            db.close()
+    holders: dict[str, list] = {}
+    for held in current_holders():
+        if held["uid"]:
+            holders.setdefault(held["uid"], []).append(held)
+    return [{**row, "on_users": holders.get(row["uid"], [])} for row in rows]
+
+
+def credentials(uid: str) -> dict[str, Any] | None:
+    """One identity's saved credentials, for the desktop's reveal action only."""
+    with _lock:
+        db = _connect()
+        try:
+            row = db.execute("SELECT uid, name, password, secret, extra_json FROM identities WHERE uid = ?", (uid,)).fetchone()
+        finally:
+            db.close()
+    if row is None:
+        return None
+    return {"uid": row["uid"], "name": row["name"], "password": row["password"], "secret": row["secret"],
+            "extra": json.loads(row["extra_json"] or "[]")}
+
+
+def set_backup_identity(backup_id: str, uid: str | None) -> None:
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                db.execute("UPDATE backups SET identity_uid = ? WHERE id = ? AND identity_uid IS NULL", (uid, backup_id))
+        finally:
+            db.close()
+
+
+def observe(phone: str, user_id: int, user_serial: int | None, uid: str | None, name: str | None, how: str,
+            job_id: str | None = None) -> None:
+    """Records what an Android user was seen to hold. Idempotent per job."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                if job_id and db.execute("SELECT 1 FROM observations WHERE job_id = ?", (job_id,)).fetchone():
+                    return
+                db.execute("INSERT INTO observations (phone, user_id, user_serial, uid, name, how, at, job_id) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (phone, user_id, user_serial, uid, name, how, _now(), job_id))
+        finally:
+            db.close()
+
+
+def current_holders(phone: str | None = None) -> list[dict[str, Any]]:
+    """The newest observation of each Android user (phone, user ID and user serial): who it holds."""
+    with _lock:
+        db = _connect()
+        try:
+            query = """SELECT o.* FROM observations o
+                       WHERE o.id = (SELECT o2.id FROM observations o2 WHERE o2.phone = o.phone AND o2.user_id = o.user_id
+                                     AND o2.user_serial IS o.user_serial ORDER BY o2.at DESC, o2.id DESC LIMIT 1)"""
+            rows = db.execute(query + (" AND o.phone = ?" if phone else ""), (phone,) if phone else ()).fetchall()
+            return [dict(row) for row in rows]
         finally:
             db.close()
 
