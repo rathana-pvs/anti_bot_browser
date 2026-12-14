@@ -475,7 +475,6 @@ function AddAccountDialog({ page, onClose, onSaved }: { page: FacebookPage; onCl
   </Dialog>;
 }
 
-const TYPED = '__typed__';
 
 /** Add an admin identity by UID: an account's, one only in a backup, or one typed by hand. */
 /** Where the newest restore of this admin stands. A finished, linked one is not shown: the admin is live. */
@@ -573,8 +572,9 @@ function RestoreAdminDialog({ page, admin, onClose, onStarted }: {
 
 function AddAdminDialog({ page, onClose, onSaved }: { page: FacebookPage; onClose: () => void; onSaved: () => void }) {
   const [candidates, setCandidates] = useState<AdminCandidate[] | null>(null);
-  const [choice, setChoice] = useState(TYPED);
-  const [typed, setTyped] = useState('');
+  const [query, setQuery] = useState('');
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [active, setActive] = useState(0);
   const [role, setRole] = useState<AdminRole>('admin');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -582,9 +582,31 @@ function AddAdminDialog({ page, onClose, onSaved }: { page: FacebookPage; onClos
     fetchAdminCandidates().then(setCandidates).catch(reason => setError(errorText(reason, 'Could not load identities')));
   }, []);
   const listed = new Set(page.admins.filter(admin => !admin.removed_at && admin.listed).map(admin => admin.uid));
-  const options = [{ value: TYPED, label: 'Type a UID…' }, ...(candidates ?? []).filter(row => !listed.has(row.uid))
-    .map(row => ({ value: row.uid, label: `${row.name ?? 'Unnamed'} · ${row.uid} · ${row.where}` }))];
-  const uid = choice === TYPED ? typed.trim() : choice;
+  const available = (candidates ?? []).filter(row => !listed.has(row.uid));
+  // Search by name, UID or where the identity is; a UID nobody has can be used as typed.
+  const text = query.trim().toLowerCase();
+  const matches = available.filter(row => !text || [row.name ?? '', row.uid, row.where].some(value => value.toLowerCase().includes(text)));
+  const typedUid = /^[0-9]{5,30}$/.test(query.trim()) && !available.some(row => row.uid === query.trim()) ? query.trim() : null;
+  const choices: { uid: string; label: string; hint: string }[] = [
+    ...(typedUid ? [{ uid: typedUid, label: `Use UID ${typedUid}`, hint: listed.has(typedUid) ? 'Already an admin' : 'Typed' }] : []),
+    ...matches.map(row => ({ uid: row.uid, label: `${row.name ?? 'Unnamed'} · ${row.uid}`, hint: row.where })),
+  ];
+  const uid = chosen ?? '';
+
+  const pick = (value: string) => {
+    setChosen(value);
+    const found = available.find(row => row.uid === value);
+    setQuery(found ? `${found.name ?? 'Unnamed'} · ${found.uid}` : value);
+  };
+  const onKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (choices.length) setActive(index => (index + (event.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length);
+    } else if (event.key === 'Enter' && !chosen && choices[active]) {
+      event.preventDefault();
+      pick(choices[active].uid);
+    }
+  };
 
   const save = async () => {
     setSaving(true);
@@ -603,10 +625,24 @@ function AddAdminDialog({ page, onClose, onSaved }: { page: FacebookPage; onClos
       <Button onClick={() => void save()} loading={saving} disabled={!uid}>Add admin</Button></>}>
     <div className="space-y-3">
       {error && <Alert variant="warning">{error}</Alert>}
-      <Field label="Identity"><Select value={choice} options={options} onValueChange={setChoice} ariaLabel="Identity" /></Field>
-      {choice === TYPED && <Field label="Facebook UID" htmlFor="admin-uid">
-        <Input id="admin-uid" inputMode="numeric" value={typed} onChange={event => setTyped(event.target.value)} autoFocus />
-      </Field>}
+      <Field label="Identity" htmlFor="admin-search" description="Search accounts and backed-up identities by name or UID, or type a UID.">
+        <Input id="admin-search" value={query} autoFocus autoComplete="off" placeholder="Name or UID"
+          role="combobox" aria-expanded={!chosen} aria-controls="admin-choices" aria-autocomplete="list"
+          aria-activedescendant={!chosen && choices[active] ? `admin-choice-${active}` : undefined}
+          onChange={event => { setQuery(event.target.value); setChosen(null); setActive(0); }} onKeyDown={onKey} />
+      </Field>
+      {!chosen && <div id="admin-choices" role="listbox" aria-label="Matching identities"
+        className="max-h-56 overflow-y-auto rounded-lg border border-border bg-surface p-1">
+        {!candidates && !error && <div className="p-2"><Spinner label="Loading identities" /></div>}
+        {candidates && choices.length === 0 && <p className="px-2 py-3 text-center text-xs text-zinc-500">
+          {text ? 'Nothing matches. Type a full UID (digits only) to add it.' : 'No identities to choose from. Type a UID.'}</p>}
+        {choices.map((choice, index) => <div key={choice.uid} id={`admin-choice-${index}`} role="option" aria-selected={index === active}
+          className={cn('cursor-pointer rounded-md px-2 py-1.5 text-xs', index === active ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-300 hover:bg-zinc-900')}
+          onMouseEnter={() => setActive(index)} onMouseDown={event => { event.preventDefault(); pick(choice.uid); }}>
+          <span className="block truncate">{choice.label}</span>
+          <span className="block truncate text-[11px] text-zinc-500">{choice.hint}</span>
+        </div>)}
+      </div>}
       <Field label="Role"><Select value={role} options={ROLES} onValueChange={value => setRole(value as AdminRole)} ariaLabel="Role" /></Field>
     </div>
   </Dialog>;
