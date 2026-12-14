@@ -154,6 +154,12 @@ def accounts() -> list[dict[str, Any]]:
 def overview() -> dict[str, Any]:
     """Every Page with its admins, and what could become Pages: accounts that read a Page name but
     have no working Page yet, grouped by that name. Names are not IDs, so nothing is merged here."""
+    from backend.modules.page_manager import restore
+    try:
+        restore.settle()
+    except Exception as error:  # a restore that can't be settled now is tried again on the next read
+        print(f"[Page Manager] Could not settle restores: {error}")
+    restores = restore.latest_by_admin()
     active = accounts()
     now = time.time()
     by_uid = {entry["uid"]: entry for entry in active if entry["uid"]}
@@ -179,6 +185,10 @@ def overview() -> dict[str, Any]:
         readings = [a["account"]["reading"] for a in admins if a["account"] and a["account"]["reading"]
                     and a["account"]["reading"].get("page_id") in (None, page["page_id"])]
         page.update(_followers(page, readings))
+        for admin in admins:
+            record = restores.get((page["page_id"], admin["uid"] or ""))
+            admin["restore"] = record and {key: record[key] for key in (
+                "job_id", "state", "message", "profile_id", "account_name", "created", "settled")}
         live = sum(admin["state"] == "live" for admin in admins if not admin["removed_at"])
         page.update(admins=admins, live_admins=live,
                     admin_count=sum(not admin["removed_at"] for admin in admins),

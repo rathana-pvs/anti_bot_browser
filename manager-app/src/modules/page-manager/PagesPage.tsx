@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Archive, ArchiveRestore, ExternalLink, Flag, OctagonAlert, Pencil, Plus, RefreshCw, ScanSearch, Trash2, UserMinus, UserPlus, Users } from 'lucide-react';
+import { AlertTriangle, Archive, ArchiveRestore, ExternalLink, Flag, OctagonAlert, Pencil, Plus, RefreshCw, RotateCcw, ScanSearch, Trash2, UserMinus, UserPlus, Users } from 'lucide-react';
 import {
-  AccountChoice, AdminCandidate, AdminRole, AdminState, FacebookPage, FollowerReading, NewPage, PageAdmin, PageHealth, PageSuggestion, PagesOverview,
+  AccountChoice, AdminCandidate, AdminRole, AdminState, FacebookPage, FollowerReading, NewPage, PageAdmin, PageHealth, RestoreOptions, PageSuggestion, PagesOverview,
   addPageAdmin, createPage, deletePage, fetchAdminCandidates, fetchFollowerHistory, fetchPageAccounts, fetchPages, removePageAdmin,
-  readPcIdentities, setPageAdminRole, setWorkingPage, updatePage,
+  fetchRestoreOptions, readPcIdentities, restorePageAdmin, setPageAdminRole, setWorkingPage, updatePage,
 } from '../../services/pageManager';
 import { FollowersChart } from './FollowersChart';
 import { Alert } from '../../components/ui/Alert';
@@ -66,6 +66,13 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
     }
   }, []);
   useEffect(() => { if (active) void load(); }, [active, load]);
+  // While an admin is being restored, read again every few seconds: the restore settles on its own.
+  const restoring = (overview?.pages ?? []).some(page => page.admins.some(admin => admin.restore?.state === 'running'));
+  useEffect(() => {
+    if (!active || !restoring) return;
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => window.clearInterval(timer);
+  }, [active, restoring, load]);
 
   const visible = useMemo(() => (overview?.pages ?? []).filter(page => {
     const text = search.trim().toLowerCase();
@@ -201,6 +208,7 @@ function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: 
   const { showConfirm, showAlert, showToast } = useAppDialog();
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState<'account' | 'admin' | null>(null);
+  const [restoringAdmin, setRestoringAdmin] = useState<PageAdmin | null>(null);
   const admins = page.admins.filter(admin => !admin.removed_at);
   const [history, setHistory] = useState<FollowerReading[]>([]);
   useEffect(() => {
@@ -323,12 +331,17 @@ function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: 
                   <Badge className="whitespace-nowrap" variant={STATE[admin.state].variant} title={admin.account?.hold_note ?? STATE[admin.state].hint}>{STATE[admin.state].label}</Badge>
                   {admin.last_seen && <span className={`mt-1 block whitespace-nowrap text-[11px] ${daysSince(admin.last_seen) > notSeenDays ? 'text-amber-400' : 'text-zinc-500'}`}
                     title="When a warming visit last saw this identity working as the Page">{seenText(admin.last_seen)}</span>}
+                  <RestoreStatus admin={admin} />
                 </td>
                 <td className="px-3 py-2 text-zinc-400">
                   {admin.backups.count > 0 ? `${admin.backups.count} · latest ${fromUnix(admin.backups.latest)}` : '—'}
                 </td>
                 <td className="px-3 py-2 text-right whitespace-nowrap">
                   {admin.account && <Button size="sm" variant="ghost" onClick={() => onOpenAccount(admin.account!.profile_id)}>Open account</Button>}
+                  {!admin.account && admin.uid && admin.backups.count > 0 && admin.restore?.state !== 'running'
+                    && <Button size="sm" variant="outline" onClick={() => setRestoringAdmin(admin)}
+                      title="Restore this identity from its backup into a free Android user, then add it as an account working as this Page">
+                      <RotateCcw className="mr-1.5 h-3.5 w-3.5" />Restore</Button>}
                   <Button size="sm" variant="ghost" aria-label={`Remove ${admin.name ?? admin.uid ?? 'admin'}`} onClick={() => void remove(admin)}>
                     <UserMinus className="h-3.5 w-3.5" />
                   </Button>
@@ -340,6 +353,8 @@ function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: 
     </div>
     {editing && <PageDialog page={page} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); onChanged(); }} />}
     {adding === 'account' && <AddAccountDialog page={page} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
+    {restoringAdmin && <RestoreAdminDialog page={page} admin={restoringAdmin} onClose={() => setRestoringAdmin(null)}
+      onStarted={() => { setRestoringAdmin(null); onChanged(); }} />}
     {adding === 'admin' && <AddAdminDialog page={page} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
   </div>;
 }
@@ -463,6 +478,99 @@ function AddAccountDialog({ page, onClose, onSaved }: { page: FacebookPage; onCl
 const TYPED = '__typed__';
 
 /** Add an admin identity by UID: an account's, one only in a backup, or one typed by hand. */
+/** Where the newest restore of this admin stands. A finished, linked one is not shown: the admin is live. */
+function RestoreStatus({ admin }: { admin: PageAdmin }) {
+  const restore = admin.restore;
+  if (!restore || restore.state === 'linked') return null;
+  if (restore.state === 'running') return <span className="mt-1 flex items-center gap-1 whitespace-nowrap text-[11px] text-sky-400">
+    <Spinner className="h-3 w-3" />Restoring…</span>;
+  return <span className="mt-1 block max-w-56 text-[11px] text-amber-400" title={restore.message ?? undefined}>
+    {restore.state === 'failed' ? 'Restore failed' : 'Restore needs a look'}{restore.message ? `: ${restore.message}` : ''}</span>;
+}
+
+/** Restore an admin that is only in a backup: pick the backup and a free Android user. */
+function RestoreAdminDialog({ page, admin, onClose, onStarted }: {
+  page: FacebookPage; admin: PageAdmin; onClose: () => void; onStarted: () => void;
+}) {
+  const [options, setOptions] = useState<RestoreOptions | null>(null);
+  const [backup, setBackup] = useState('');
+  const [user, setUser] = useState('');
+  const [name, setName] = useState(admin.name ?? `${page.name} admin`);
+  const [error, setError] = useState('');
+  const [starting, setStarting] = useState(false);
+  const { showToast } = useAppDialog();
+  const userKey = (row: RestoreOptions['users'][number]) => `${row.phone}|${row.user_id}`;
+  const backupKey = (row: RestoreOptions['backups'][number]) => `${row.source}|${row.backup_id}`;
+
+  useEffect(() => {
+    let current = true;
+    fetchRestoreOptions(page.page_id, admin.uid!).then(found => {
+      if (!current) return;
+      setOptions(found);
+      if (found.backups[0]) setBackup(backupKey(found.backups[0]));
+      if (found.users[0]) setUser(userKey(found.users[0]));
+    }).catch(reason => { if (current) setError(errorText(reason, 'Could not load the backups')); });
+    return () => { current = false; };
+  }, [page.page_id, admin.uid]);
+
+  const chosenBackup = options?.backups.find(row => backupKey(row) === backup);
+  const chosenUser = options?.users.find(row => userKey(row) === user);
+
+  const begin = async () => {
+    if (!chosenBackup || !chosenUser) return;
+    setStarting(true);
+    setError('');
+    try {
+      await restorePageAdmin(page.page_id, admin.uid!, {
+        source: chosenBackup.source, backup_id: chosenBackup.backup_id, phone: chosenUser.phone,
+        user_id: chosenUser.user_id, user_serial: chosenUser.user_serial, account_name: name,
+      });
+      showToast('Restore started', 'success');
+      onStarted();
+    } catch (reason) {
+      setError(errorText(reason, 'Could not start the restore'));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title="Restore admin" className="max-w-lg"
+    description={`${admin.name ?? 'This identity'} (UID ${admin.uid}) comes back as a phone account working as ${page.name}.`}
+    footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button>
+      <Button onClick={() => void begin()} loading={starting} disabled={!chosenBackup || !chosenUser || !name.trim()}>Restore</Button></>}>
+    <div className="space-y-3">
+      {error && <Alert variant="warning">{error}</Alert>}
+      {!options && !error && <Spinner label="Loading backups" />}
+      {options && <>
+        {options.backups.length === 0 && <Alert variant="warning">No backup of this identity is in Phone Manager's or Hybrid's library.</Alert>}
+        {options.users.length === 0 && <Alert variant="warning">
+          No free Android user: every scanned user is linked to an account. Create a user on the Devices tab, install Facebook in it, scan the phone, then come back.
+        </Alert>}
+        {options.backups.length > 0 && <Field label="Backup" htmlFor="restore-backup">
+          <Select value={backup} onValueChange={setBackup} ariaLabel="Backup"
+            options={options.backups.map(row => ({ value: backupKey(row),
+              label: `${row.created ? new Date(row.created * 1000).toLocaleString() : 'Unknown date'} · ${row.kind === 'before_restore' ? 'Before restore' : 'Backup'}${row.from ? ` · ${row.from}` : ''}` }))} />
+        </Field>}
+        {options.users.length > 0 && <Field label="Restore into" htmlFor="restore-user"
+          description="Android users no account is linked to. Facebook must already be installed in the user.">
+          <Select value={user} onValueChange={setUser} ariaLabel="Android user"
+            options={options.users.map(row => ({ value: userKey(row), label: `${row.phone_label} · ${row.user_name ?? `User ${row.user_id}`}` }))} />
+        </Field>}
+        {chosenUser?.holds_uid && <Alert variant="warning">
+          This user last held identity {chosenUser.holds_uid}. Its data is saved as a "Before restore" backup, then replaced.
+        </Alert>}
+        <Field label="Account name" htmlFor="restore-name" description="The account created for the user once the restore succeeds.">
+          <Input id="restore-name" value={name} onChange={event => setName(event.target.value)} />
+        </Field>
+        <p className="text-[11px] text-zinc-500">
+          Phone Manager runs the restore: the phone is reserved, its other users are stopped, and the user's current data is saved first.
+          When the phone shows this admin's UID on the user, the account is created and set to work as {page.name}.
+        </p>
+      </>}
+    </div>
+  </Dialog>;
+}
+
 function AddAdminDialog({ page, onClose, onSaved }: { page: FacebookPage; onClose: () => void; onSaved: () => void }) {
   const [candidates, setCandidates] = useState<AdminCandidate[] | null>(null);
   const [choice, setChoice] = useState(TYPED);

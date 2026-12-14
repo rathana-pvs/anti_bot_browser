@@ -1,8 +1,8 @@
 # Page management plan
 
-Status: Phases 1–3 are implemented (`backend/modules/page_manager/`, the Pages screen, the
+Status: Phases 1–4 are implemented (`backend/modules/page_manager/`, the Pages screen, the
 working Page on the Accounts list, Page IDs read by PC warming visits, the PC browser identity,
-and Page health). Phases 4–6 are not started.
+Page health, and restoring an admin from a backup). Phases 5–6 are not started.
 
 Today the app manages accounts. A Facebook Page is usually run by several
 accounts (its admins), but the app has no record of the Page itself: each
@@ -156,6 +156,21 @@ Goal: see a risky Page before it is lost.
   restore job. The ADB root rule and phone reservations apply unchanged.
 - After the restore's identity check passes, the new account gets the Page as
   its working Page.
+
+### As built
+
+- `backend/modules/page_manager/restore.py`. An admin with a backup and no account gets
+  **Restore**: pick one of its backups (Phone Manager or Hybrid, newest first) and a free Android
+  user, and name the account to create.
+- Only free users are offered: scanned, verified (user serial), not the phone owner, and linked to
+  no account. A user linked to an account belongs to it: Phone Manager would unlink that account
+  and put it on hold. The backup must be the admin's own UID.
+- Phone Manager's restore job runs unchanged (reservation, ADB root rule, "Before restore"
+  snapshot, identity check). Each restore is recorded in `page_restores`.
+- When the job ends, and only if the phone shows the admin's UID on the user, the account is
+  created for that user (`android_devices.import_user`) and set to work as the Page. Otherwise the
+  reason is shown on the admin. Restores settle in the background every 15 s while one runs, and
+  whenever the Pages are read.
 
 ## Phase 5: post to a Page
 

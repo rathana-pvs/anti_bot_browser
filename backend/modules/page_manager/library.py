@@ -48,6 +48,12 @@ MIGRATIONS = [
          page_id TEXT NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE, seen_at TEXT NOT NULL,
          followers INTEGER NOT NULL, profile_id TEXT,
          PRIMARY KEY (page_id, seen_at));""",
+    """CREATE TABLE page_restores (
+         job_id TEXT PRIMARY KEY, page_id TEXT NOT NULL REFERENCES pages(page_id) ON DELETE CASCADE,
+         uid TEXT NOT NULL, phone TEXT NOT NULL, user_id INTEGER NOT NULL, user_serial INTEGER NOT NULL,
+         account_name TEXT NOT NULL, state TEXT NOT NULL, message TEXT, profile_id TEXT,
+         created REAL NOT NULL, settled REAL);
+       CREATE INDEX page_restores_admin ON page_restores(page_id, uid, created);""",
 ]
 # The name a Page gets when it is found by a visit that could not read its name.
 PLACEHOLDER_NAME = "Page {}"
@@ -322,6 +328,41 @@ def follower_history(page_id: str, limit: int = 200) -> list[dict[str, Any]]:
         finally:
             db.close()
     return [dict(row) for row in reversed(rows)]
+
+
+# --- restores of an admin from a backup (see `restore`) -------------------------------------------
+
+def add_restore(record: dict[str, Any]) -> None:
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                db.execute(f"INSERT INTO page_restores ({', '.join(record)}) VALUES ({', '.join('?' * len(record))})",
+                           tuple(record.values()))
+        finally:
+            db.close()
+
+
+def restores(*, state: str | None = None) -> list[dict[str, Any]]:
+    """Restore records, newest first; only those in `state` when given."""
+    with _lock:
+        db = _connect()
+        try:
+            query = "SELECT * FROM page_restores" + (" WHERE state = ?" if state else "") + " ORDER BY created DESC"
+            return [dict(row) for row in db.execute(query, (state,) if state else ())]
+        finally:
+            db.close()
+
+
+def settle_restore(job_id: str, state: str, message: str | None = None, profile_id: str | None = None) -> None:
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                db.execute("UPDATE page_restores SET state = ?, message = ?, profile_id = ?, settled = ? WHERE job_id = ?",
+                           (state, message, profile_id, time.time(), job_id))
+        finally:
+            db.close()
 
 
 def remove_admin(page_id: str, uid: str) -> None:

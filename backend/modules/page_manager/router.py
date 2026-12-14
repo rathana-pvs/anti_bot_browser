@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend.modules.page_manager import library, pages
+from backend.modules.page_manager import library, pages, restore
 from backend.modules.page_manager.library import PageError
 
 router = APIRouter(prefix="/api/page-manager", tags=["page-manager"])
@@ -127,6 +127,34 @@ def remove_admin(page_id: str, uid: str) -> dict:
 def read_pc_identities() -> dict:
     """Reads each PC account's UID and acting Page from its browser on this machine."""
     return pages.read_pc_identities()
+
+
+class RestoreAdmin(BaseModel):
+    source: str
+    backup_id: str
+    phone: str
+    user_id: int
+    user_serial: int
+    account_name: str
+
+
+@router.get("/pages/{page_id}/admins/{uid}/restore-options")
+def restore_options(page_id: str, uid: str) -> dict:
+    """The admin's backups and the free Android users a restore could write into."""
+    try:
+        return restore.options(page_id, uid)
+    except PageError as error:
+        raise _refused(error) from error
+
+
+@router.post("/pages/{page_id}/admins/{uid}/restore")
+def restore_admin(page_id: str, uid: str, body: RestoreAdmin) -> dict:
+    """Restores the admin's backup into a free Android user; the account is created when it succeeds."""
+    try:
+        job = restore.start(page_id, uid, **body.model_dump())
+    except PageError as error:
+        raise _refused(error) from error
+    return {"job_id": job["id"], "state": job.get("state")}
 
 
 @router.get("/candidates")

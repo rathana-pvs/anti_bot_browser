@@ -33,6 +33,26 @@ export interface PageAdmin {
   state: AdminState;
   account: PageAccount | null;
   backups: { count: number; latest: number | null; sources: ('phone_manager' | 'hybrid')[] };
+  /** The newest restore of this admin from a backup, if any. */
+  restore: AdminRestore | null;
+}
+
+export interface AdminRestore {
+  job_id: string;
+  state: 'running' | 'linked' | 'failed' | 'needs_attention';
+  message: string | null;
+  profile_id: string | null;
+  account_name: string;
+  created: number;
+  settled: number | null;
+}
+
+export interface RestoreOptions {
+  backups: { source: 'phone_manager' | 'hybrid'; backup_id: string; filename: string; size: number; created: number | null; kind: string; from: string }[];
+  users: { phone: string; phone_label: string; user_id: number; user_serial: number; user_name: string | null; holds_uid: string | null }[];
+}
+export interface RestoreAdminRequest {
+  source: string; backup_id: string; phone: string; user_id: number; user_serial: number; account_name: string;
 }
 
 export interface FacebookPage {
@@ -126,6 +146,12 @@ export const setPageAdminRole = (pageId: string, uid: string, role: AdminRole) =
   send(`${page(pageId)}/admins/${encodeURIComponent(uid)}`, 'PATCH', { role }, 'Could not change the role');
 export const removePageAdmin = (pageId: string, uid: string) =>
   send(`${page(pageId)}/admins/${encodeURIComponent(uid)}`, 'DELETE', undefined, 'Could not remove the admin');
+
+const adminPath = (pageId: string, uid: string) => `${page(pageId)}/admins/${encodeURIComponent(uid)}`;
+export const fetchRestoreOptions = (pageId: string, uid: string) =>
+  get<RestoreOptions>(`${adminPath(pageId, uid)}/restore-options`, 'Could not load the backups');
+export const restorePageAdmin = (pageId: string, uid: string, request: RestoreAdminRequest) =>
+  send<{ job_id: string }>(`${adminPath(pageId, uid)}/restore`, 'POST', request, 'Could not start the restore');
 
 export interface PcIdentityScan {
   read: number;
