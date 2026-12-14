@@ -10,9 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from backend.modules.phone_manager.operations import capture  # noqa: E402
+from backend.modules.phone_manager.operations import capture, restore  # noqa: E402
 
-OPERATIONS = {"capture": capture.run_worker}
+OPERATIONS = {"capture": capture.run_worker, "restore": restore.run_worker}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in OPERATIONS:

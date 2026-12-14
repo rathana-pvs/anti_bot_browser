@@ -220,7 +220,7 @@ async def execute_queue_phone(claim_res: dict) -> dict:
         asyncio.create_task(_delayed_dispatch(100))
         return {"success": status == "published", "status": status}
 
-    reason = unsupported_reason(post)
+    reason = unsupported_reason(post) or android_devices.detached_reason(runtime)
     if reason or not serial:
         return finish("skipped_unsupported", reason or "The account's phone is not known.")
     # Space posts for the same account; the phone stays free for other accounts during the wait.
@@ -327,7 +327,7 @@ async def execute_queue_warming(claim_res: dict) -> dict:
         asyncio.create_task(_delayed_dispatch(100))
         return {"success": status == "completed", "status": status}
 
-    reason = unsupported_reason(post)
+    reason = unsupported_reason(post) or android_devices.detached_reason(runtime)
     if reason or not serial:
         return finish("skipped_unsupported", reason or "The account's phone is not known.")
     holder = f"{'page_info' if fill_page else 'warming'}:{execution_id}"

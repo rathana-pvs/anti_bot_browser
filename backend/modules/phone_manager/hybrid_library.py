@@ -164,3 +164,35 @@ def identities_for_phone(serials: set[str]) -> dict[int, dict[str, Any]]:
                                "recorded_at": event["recorded_at"], "binding_status": "historical"}
         return result
     return _read(query)
+
+
+def backup_file(backup_id: str) -> tuple[Path, dict[str, Any]]:
+    """A Hybrid backup's archive and what Hybrid knows about it, for a restore. The archive is only
+    read (copied by the caller); its checksum must still match Hybrid's record."""
+    def query(db):
+        return db.execute("""SELECT b.id, b.filename, b.size, b.sha256, b.account_uid, a.name AS account_name
+                             FROM backups b LEFT JOIN accounts a ON a.uid = b.account_uid
+                             WHERE b.id = ?""", (backup_id,)).fetchone()
+    row = _read(query)
+    if row is None:
+        raise LibraryUnavailable("That backup is not in Hybrid's library.")
+    return data_dir() / LIBRARY_RELATIVE.parent / f"{row['id']}.gz", dict(row)
+
+
+def hybrid_running() -> int | None:
+    """The process ID of a running Hybrid Phone Manager server, or None. Its desktop lock is held
+    only while it starts, so the server process itself is looked for: any `manager.py` beside
+    Hybrid's `facebook_restore.py`, whatever data folder it uses, since the phones are shared."""
+    import psutil
+    for process in psutil.process_iter(["pid", "cmdline", "cwd"]):
+        try:
+            cmdline = process.info.get("cmdline") or []
+            for arg in cmdline[1:3]:
+                if not arg.endswith("manager.py"):
+                    continue
+                script = Path(arg) if Path(arg).is_absolute() else Path(process.info.get("cwd") or "/") / arg
+                if (script.parent / "facebook_restore.py").is_file():
+                    return process.info["pid"]
+        except (psutil.Error, OSError, TypeError):
+            continue
+    return None

@@ -47,6 +47,9 @@ def _account(profile_id: str) -> tuple[int, str]:
     runtime = android_devices.read_profile_runtime(profile_id)
     if not runtime or runtime.get("kind") != ANDROID_RUNTIME:
         raise DeviceNotFound("Phone account not found")
+    detached = android_devices.detached_reason(runtime)
+    if detached:
+        raise ValueError(detached)
     user_id = int(runtime.get("android_user_id"))
     if user_id == CONTROL_USER_ID:
         raise ValueError("The phone owner (user 0) is the control user and is never cleaned.")

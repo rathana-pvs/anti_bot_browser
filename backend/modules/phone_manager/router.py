@@ -74,11 +74,25 @@ def phone_identities(serial: str) -> dict:
         library_available = True
     except hybrid_library.LibraryUnavailable:
         identities, library_available = {}, False  # the users are still listed, without recorded identities
+    # A restore made here is newer evidence than anything Hybrid recorded for that user.
+    for entry in reversed(library.restores_for_phone(phone)):
+        current = identities.get(entry["user_id"])
+        if current is None or (current.get("recorded_at") or 0) <= entry["finished"]:
+            identities[entry["user_id"]] = {
+                "uid": entry.get("account_uid"), "name": entry.get("account_name"), "source": "restore_here",
+                "status": "success", "recorded_at": entry["finished"], "binding_status": "historical",
+                "backup_filename": entry.get("backup_filename")}
     scanned = (record.get("last_scan") or {}).get("users") or []
+
+    def account(user_id: int) -> dict | None:
+        link = jobs.linked_account(phone, user_id)
+        return link and {"profile_id": link["profile_id"], "name": link["name"]}
+
     users = [{"user_id": user["user_id"], "name": user.get("name"), "user_serial": user.get("user_serial"),
-              "seen_in_last_scan": True, "identity": identities.pop(user["user_id"], None)} for user in scanned]
+              "seen_in_last_scan": True, "identity": identities.pop(user["user_id"], None),
+              "account": account(user["user_id"])} for user in scanned]
     users += [{"user_id": user_id, "name": None, "user_serial": None, "seen_in_last_scan": False,
-               "identity": identity} for user_id, identity in sorted(identities.items())]
+               "identity": identity, "account": None} for user_id, identity in sorted(identities.items())]
     return {"serial": phone, "scanned_at": (record.get("last_scan") or {}).get("scanned_at"),
             "library_available": library_available, "users": users}
 
@@ -102,6 +116,36 @@ def capture_backup(serial: str, user_id: int) -> dict:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except jobs.AdmissionRefused as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class RestoreRequest(BaseModel):
+    source: str
+    backup_id: str
+    replace_account: bool = False
+
+
+def _refusal(exc: jobs.AdmissionRefused) -> HTTPException:
+    status = 409 if isinstance(exc, jobs.PhoneBusy) else 404 if isinstance(exc, jobs.NotFound) else 400
+    return HTTPException(status_code=status, detail=str(exc))
+
+
+@router.get("/phones/{serial}/users/{user_id}/restore-preview")
+def restore_preview(serial: str, user_id: int, source: str, backup_id: str) -> dict:
+    """What restoring this backup into this user would do, for the confirmation."""
+    try:
+        return jobs.restore_preview(serial, user_id, source, backup_id)
+    except jobs.AdmissionRefused as exc:
+        raise _refusal(exc) from exc
+
+
+@router.post("/phones/{serial}/users/{user_id}/restore")
+def restore_backup(serial: str, user_id: int, request: RestoreRequest) -> dict:
+    """Starts restoring a backup into one Android user. The user's current data is saved first."""
+    try:
+        return _public_job(jobs.start_restore(serial, user_id, request.source, request.backup_id,
+                                              replace_account=request.replace_account))
+    except jobs.AdmissionRefused as exc:
+        raise _refusal(exc) from exc
 
 
 @router.get("/jobs")

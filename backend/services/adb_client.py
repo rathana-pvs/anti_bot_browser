@@ -623,8 +623,8 @@ class AdbClient:
     def switch_user(self, serial: str, user_id: int) -> None:
         self.shell(serial, "am", "switch-user", str(int(user_id)), timeout=30)
 
-    def push(self, serial: str, local: str, remote: str) -> None:
-        self._run(["-s", validate_serial(serial), "push", local, remote], timeout=60)
+    def push(self, serial: str, local: str, remote: str, timeout: float = 60) -> None:
+        self._run(["-s", validate_serial(serial), "push", local, remote], timeout=timeout)
 
     def pull(self, serial: str, remote: str, local: str, timeout: float = 180) -> None:
         self._run(["-s", validate_serial(serial), "pull", remote, local], timeout=timeout)

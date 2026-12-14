@@ -153,6 +153,51 @@ def _repackage(source: Path, destination: Path) -> None:
             raise CaptureFailed("The backup has no app files.")
 
 
+def copy_out(client: AdbClient, serial: str, user_id: int, work: Path, archive: Path, progress: Progress,
+             *, allow_empty: bool = False) -> bool:
+    """Copies the user's Facebook data (already running, as root) into `archive`, verified against
+    the phone. Facebook is force-stopped first. With `allow_empty`, a user without any data
+    returns False instead of failing; otherwise True once the archive is written."""
+    data_dir = f"/data/user/{user_id}/{PACKAGE}"
+    remote = f"/data/local/tmp/pm-copy-{secrets.token_hex(16)}"
+    size = int(client.shell(serial, "du", "-sk", data_dir).split()[0]) * 1024
+    if size > MAX_BYTES:
+        raise CaptureFailed("Facebook's data for this user is larger than 512 MiB.")
+    if shutil.disk_usage(work).free < size * 2 + 512 * 1024 ** 2:
+        raise CaptureFailed("Not enough free disk space on this PC for the backup.")
+    free = _phone_free_bytes(client, serial)
+    if free is None or free < size + 64 * 1024 ** 2:
+        raise CaptureFailed("Not enough free space on the phone to stage the backup.")
+    client.shell(serial, "am", "force-stop", "--user", str(user_id), PACKAGE)
+    client.shell(serial, "sync")
+    present = [name for name in TOPS if client.shell(
+        serial, "sh", "-c", f"test -d {shlex.quote(data_dir + '/' + name)} && echo yes || true").strip() == "yes"]
+    if not present:
+        if allow_empty:
+            return False
+        raise CaptureFailed("No Facebook app data was found for this user.")
+    client.shell(serial, "mkdir", "-m", "700", remote)
+    try:
+        client.shell(serial, "tar", "-cf", f"{remote}/app.tar", "-C", data_dir, *present, timeout=180)
+        local = work / f"app-{secrets.token_hex(4)}.tar"
+        progress("transferring", "Copying the data to this PC")
+        client.pull(serial, f"{remote}/app.tar", str(local))
+        local.chmod(0o600)
+        if _sha256(local) != client.shell(serial, "sha256sum", f"{remote}/app.tar").split()[0]:
+            raise CaptureFailed("The copy from the phone did not match; nothing was saved.")
+        progress("packing", "Packing the backup")
+        try:
+            _repackage(local, archive)
+        finally:
+            local.unlink(missing_ok=True)
+    finally:
+        try:
+            client.shell(serial, "rm", "-rf", remote)
+        except AdbError:
+            pass  # a leftover staging folder under /data/local/tmp holds no account data of its own
+    return True
+
+
 def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progress: Progress) -> dict[str, Any]:
     """Captures user `user_id`'s Facebook data into `out_dir/backup.tar.gz`; returns what was captured
     and any warnings about putting the phone back."""
@@ -168,8 +213,6 @@ def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progres
     was_running = _running_users(client, serial)
     user_serial = client.user_serials(serial).get(user_id)
     warnings: list[str] = []
-    remote = f"/data/local/tmp/pm-backup-{secrets.token_hex(16)}"
-    data_dir = f"/data/user/{user_id}/{PACKAGE}"
     archive = out_dir / ARCHIVE_NAME
 
     try:
@@ -187,36 +230,9 @@ def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progres
                 client.start_user(serial, user_id)
                 if not _unlocked(client, serial, user_id):
                     raise CaptureFailed("Unlock this user on the phone, then try again.")
-                size = int(client.shell(serial, "du", "-sk", data_dir).split()[0]) * 1024
-                if size > MAX_BYTES:
-                    raise CaptureFailed("Facebook's data for this user is larger than 512 MiB.")
-                if shutil.disk_usage(work).free < size * 2 + 512 * 1024 ** 2:
-                    raise CaptureFailed("Not enough free disk space on this PC for the backup.")
-                free = _phone_free_bytes(client, serial)
-                if free is None or free < size + 64 * 1024 ** 2:
-                    raise CaptureFailed("Not enough free space on the phone to stage the backup.")
                 progress("copying", "Stopping Facebook and copying its data")
-                client.shell(serial, "am", "force-stop", "--user", str(user_id), PACKAGE)
-                client.shell(serial, "sync")
-                client.shell(serial, "mkdir", "-m", "700", remote)
-                present = [name for name in TOPS if client.shell(
-                    serial, "sh", "-c", f"test -d {shlex.quote(data_dir + '/' + name)} && echo yes || true").strip() == "yes"]
-                if not present:
-                    raise CaptureFailed("No Facebook app data was found for this user.")
-                client.shell(serial, "tar", "-cf", f"{remote}/app.tar", "-C", data_dir, *present, timeout=180)
-                local = Path(work) / "app.tar"
-                progress("transferring", "Copying the backup to this PC")
-                client.pull(serial, f"{remote}/app.tar", str(local))
-                local.chmod(0o600)
-                if _sha256(local) != client.shell(serial, "sha256sum", f"{remote}/app.tar").split()[0]:
-                    raise CaptureFailed("The copy from the phone did not match; nothing was saved.")
-                progress("packing", "Packing the backup")
-                _repackage(local, archive)
+                copy_out(client, serial, user_id, Path(work), archive, progress)
             finally:
-                try:
-                    client.shell(serial, "rm", "-rf", remote)
-                except AdbError as exc:
-                    warnings.append(f"A staging folder may be left on the phone ({remote}): {exc}")
                 if user_id not in was_running:
                     try:
                         client.stop_user(serial, user_id)
@@ -227,17 +243,7 @@ def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progres
         failure: Exception | None = exc
     else:
         failure = None
-    # The rule: no Android user is used while ADB runs as root. If it is still root (it was before
-    # the capture, or switching back failed), the users stay stopped and the phone says why.
-    try:
-        still_root = _is_root(client, serial)
-    except AdbError:
-        still_root = True  # can't tell; don't start anyone
-    if still_root:
-        warnings.append("ADB is still running as root, so the phone's users were left stopped. Turn off Rooted "
-                        "debugging or reconnect the phone; queued jobs start the users they need.")
-    else:
-        warnings += _put_back(client, serial, was_running, was_current, progress)
+    warnings += leave_phone(client, serial, was_running, was_current, progress)
     if failure is not None:
         if warnings and isinstance(failure, (CaptureFailed, AdbError)):
             raise CaptureFailed(f"{failure} Afterwards: {'; '.join(warnings)}") from failure
@@ -245,6 +251,21 @@ def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progres
 
     return {"user_id": user_id, "user_name": users[user_id].name, "user_serial": user_serial,
             "size": archive.stat().st_size, "warnings": warnings}
+
+
+def leave_phone(client: AdbClient, serial: str, was_running: set[int], was_current: int | None,
+                progress: Progress) -> list[str]:
+    """After a maintenance operation: puts the phone back as it was, unless ADB still runs as root.
+    The rule: no Android user is used while ADB runs as root. If it still is (it was before the
+    operation, or switching back failed), the users stay stopped and the warning says why."""
+    try:
+        still_root = _is_root(client, serial)
+    except AdbError:
+        still_root = True  # can't tell; don't start anyone
+    if still_root:
+        return ["ADB is still running as root, so the phone's users were left stopped. Turn off Rooted "
+                "debugging or reconnect the phone; queued jobs start the users they need."]
+    return _put_back(client, serial, was_running, was_current, progress)
 
 
 def _put_back(client: AdbClient, serial: str, was_running: set[int], was_current: int | None,

@@ -1,0 +1,489 @@
+"""Phase 3 of the mini app plan: restoring a backup into an Android user.
+
+The fake phone keeps each user's Facebook files, so the tests check byte for byte what ends up on a
+user after a restore, a rolled-back restore and a failed rollback. The job tests use stand-in
+worker processes, as the capture tests do."""
+import gzip
+import hashlib
+import io
+import json
+import sqlite3
+import tarfile
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.core import module_registry
+from backend.core.jobs import maintenance_jobs
+from backend.core.resources import phone_reservations
+from backend.modules.phone_manager import hybrid_library, jobs, library
+from backend.modules.phone_manager import module as phone_manager_module  # noqa: F401 (registers it)
+from backend.modules.phone_manager.operations import restore as restore_op
+from backend.services import account_hold, android_devices, android_ownership
+from backend.services.adb_client import AdbError
+from backend.tests.test_phone_manager_capture import USB, FakePhone, fake_worker, no_progress, wait_finished
+
+PACKAGE = restore_op.PACKAGE
+CONTEXT = "u:object_r:app_data_file:s0:c512,c768"
+OLD = {"databases/old_db": b"old account", "shared_prefs/old.xml": b"<old/>"}
+NEW = {"databases/new_db": b"new account", "shared_prefs/new.xml": b"<new/>", "files/f/x.bin": b"\x00\x01"}
+
+
+def hybrid_archive(files: dict[str, bytes], *, prefix=f"data/data/{PACKAGE}/", extra=()) -> bytes:
+    raw = io.BytesIO()
+    with gzip.GzipFile(fileobj=raw, mode="wb") as gz, tarfile.open(fileobj=gz, mode="w|") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(prefix + name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        for name in extra:
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+    return raw.getvalue()
+
+
+def archive_files(path: Path) -> dict[str, bytes]:
+    with tarfile.open(path) as tar:
+        return {member.name[len(f"data/data/{PACKAGE}/"):]: tar.extractfile(member).read()
+                for member in tar if member.isfile()}
+
+
+class FilesPhone(FakePhone):
+    """FakePhone plus each user's Facebook files and the staging area, driven by the same shell
+    commands the restore sends."""
+
+    def __init__(self, files=None, **kwargs):
+        super().__init__(**kwargs)
+        self.fs: dict[int, dict[str, bytes]] = {11: dict(OLD if files is None else files), 10: {}, 12: {}}
+        self.remote: dict[str, bytes] = {}
+        self.fail_extract = 0          # the next N payload extractions fail
+        self.corrupt_after_extract = 0  # the next N extractions write a wrong byte
+        self.installed = {10, 11, 12}
+
+    @staticmethod
+    def _user(path: str) -> int:
+        return int(path.split("/")[3])
+
+    def package_installed(self, serial, user_id, package):
+        return user_id in self.installed
+
+    def pull(self, serial, remote, local, timeout=180):
+        assert self.root
+        Path(local).write_bytes(self.remote[remote])
+
+    def push(self, serial, local, remote, timeout=60):
+        self.calls.append(("push", remote))
+        self.remote[remote] = Path(local).read_bytes()
+
+    def shell(self, serial, *command, timeout=None):
+        text = " ".join(command)
+        if command[:3] == ("pm", "list", "packages"):
+            self.calls.append(("shell", text))
+            user = int(command[command.index("--user") + 1])
+            return f"package:{PACKAGE} uid:{user * 100000 + 10123}"
+        if command[:2] == ("stat", "-c"):
+            uid = self._user(command[-1]) * 100000 + 10123
+            return f"{uid} {uid}"
+        if command[:2] == ("ls", "-Zd"):
+            return f"{CONTEXT} {command[-1]}"
+        if command[0] == "sh":
+            path = text.split("test -d ")[1].split(" ")[0].strip("'")
+            user, top = self._user(path), path.rsplit("/", 1)[1]
+            return "yes" if any(name.startswith(top + "/") for name in self.fs[user]) else ""
+        if command[0] == "tar" and command[1] == "-cf":
+            self.calls.append(("snapshot", command[2]))
+            data_dir, tops = command[command.index("-C") + 1], command[command.index("-C") + 2:]
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w") as tar:
+                for name, data in sorted(self.fs[self._user(data_dir)].items()):
+                    if name.split("/")[0] in tops:
+                        info = tarfile.TarInfo(name)
+                        info.size = len(data)
+                        tar.addfile(info, io.BytesIO(data))
+            self.remote[command[2]] = buffer.getvalue()
+            return ""
+        if command[0] == "tar" and command[1] == "-xzf":
+            self.calls.append(("extract", command[2]))
+            if self.fail_extract:
+                self.fail_extract -= 1
+                raise AdbError("tar: write error: No space left on device")
+            user = self._user(command[-1])
+            with tarfile.open(fileobj=io.BytesIO(self.remote[command[2]])) as tar:
+                for member in tar:
+                    if member.isfile():
+                        self.fs[user][member.name] = tar.extractfile(member).read()
+            if self.corrupt_after_extract:
+                self.corrupt_after_extract -= 1
+                name = sorted(self.fs[user])[0]
+                self.fs[user][name] += b"!"
+            return ""
+        if command[0] == "sha256sum":
+            rows = []
+            for path in command[1:]:
+                if path in self.remote:
+                    data = self.remote[path]
+                else:
+                    user, name = self._user(path), path.split(f"/{PACKAGE}/", 1)[1]
+                    data = self.fs[user].get(name)
+                    if data is None:
+                        continue
+                rows.append(f"{hashlib.sha256(data).hexdigest()}  {path}")
+            return "\n".join(rows)
+        if command[:2] == ("rm", "-rf"):
+            self.calls.append(("shell", text))
+            path = command[2]
+            if path.startswith("/data/local/tmp/"):
+                self.remote = {key: value for key, value in self.remote.items() if not key.startswith(path)}
+                self.staged.discard(path)
+            else:
+                user, top = self._user(path), path.rsplit("/", 1)[1]
+                self.fs[user] = {name: data for name, data in self.fs[user].items() if not name.startswith(top + "/")}
+            return ""
+        if command[0] == "find" and "-print" in command:
+            return ""
+        if command[0] == "find" and "ls" in command:
+            return f"{CONTEXT} {command[1]}"
+        if command[0] in ("chown", "chcon", "find"):
+            return ""
+        return super().shell(serial, *command, timeout=timeout)
+
+
+def run_restore(phone, tmp_path, archive: bytes, user_id=11, **kwargs):
+    out = tmp_path / "job"
+    out.mkdir(exist_ok=True)
+    (out / restore_op.SOURCE_NAME).write_bytes(archive)
+    return out, restore_op.restore(phone, USB, user_id, out / restore_op.SOURCE_NAME, out, no_progress, **kwargs)
+
+
+# --- the worker's restore ----------------------------------------------------------------------------
+
+def test_a_restore_writes_the_backup_saves_the_old_data_and_puts_the_phone_back(tmp_path):
+    phone = FilesPhone()
+    out, restored = run_restore(phone, tmp_path, hybrid_archive(NEW), expected_user_serial=111)
+    assert phone.fs[11] == NEW
+    assert restored["files"] == 3 and restored["snapshot"] is True and restored["warnings"] == []
+    assert archive_files(out / restore_op.SNAPSHOT_NAME) == OLD  # the previous data, in Hybrid's format
+    assert restore_op.read_snapshot(out)["had_data"] is True
+    assert restore_op.read_state(out) == {"stage": "verified", "data_changed": True}
+    # Back as it was: 10 and 12 running, 12 on screen, 11 stopped again, ADB not root, nothing staged.
+    assert phone.running == {10, 12} and phone.current == 12 and not phone.root and not phone.remote
+    # The snapshot was taken before anything was removed, with every other user stopped.
+    first_rm = next(i for i, call in enumerate(phone.calls) if call[0] == "shell" and call[1].startswith("rm -rf /data/user/"))
+    snapshot = next(i for i, call in enumerate(phone.calls) if call[0] == "snapshot")
+    assert snapshot < first_rm and ("stop", 10) in phone.calls[:snapshot] and ("stop", 12) in phone.calls[:snapshot]
+
+
+def test_an_unsafe_backup_is_refused_before_the_phone_is_touched(tmp_path):
+    for bad in (hybrid_archive({"../escape": b"x"}), hybrid_archive({}, extra=["data/data/other.app/databases/x"]),
+                hybrid_archive({"lib/evil.so": b"x"}), b"not a gzip file", hybrid_archive({})):
+        phone = FilesPhone()
+        with pytest.raises(restore_op.RestoreFailed):
+            run_restore(phone, tmp_path, bad)
+        assert not any(call[0] in ("root", "stop", "switch") for call in phone.calls)
+        assert phone.fs[11] == OLD
+
+
+def test_a_bad_write_is_rolled_back_to_the_previous_data(tmp_path):
+    phone = FilesPhone()
+    phone.corrupt_after_extract = 1
+    with pytest.raises(restore_op.RestoreFailed, match="previous data was put back") as caught:
+        run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert not isinstance(caught.value, restore_op.RollbackFailed)
+    assert phone.fs[11] == OLD
+    assert restore_op.read_state(tmp_path / "job") == {"stage": "rolled-back", "data_changed": False}
+    assert phone.running == {10, 12} and not phone.root
+
+
+def test_a_failed_rollback_says_so_and_keeps_the_snapshot(tmp_path):
+    phone = FilesPhone()
+    phone.fail_extract = 2  # the restore and the rollback both fail to extract
+    with pytest.raises(restore_op.RollbackFailed, match="Keep Facebook closed"):
+        run_restore(phone, tmp_path, hybrid_archive(NEW))
+    out = tmp_path / "job"
+    assert restore_op.read_state(out)["stage"] == "rollback-failed"
+    assert archive_files(out / restore_op.SNAPSHOT_NAME) == OLD
+
+
+def test_a_failure_before_any_change_leaves_the_data_alone(tmp_path, monkeypatch):
+    phone = FilesPhone()
+    monkeypatch.setattr(phone, "push", lambda *args, **kwargs: (_ for _ in ()).throw(AdbError("push failed")))
+    with pytest.raises(AdbError):
+        run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert phone.fs[11] == OLD
+    assert restore_op.read_state(tmp_path / "job") == {"stage": "failed-before-change", "data_changed": False}
+    assert not any(call[0] == "extract" for call in phone.calls)
+
+
+def test_a_user_without_facebook_data_gets_the_backup_and_no_snapshot(tmp_path):
+    phone = FilesPhone(files={})
+    out, restored = run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert phone.fs[11] == NEW and restored["snapshot"] is False
+    assert restore_op.read_snapshot(out) == {"had_data": False, "user_id": 11, "user_serial": 111, "sha256": None, "size": 0}
+
+
+def test_rolling_back_a_user_that_had_no_data_empties_it_again(tmp_path):
+    phone = FilesPhone(files={})
+    phone.corrupt_after_extract = 1
+    with pytest.raises(restore_op.RestoreFailed, match="put back"):
+        run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert phone.fs[11] == {}
+
+
+def test_a_recreated_user_or_one_without_facebook_is_refused(tmp_path):
+    with pytest.raises(restore_op.RestoreFailed, match="created again"):
+        run_restore(FilesPhone(), tmp_path, hybrid_archive(NEW), expected_user_serial=999)
+    phone = FilesPhone()
+    phone.installed = {10, 12}
+    with pytest.raises(restore_op.RestoreFailed, match="not installed"):
+        run_restore(phone, tmp_path, hybrid_archive(NEW))
+    with pytest.raises(restore_op.RestoreFailed, match="main user"):
+        run_restore(FilesPhone(), tmp_path, hybrid_archive(NEW), user_id=0)
+
+
+def test_no_user_is_started_again_while_adb_stays_root(tmp_path):
+    phone = FilesPhone()
+    phone.root = True  # already root before the restore: left as found
+    _, restored = run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert phone.fs[11] == NEW
+    assert phone.running == set() and any("left stopped" in warning for warning in restored["warnings"])
+
+
+def test_the_worker_reports_failures_with_whether_data_changed(tmp_path):
+    phone = FilesPhone()
+    phone.fail_extract = 2
+    out = tmp_path / "job"
+    out.mkdir()
+    (out / restore_op.SOURCE_NAME).write_bytes(hybrid_archive(NEW))
+    assert restore_op.run_worker(["--serial", USB, "--user", "11", "--out", str(out)], client=phone) == 1
+    result = restore_op.read_result(out)
+    assert result["status"] == "failed" and result["rollback_failed"] is True and result["data_changed"] is True
+
+
+# --- the job around it -------------------------------------------------------------------------------
+
+def account_config(profile_id, user_id, name):
+    return {"id": profile_id, "name": name, "runtime": {"kind": android_devices.ANDROID_RUNTIME, "device_serial": USB,
+                                                       "android_user_id": user_id, "android_user_serial": 100 + user_id}}
+
+
+@pytest.fixture
+def phone(tmp_path, monkeypatch):
+    monkeypatch.setattr(android_devices, "DEVICES_FILE", tmp_path / "android_devices.json")
+    android_devices.DEVICES_FILE.write_text(json.dumps({"devices": {USB: {
+        "serial": USB, "aliases": [USB], "label": "Pixel",
+        "last_scan": {"users": [{"user_id": 10, "name": "u10", "user_serial": 110},
+                                {"user_id": 11, "name": "u11", "user_serial": 111}]}}}}))
+    monkeypatch.setattr(android_devices, "_switch_locks", {})
+    monkeypatch.setattr(android_devices, "PROFILES_DIR", tmp_path / "profiles")
+    for profile_id, user_id, name in (("acct11", 11, "Alice"),):
+        folder = tmp_path / "profiles" / profile_id
+        folder.mkdir(parents=True)
+        (folder / "config.json").write_text(json.dumps(account_config(profile_id, user_id, name)))
+    monkeypatch.setattr(android_ownership, "ensure_primary", lambda serial, client=None: None)
+    monkeypatch.setattr(hybrid_library, "hybrid_running", lambda: None)
+    maintenance_jobs.reset_for_tests(tmp_path / "maintenance_jobs.json")
+    library.reset_for_tests(tmp_path / "pm_backups")
+    yield FilesPhone()
+
+
+def own_backup(tmp_path, files, profile_id=None, profile_name=None, job_id="capture-1"):
+    archive = tmp_path / f"{job_id}.tar.gz"
+    archive.write_bytes(hybrid_archive(files))
+    return library.register(job_id, archive, {"phone": USB, "user_id": 11, "profile_id": profile_id,
+                                              "profile_name": profile_name})
+
+
+def restore_worker(*, result=None, snapshot: bytes | None = None, state=None, die=False):
+    """A stand-in restore worker: writes a snapshot, its state and (unless it dies) a result."""
+    return f"""
+import hashlib, json, os, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+snapshot = {snapshot!r}
+if snapshot is not None:
+    (out / "snapshot.tar.gz").write_bytes(snapshot)
+    (out / "snapshot.json").write_text(json.dumps({{"had_data": True, "user_id": 11, "user_serial": 111,
+        "sha256": hashlib.sha256(snapshot).hexdigest(), "size": len(snapshot)}}))
+(out / "state.json").write_text(json.dumps({state or {"stage": "verified", "data_changed": True}!r}))
+if {die!r}:
+    os._exit(9)
+(out / "result.json").write_text(json.dumps({result!r}))
+"""
+
+
+SNAPSHOT = hybrid_archive(OLD)
+RESTORED = {"status": "succeeded", "restored": {"user_id": 11, "user_serial": 111, "files": 3, "warnings": []}}
+
+
+def config_of(tmp_path, profile_id):
+    return json.loads((tmp_path / "profiles" / profile_id / "config.json").read_text())
+
+
+def test_restoring_another_identity_needs_confirmation_then_unlinks_and_holds_the_account(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, NEW, profile_id="someone-else", profile_name="Bob")
+    preview = jobs.restore_preview(USB, 11, "phone_manager", backup["id"])
+    assert preview["detaches_account"] and not preview["same_identity"] and preview["account"]["name"] == "Alice"
+    with pytest.raises(jobs.AdmissionRefused, match="Confirm"):
+        jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)
+    assert android_devices.job_on(USB) is None and maintenance_jobs.jobs() == []
+
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED, snapshot=SNAPSHOT)))
+    job = jobs.start_restore(USB, 11, "phone_manager", backup["id"], replace_account=True, client=phone)
+    assert android_devices.job_on(USB) == f"maintenance:restore:{job['id']}"
+    done = wait_finished(job["id"])
+    assert done["state"] == "succeeded" and done["result"]["detached_profile_id"] == "acct11"
+    # The old account: kept, unlinked from user 11, on hold, and no longer usable on the phone.
+    config = config_of(tmp_path, "acct11")
+    assert config["runtime"]["android_user_id"] is None and config["runtime"]["detached"]["android_user_id"] == 11
+    assert account_hold.on_hold(config) is not None
+    assert android_devices.detached_reason(config["runtime"]) and jobs.linked_account(USB, 11) is None
+    # The previous data is a "Before restore" backup, and the phone is free.
+    before = [item for item in library.listing() if item["kind"] == library.KIND_BEFORE_RESTORE]
+    assert len(before) == 1 and before[0]["id"] == done["result"]["snapshot_backup_id"]
+    assert archive_files(library.archive_path(before[0])) == OLD
+    assert android_devices.job_on(USB) is None
+    assert library.restores_for_phone(USB)[0]["detached_profile_id"] == "acct11"
+
+
+def test_restoring_the_accounts_own_backup_keeps_it_linked(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, NEW, profile_id="acct11", profile_name="Alice")
+    assert jobs.restore_preview(USB, 11, "phone_manager", backup["id"])["same_identity"]
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED, snapshot=SNAPSHOT)))
+    done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
+    assert done["state"] == "succeeded" and done["result"]["detached_profile_id"] is None
+    assert config_of(tmp_path, "acct11")["runtime"]["android_user_id"] == 11
+    assert account_hold.on_hold(config_of(tmp_path, "acct11")) is None
+
+
+def test_a_user_without_an_account_needs_no_confirmation(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, NEW)
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result={**RESTORED, "restored": {**RESTORED["restored"], "user_id": 10}})))
+    done = wait_finished(jobs.start_restore(USB, 10, "phone_manager", backup["id"], client=phone)["id"])
+    assert done["state"] == "succeeded" and done["result"]["snapshot_backup_id"] is None
+
+
+def test_an_interrupted_restore_files_the_snapshot_and_keeps_the_phone(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, NEW, profile_id="acct11")
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(
+        snapshot=SNAPSHOT, state={"stage": "restoring", "data_changed": True}, die=True)))
+    done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
+    assert done["state"] == "interrupted" and "part-written" in done["error"]
+    assert done["result"]["snapshot_backup_id"]
+    assert phone_reservations.holder(USB)["state"] == phone_reservations.INTERRUPTED
+    assert not android_devices.hold_for_job(USB, "post:e1")
+    assert config_of(tmp_path, "acct11")["runtime"]["android_user_id"] == 11  # nothing detached
+
+
+def test_a_failed_rollback_keeps_the_phone_held_and_a_rolled_back_one_frees_it(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, NEW, profile_id="acct11")
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(snapshot=SNAPSHOT, result={
+        "status": "failed", "error": "both failed", "rollback_failed": True, "data_changed": True})))
+    done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
+    assert done["state"] == "failed" and phone_reservations.holder(USB)["state"] == phone_reservations.INTERRUPTED
+    phone_reservations.clear_interrupted(USB)
+
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(snapshot=SNAPSHOT, result={
+        "status": "failed", "error": "put back", "rollback_failed": False, "data_changed": False})))
+    done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
+    assert done["state"] == "failed" and android_devices.job_on(USB) is None
+    assert config_of(tmp_path, "acct11")["runtime"]["android_user_id"] == 11
+
+
+def test_a_backup_whose_file_changed_is_refused_and_frees_the_phone(phone, tmp_path):
+    backup = own_backup(tmp_path, NEW)
+    library.archive_path(backup).write_bytes(b"tampered")
+    with pytest.raises(jobs.AdmissionRefused, match="checksum"):
+        jobs.start_restore(USB, 10, "phone_manager", backup["id"], client=phone)
+    assert android_devices.job_on(USB) is None
+    assert maintenance_jobs.jobs()[0]["state"] == "failed"
+
+
+def test_nothing_starts_while_hybrid_is_running(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, NEW)
+    monkeypatch.setattr(hybrid_library, "hybrid_running", lambda: 4242)
+    with pytest.raises(jobs.AdmissionRefused, match="Hybrid Phone Manager is running"):
+        jobs.start_restore(USB, 10, "phone_manager", backup["id"], client=phone)
+    with pytest.raises(jobs.AdmissionRefused, match="Hybrid Phone Manager is running"):
+        jobs.start_capture(USB, 10, client=phone)
+    assert android_devices.job_on(USB) is None
+
+
+def test_a_hybrid_backup_is_copied_read_only_and_counts_as_another_identity(phone, tmp_path, monkeypatch):
+    data = tmp_path / "hybrid"
+    folder = data / ".runtime" / "backup-library"
+    folder.mkdir(parents=True)
+    archive = hybrid_archive(NEW)
+    (folder / "b1.gz").write_bytes(archive)
+    db = sqlite3.connect(folder / "library.sqlite3")
+    db.executescript("""CREATE TABLE accounts (uid TEXT PRIMARY KEY, name TEXT, password TEXT, secret TEXT);
+                        CREATE TABLE backups (id TEXT PRIMARY KEY, sha256 TEXT, filename TEXT, size INTEGER,
+                                              collection TEXT, uploaded REAL, account_uid TEXT);""")
+    db.execute("INSERT INTO accounts VALUES ('6150', 'Carol', 'pw', '')")
+    db.execute("INSERT INTO backups VALUES ('b1', ?, 'carol.tar.gz', ?, 'c', 0, '6150')",
+               (hashlib.sha256(archive).hexdigest(), len(archive)))
+    db.commit()
+    db.close()
+    before = hashlib.sha256((folder / "library.sqlite3").read_bytes()).hexdigest()
+    monkeypatch.setattr(hybrid_library, "data_dir", lambda: data)
+
+    preview = jobs.restore_preview(USB, 11, "hybrid", "b1")
+    assert preview["backup"]["account_name"] == "Carol" and preview["detaches_account"]
+    assert "password" not in json.dumps(preview)
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED)))
+    job = jobs.start_restore(USB, 11, "hybrid", "b1", replace_account=True, client=phone)
+    wait_finished(job["id"])
+    assert (folder / "b1.gz").read_bytes() == archive
+    assert hashlib.sha256((folder / "library.sqlite3").read_bytes()).hexdigest() == before
+    assert library.restores_for_phone(USB)[0]["account_name"] == "Carol"
+
+
+def test_the_restore_routes(phone, tmp_path, monkeypatch):
+    app = FastAPI()
+    module_registry.include_modules(app)
+    client = TestClient(app)
+    backup = own_backup(tmp_path, NEW, profile_id="other")
+    url = f"/api/phone-manager/phones/{USB}/users/11"
+    preview = client.get(f"{url}/restore-preview", params={"source": "phone_manager", "backup_id": backup["id"]})
+    assert preview.status_code == 200 and preview.json()["detaches_account"]
+    assert client.get(f"{url}/restore-preview", params={"source": "phone_manager", "backup_id": "nope"}).status_code == 404
+    monkeypatch.setattr(jobs, "AdbClient", lambda: phone)
+    refused = client.post(f"{url}/restore", json={"source": "phone_manager", "backup_id": backup["id"]})
+    assert refused.status_code == 400 and "Confirm" in refused.json()["detail"]
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED)))
+    started = client.post(f"{url}/restore", json={"source": "phone_manager", "backup_id": backup["id"], "replace_account": True})
+    assert started.status_code == 200 and started.json()["operation"] == "restore"
+    wait_finished(started.json()["id"])
+    users = client.get(f"/api/phone-manager/phones/{USB}/identities").json()["users"]
+    user11 = next(user for user in users if user["user_id"] == 11)
+    assert user11["identity"]["source"] == "restore_here" and user11["account"] is None
+
+
+def test_a_detached_account_cannot_be_opened_or_cleaned(phone, tmp_path, monkeypatch):
+    from backend.services import android_clean, android_network
+    monkeypatch.setattr(android_network, "PROFILES_DIR", tmp_path / "profiles")
+    assert android_devices.detach_from_user("acct11", "restored over")
+    with pytest.raises(ValueError, match="restored over"):
+        android_network._account("acct11")
+    with pytest.raises(ValueError, match="restored over"):
+        android_clean._account("acct11")
+    assert not android_devices.detach_from_user("acct11", "again")  # already unlinked
+
+
+def test_after_a_restart_a_finished_restore_is_settled(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, NEW, profile_id="acct11")
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED, snapshot=SNAPSHOT)))
+    monkeypatch.setattr(jobs, "_watch_process", lambda job_id, proc: proc.wait())
+    job = jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)
+    deadline = time.monotonic() + 10
+    while phone_reservations.process_alive(maintenance_jobs.get(job["id"])["worker_pid"],
+                                           maintenance_jobs.get(job["id"])["worker_started"]):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    monkeypatch.setattr(phone_reservations, "RUN_ID", "next-run")
+    phone_reservations.reconcile()
+    assert jobs.reconcile() == []
+    assert maintenance_jobs.get(job["id"])["state"] == "succeeded" and android_devices.job_on(USB) is None

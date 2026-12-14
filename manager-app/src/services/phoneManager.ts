@@ -70,10 +70,17 @@ export interface LibraryListing {
 export interface RecordedIdentity {
   uid: string | null;
   name: string | null;
-  source: 'phone' | 'restore' | 'backup' | 'restore-failed';
+  /** `restore_here`: restored by Phone Manager; newer than anything Hybrid recorded for that user. */
+  source: 'phone' | 'restore' | 'backup' | 'restore-failed' | 'restore_here';
   /** Unix seconds. */
   recorded_at: number;
   binding_status: 'historical';
+  backup_filename?: string | null;
+}
+
+export interface LinkedAccount {
+  profile_id: string;
+  name: string;
 }
 
 export interface PhoneIdentityRow {
@@ -82,6 +89,8 @@ export interface PhoneIdentityRow {
   user_serial: number | null;
   seen_in_last_scan: boolean;
   identity: RecordedIdentity | null;
+  /** The automation account linked to this user, if any. */
+  account: LinkedAccount | null;
 }
 
 export interface PhoneIdentities {
@@ -122,9 +131,13 @@ export async function setLibraryLocation(dataDir: string | null): Promise<Librar
 /** A backup, restore or repair started from Phone Manager. Recorded before it starts; never restarted on its own. */
 export interface MaintenanceJob {
   id: string;
-  operation: 'capture';
+  operation: 'capture' | 'restore';
   title: string;
-  target: { phone: string; phone_label: string; user_id: number; user_name: string | null; profile_id: string | null; profile_name: string | null };
+  target: {
+    phone: string; phone_label: string; user_id: number; user_name: string | null; profile_id: string | null; profile_name: string | null;
+    /** Restore only. */
+    backup_filename?: string; account_name?: string | null; detach_profile_id?: string | null;
+  };
   /** `interrupted`: the worker stopped without an outcome; the phone stays held until freed on the Devices tab. */
   state: 'running' | 'succeeded' | 'failed' | 'interrupted';
   stage: string;
@@ -133,7 +146,19 @@ export interface MaintenanceJob {
   started_at: string | null;
   ended_at: string | null;
   error: string | null;
-  result: { backup_id: string; filename: string; size: number; warnings: string[] } | null;
+  result: CaptureResult | RestoreResult | null;
+}
+
+export interface CaptureResult { backup_id: string; filename: string; size: number; warnings: string[] }
+
+export interface RestoreResult {
+  /** The user's previous data, filed as a "Before restore" backup; null if it had none. */
+  snapshot_backup_id: string | null;
+  files?: number;
+  detached_profile_id?: string | null;
+  detached_profile_name?: string | null;
+  data_changed?: boolean;
+  warnings?: string[];
 }
 
 /** A backup captured by Phone Manager (Hybrid's library is listed separately). */
@@ -151,6 +176,24 @@ export interface OwnBackup {
   profile_id: string | null;
   profile_name: string | null;
   version: number;
+  /** `before_restore`: the user's data saved by a restore just before it wrote anything. */
+  kind: 'backup' | 'before_restore';
+  note: string | null;
+}
+
+export type BackupSource = 'phone_manager' | 'hybrid';
+
+export interface RestorePreview {
+  phone: string;
+  phone_label: string;
+  user_id: number;
+  user_name: string | null;
+  backup: { source: BackupSource; backup_id: string; filename: string; size: number; account_name: string | null; account_uid: string | null };
+  account: LinkedAccount | null;
+  /** The backup is a Phone Manager backup of the linked account itself. */
+  same_identity: boolean;
+  /** The linked account will be unlinked from the user and put on hold. */
+  detaches_account: boolean;
 }
 
 export const fetchJobs = () => get<MaintenanceJob[]>('/jobs', 'Could not load maintenance jobs');
@@ -160,5 +203,20 @@ export const fetchOwnBackups = () => get<OwnBackup[]>('/backups', 'Could not loa
 export async function startCapture(serial: string, userId: number): Promise<MaintenanceJob> {
   const res = await fetch(`${BASE()}/phones/${encodeURIComponent(serial)}/users/${userId}/backups`, { method: 'POST' });
   if (!res.ok) throw await apiError(res, 'Could not start the backup');
+  return res.json();
+}
+
+export const fetchRestorePreview = (serial: string, userId: number, source: BackupSource, backupId: string) =>
+  get<RestorePreview>(`/phones/${encodeURIComponent(serial)}/users/${userId}/restore-preview?` +
+    new URLSearchParams({ source, backup_id: backupId }).toString(), 'Could not check the restore');
+
+/** Starts restoring a backup into one Android user; its current data is saved first. */
+export async function startRestore(serial: string, userId: number, source: BackupSource, backupId: string,
+  replaceAccount: boolean): Promise<MaintenanceJob> {
+  const res = await fetch(`${BASE()}/phones/${encodeURIComponent(serial)}/users/${userId}/restore`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source, backup_id: backupId, replace_account: replaceAccount }),
+  });
+  if (!res.ok) throw await apiError(res, 'Could not start the restore');
   return res.json();
 }

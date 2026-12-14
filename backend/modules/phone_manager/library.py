@@ -34,7 +34,19 @@ MIGRATIONS = [
          user_name TEXT, user_serial INTEGER, profile_id TEXT, profile_name TEXT,
          job_id TEXT NOT NULL UNIQUE, version INTEGER NOT NULL);
        CREATE INDEX backups_phone_user ON backups(phone, user_id, created);""",
+    # A restore saves the user's data first as a "before_restore" backup, and records what it wrote.
+    """ALTER TABLE backups ADD COLUMN kind TEXT NOT NULL DEFAULT 'backup';
+       ALTER TABLE backups ADD COLUMN note TEXT;
+       CREATE TABLE restores (
+         job_id TEXT PRIMARY KEY, phone TEXT NOT NULL, user_id INTEGER NOT NULL, user_serial INTEGER,
+         source TEXT NOT NULL, backup_id TEXT NOT NULL, backup_filename TEXT,
+         account_uid TEXT, account_name TEXT, snapshot_backup_id TEXT,
+         detached_profile_id TEXT, finished REAL NOT NULL);
+       CREATE INDEX restores_phone_user ON restores(phone, user_id, finished);""",
 ]
+
+KIND_BACKUP = "backup"
+KIND_BEFORE_RESTORE = "before_restore"
 
 
 def _private_dir(path: Path) -> Path:
@@ -73,8 +85,10 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def register(job_id: str, archive: Path, origin: dict[str, Any]) -> dict[str, Any]:
-    """Files a staged capture; returns its record. A job already filed returns its existing record."""
+def register(job_id: str, archive: Path, origin: dict[str, Any], *, kind: str = KIND_BACKUP,
+             note: str | None = None) -> dict[str, Any]:
+    """Files a staged archive; returns its record. A job already filed returns its existing record.
+    A restore job files at most one archive: the snapshot taken before it changed anything."""
     with _lock:
         db = _connect()
         try:
@@ -84,14 +98,15 @@ def register(job_id: str, archive: Path, origin: dict[str, Any]) -> dict[str, An
             backup_id = uuid.uuid4().hex
             version = db.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM backups WHERE phone = ? AND user_id = ?",
                                  (origin["phone"], origin["user_id"])).fetchone()[0]
-            filename = f"facebook-user-{origin['user_id']}-v{version}-{backup_id[:8]}.tar.gz"
+            prefix = "before-restore" if kind == KIND_BEFORE_RESTORE else "facebook"
+            filename = f"{prefix}-user-{origin['user_id']}-v{version}-{backup_id[:8]}.tar.gz"
             destination = LIBRARY_DIR / f"{backup_id}.tar.gz"
             record = {"id": backup_id, "sha256": _sha256(archive), "filename": filename,
                       "size": archive.stat().st_size, "created": time.time(), "phone": origin["phone"],
                       "phone_label": origin.get("phone_label"), "user_id": origin["user_id"],
                       "user_name": origin.get("user_name"), "user_serial": origin.get("user_serial"),
                       "profile_id": origin.get("profile_id"), "profile_name": origin.get("profile_name"),
-                      "job_id": job_id, "version": version}
+                      "job_id": job_id, "version": version, "kind": kind, "note": note}
             archive.replace(destination)
             destination.chmod(0o600)
             try:
@@ -102,6 +117,42 @@ def register(job_id: str, archive: Path, origin: dict[str, Any]) -> dict[str, An
                 destination.replace(archive)  # back to staging, so a retry can file it
                 raise
             return record
+        finally:
+            db.close()
+
+
+def get(backup_id: str) -> dict[str, Any] | None:
+    with _lock:
+        db = _connect()
+        try:
+            row = db.execute("SELECT * FROM backups WHERE id = ?", (backup_id,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            db.close()
+
+
+def archive_path(backup: dict[str, Any]) -> Path:
+    return LIBRARY_DIR / f"{backup['id']}.tar.gz"
+
+
+def record_restore(entry: dict[str, Any]) -> None:
+    """What a finished restore wrote into which user. Idempotent per job."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                db.execute(f"INSERT OR IGNORE INTO restores ({', '.join(entry)}) VALUES ({', '.join('?' * len(entry))})",
+                           tuple(entry.values()))
+        finally:
+            db.close()
+
+
+def restores_for_phone(phone: str) -> list[dict[str, Any]]:
+    with _lock:
+        db = _connect()
+        try:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM restores WHERE phone = ? ORDER BY finished DESC", (phone,))]
         finally:
             db.close()
 

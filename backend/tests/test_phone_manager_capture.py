@@ -133,6 +133,7 @@ def phone(tmp_path, monkeypatch):
     monkeypatch.setattr(android_devices, "_switch_locks", {})
     monkeypatch.setattr(android_devices, "linked_profiles", lambda root=None: [])
     monkeypatch.setattr(android_ownership, "ensure_primary", lambda serial, client=None: None)
+    monkeypatch.setattr(jobs.hybrid_library, "hybrid_running", lambda: None)
     maintenance_jobs.reset_for_tests(tmp_path / "maintenance_jobs.json")
     library.reset_for_tests(tmp_path / "pm_backups")
     yield FakePhone()
@@ -201,7 +202,7 @@ def test_the_worker_reports_its_outcome_in_result_json(phone, tmp_path):
 
 def fake_worker(script: str):
     """A stand-in worker process running `script` with the staging folder as argv[1]."""
-    def spawn(phone_serial, user_id, staging):
+    def spawn(operation, phone_serial, user_id, staging, *extra):
         return subprocess.Popen([sys.executable, "-c", script, str(staging)], stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, start_new_session=True)
     return spawn

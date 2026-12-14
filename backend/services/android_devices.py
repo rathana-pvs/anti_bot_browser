@@ -75,6 +75,44 @@ def read_profile_runtime(profile_id: str, root: Path | None = None) -> dict | No
     return runtime if isinstance(runtime, dict) else None
 
 
+DETACHED_MESSAGE = ("This account's Android user was restored over with another Facebook identity, so the "
+                    "account has no phone user any more. It is kept on hold; the identity now on that user can be "
+                    "imported as a new account.")
+
+
+def detached_reason(runtime: dict | None) -> str | None:
+    """Why a phone account can't be used because a restore took its Android user, or None."""
+    if runtime and runtime.get("kind") == ANDROID_RUNTIME and runtime.get("detached"):
+        return DETACHED_MESSAGE
+    return None
+
+
+def detach_from_user(profile_id: str, reason: str) -> bool:
+    """A restore put another Facebook identity into this account's Android user. An account is one
+    identity, so it no longer has a phone user: it is unlinked (the user it had is kept in
+    `runtime.detached`) and put on hold. Nothing is deleted. False if it was not linked."""
+    from backend.services import account_hold
+    path = PROFILES_DIR / profile_id / "config.json"
+    with creation_lock():
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        runtime = config.get("runtime") or {}
+        if runtime.get("kind") != ANDROID_RUNTIME or runtime.get("android_user_id") is None:
+            return False
+        now = datetime.now(dt_timezone.utc)
+        runtime["detached"] = {"since": now.isoformat(), "reason": reason[:300],
+                               "android_user_id": runtime.get("android_user_id"),
+                               "android_user_serial": runtime.get("android_user_serial")}
+        runtime["android_user_id"] = None
+        runtime["android_user_serial"] = None
+        config["runtime"] = runtime
+        account_hold.hold(config, "Android user restored over with another identity", now)
+        atomic_write_json(path, config)
+    return True
+
+
 def is_android_profile(profile_id: str) -> bool:
     runtime = read_profile_runtime(profile_id)
     return bool(runtime and runtime.get("kind") == ANDROID_RUNTIME)
