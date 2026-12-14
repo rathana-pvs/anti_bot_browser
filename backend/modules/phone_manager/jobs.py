@@ -16,8 +16,7 @@ When the worker exits, its result.json decides the outcome:
 A restore is admitted the same way, and also refused while Hybrid's own server runs (two
 controllers must never drive one phone). Its source archive is copied into the job's folder and
 checked against its recorded checksum first; Hybrid's copy is only read. When its worker exits:
-- the snapshot of the user's previous data, if one was taken, is filed as a "Before restore" backup
-  whatever the outcome;
+- the worker waits for the backend to file its "Before restore" backup before it writes any data;
 - success: the restore is recorded and, when the backup is not the linked account's own, that
   account is unlinked from the user and put on hold; the phone is released;
 - a reported failure: released, unless putting the previous data back failed too: then, as with no
@@ -33,6 +32,7 @@ import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import psutil
@@ -40,7 +40,7 @@ import psutil
 from backend.config import AUTOMATION_PYTHON, AUTOMATION_RUNNER, ROOT_DIR
 from backend.core.jobs import maintenance_jobs
 from backend.core.resources import phone_reservations
-from backend.modules.phone_manager import hybrid_library, identities, library
+from backend.modules.phone_manager import hybrid_library, identities, identity_import, library
 from backend.modules.phone_manager.operations import capture as capture_op
 from backend.modules.phone_manager.operations import restore as restore_op
 from backend.services import android_devices
@@ -53,6 +53,7 @@ READ = "read"
 OPERATIONS = (CAPTURE, RESTORE, READ)
 SOURCES = ("phone_manager", "hybrid")
 WORKER = AUTOMATION_RUNNER.with_name("phone_manager_worker.py")
+CONTROLLER_LOCK = Path.home() / ".local" / "state" / "phone-manager" / "controller.lock"
 
 _finishing = threading.Lock()
 
@@ -113,13 +114,17 @@ def _admit(serial: str, user_id: int, client: AdbClient, verb: str) -> tuple[str
     except ValueError as exc:
         raise AdmissionRefused(str(exc)) from exc
     scanned = next((row for row in (record.get("last_scan") or {}).get("users") or [] if row.get("user_id") == user_id), {})
-    account = linked_account(phone, user_id)
+    if scanned.get("user_serial") is None:
+        raise AdmissionRefused(f"Scan the phone again to verify Android user {user_id} before continuing.")
+    account = linked_account(phone, user_id, scanned["user_serial"])
     return phone, record, scanned, account
 
 
-def linked_account(phone: str, user_id: int) -> dict | None:
+def linked_account(phone: str, user_id: int, user_serial: int | None) -> dict | None:
+    if user_serial is None:
+        return None
     return next((link for link in android_devices.linked_profiles()
-                 if link["runtime"].get("device_serial") == phone and link["runtime"].get("android_user_id") == user_id), None)
+                 if android_devices.matches_user(link["runtime"], phone, user_id, user_serial)), None)
 
 
 def start_capture(serial: str, user_id: int, client: AdbClient | None = None) -> dict[str, Any]:
@@ -127,12 +132,13 @@ def start_capture(serial: str, user_id: int, client: AdbClient | None = None) ->
     client = client or AdbClient()
     phone, record, scanned, account = _admit(serial, user_id, client, "backed up")
     target = {"phone": phone, "phone_label": record.get("label") or phone, "user_id": user_id,
-              "user_name": scanned.get("name"), "profile_id": account and account["profile_id"],
+              "user_name": scanned.get("name"), "user_serial": scanned["user_serial"],
+              "profile_id": account and account["profile_id"],
               "profile_name": account and account["name"]}
 
     job_id = maintenance_jobs.new_id()
     return _launch(job_id, CAPTURE, target, f"Back up user {user_id} on {target['phone_label']}",
-                   lambda staging: _spawn(CAPTURE, phone, user_id, staging))
+                   lambda staging: _spawn(CAPTURE, phone, user_id, staging, "--user-serial", str(scanned["user_serial"])))
 
 
 def _launch(job_id: str, operation: str, target: dict, title: str, spawn, prepare=None) -> dict[str, Any]:
@@ -143,58 +149,99 @@ def _launch(job_id: str, operation: str, target: dict, title: str, spawn, prepar
     acquired, current = android_devices.hold_for_maintenance(phone, holder, attempt_id=job_id)
     if not acquired:
         raise PhoneBusy(_busy_reason(current))
-    job = maintenance_jobs.create(MODULE, operation, target, title, job_id=job_id)
-    staging = library.staging_dir(job_id)
+    proc = None
     try:
+        job = maintenance_jobs.create(MODULE, operation, target, title, job_id=job_id)
+        staging = library.staging_dir(job_id)
         if prepare:
             prepare(staging)
         proc = spawn(staging)
+        # The worker waits on stdin. EOF before this authorization means it exits
+        # without touching the phone, even if the backend died just after spawn.
+        started = psutil.Process(proc.pid).create_time()
+        maintenance_jobs.update(job_id, worker_pid=proc.pid, worker_started=started,
+                                started_at=maintenance_jobs.now(), stage="started")
+        android_devices.attach_job_process(phone, holder, proc.pid)
+        _reply(proc, "start")
     except Exception as exc:
+        if proc is not None:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            if proc.stdout is not None:
+                proc.stdout.close()
+            proc.wait()
         reason = str(exc) if isinstance(exc, AdmissionRefused) else f"The worker could not start: {exc}"
         maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error=reason)
         library.discard_staging(job_id)
         phone_reservations.release(phone, holder)
         raise (exc if isinstance(exc, AdmissionRefused) else AdmissionRefused(reason)) from exc
-    try:
-        started = psutil.Process(proc.pid).create_time()
-    except psutil.Error:
-        started = None
-    android_devices.attach_job_process(phone, holder, proc.pid)
-    maintenance_jobs.update(job_id, worker_pid=proc.pid, worker_started=started,
-                            started_at=maintenance_jobs.now(), stage="started")
     threading.Thread(target=_watch_process, args=(job_id, proc), name=f"pm-{operation}-{job_id}", daemon=True).start()
     return maintenance_jobs.get(job_id) or job
 
 
 def _spawn(operation: str, phone: str, user_id: int, staging, *extra: str) -> subprocess.Popen:
     from backend.services.automation_service import automation_worker_env
-    return subprocess.Popen(
-        [str(AUTOMATION_PYTHON), "-u", str(WORKER), operation, "--serial", phone, "--user", str(user_id),
-         "--out", str(staging), *extra],
-        cwd=str(ROOT_DIR), env=automation_worker_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise AdmissionRefused("Phone Manager maintenance requires the controller lock provided on Linux.") from exc
+    CONTROLLER_LOCK.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with CONTROLLER_LOCK.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise PhoneBusy("Hybrid Phone Manager is controlling devices. Close it before starting maintenance.") from exc
+        # The worker inherits the locked descriptor. The backend closes only its
+        # copy, so a backend restart cannot release the running worker's lock.
+        return subprocess.Popen(
+            [str(AUTOMATION_PYTHON), "-u", str(WORKER), operation, "--serial", phone, "--user", str(user_id),
+             "--out", str(staging), *extra],
+            cwd=str(ROOT_DIR), env=automation_worker_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, start_new_session=True, pass_fds=(lock.fileno(),))
+
+
+def _reply(proc: subprocess.Popen, reply: str) -> None:
+    proc.stdin.write(reply + "\n")
+    proc.stdin.flush()
 
 
 def _watch_process(job_id: str, proc: subprocess.Popen) -> None:
     """Feeds the worker's progress to the job, then settles the job when it exits."""
-    for line in proc.stdout or []:
-        line = line.strip()
-        try:
-            event = json.loads(line) if line.startswith("{") else None
-        except ValueError:
-            event = None
-        if isinstance(event, dict) and event.get("event") == "progress":
-            maintenance_jobs.progress(job_id, str(event.get("stage")), event.get("message"))
-    proc.wait()
-    settle(job_id)
-
-
-def _watch_pid(job_id: str, pid: int) -> None:
-    """A worker from before a restart: no output to read, so wait for it to end."""
     try:
-        psutil.Process(pid).wait()
-    except psutil.Error:
-        pass
+        for line in proc.stdout or []:
+            line = line.strip()
+            try:
+                event = json.loads(line) if line.startswith("{") else None
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("event") == "progress":
+                maintenance_jobs.progress(job_id, str(event.get("stage")), event.get("message"))
+            elif event.get("event") == "snapshot-ready":
+                job = maintenance_jobs.get(job_id)
+                if job and job["operation"] == RESTORE:
+                    snapshot_id, error = _file_snapshot(job)
+                    _reply(proc, "snapshot-saved" if snapshot_id and not error else "snapshot-failed")
+    except BrokenPipeError:
+        pass  # The worker exited before it could receive the snapshot response.
+    finally:
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        if proc.stdout is not None:
+            proc.stdout.close()
+        proc.wait()
+        settle(job_id)
+
+
+def _watch_pid(job_id: str, pid: int, started: float | None) -> None:
+    """A worker from before a restart: no output to read, so wait for it to end."""
+    while phone_reservations.process_alive(pid, started):
+        time.sleep(0.5)
     settle(job_id)
 
 
@@ -217,23 +264,30 @@ def _settle_read(job: dict[str, Any]) -> dict[str, Any] | None:
     job_id, target = job["id"], job["target"]
     phone, holder = target["phone"], _holder(job_id, READ)
     result = capture_op.read_result(library.LIBRARY_DIR / "staging" / job_id)
-    library.discard_staging(job_id)
     if result is None:
         # ADB may still be root, or the user left started: keep the phone held for a look.
         phone_reservations.interrupt(phone, holder)
         return maintenance_jobs.finish(job_id, maintenance_jobs.INTERRUPTED,
                                        error="The read stopped without finishing. Check the phone, then free it on the Devices tab.")
-    phone_reservations.release(phone, holder, include_interrupted=True)
     if result.get("status") != "succeeded":
-        return maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error=result.get("error") or "The read failed.")
+        done = maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error=result.get("error") or "The read failed.")
+        phone_reservations.release(phone, holder, include_interrupted=True)
+        library.discard_staging(job_id)
+        return done
     found = result.get("identity") or {}
-    if found.get("user_id") != target["user_id"]:
-        return maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error="The worker read a different user than requested.")
+    if not _matches_result(target, found):
+        done = maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error="The worker read a different user than requested.")
+        phone_reservations.release(phone, holder, include_interrupted=True)
+        library.discard_staging(job_id)
+        return done
     identity = {"uid": found.get("uid"), "name": found.get("name")}
-    account_change = _learned(phone, {**target, "user_serial": found.get("user_serial")}, identity, library.READ, job_id)
-    return maintenance_jobs.finish(job_id, maintenance_jobs.SUCCEEDED, result={
+    account_change = _learned(phone, target, identity, library.READ, job_id)
+    done = maintenance_jobs.finish(job_id, maintenance_jobs.SUCCEEDED, result={
         "identity": identity, "facebook_installed": found.get("facebook_installed", True),
         "account_change": account_change, "warnings": found.get("warnings") or []})
+    phone_reservations.release(phone, holder, include_interrupted=True)
+    library.discard_staging(job_id)
+    return done
 
 
 # --- restore ------------------------------------------------------------------------------------------
@@ -288,22 +342,25 @@ def restore_preview(serial: str, user_id: int, source: str, backup_id: str) -> d
     scanned = next((row for row in (record.get("last_scan") or {}).get("users") or [] if row.get("user_id") == user_id), None)
     if scanned is None:
         raise AdmissionRefused(f"User {user_id} was not in the phone's last scan. Scan the phone first.")
+    if scanned.get("user_serial") is None:
+        raise AdmissionRefused(f"Scan the phone again to verify Android user {user_id} before continuing.")
     return {"phone": phone, "phone_label": record.get("label") or phone, "user_id": user_id,
+            "user_serial": scanned["user_serial"],
             "user_name": scanned.get("name"),
             "backup": {key: backup[key] for key in ("source", "backup_id", "filename", "size", "account_name",
                                                        "account_uid", "kind")},
-            **restore_effect(backup, linked_account(phone, user_id))}
+            **restore_effect(backup, linked_account(phone, user_id, scanned["user_serial"]))}
 
 
 def start_restore(serial: str, user_id: int, source: str, backup_id: str, *, replace_account: bool = False,
-                  client: AdbClient | None = None) -> dict[str, Any]:
+                  expected_user_serial: int | None = None, client: AdbClient | None = None) -> dict[str, Any]:
     """Admits and starts restoring a backup into one Android user; returns the job. When the user is
     linked to an account and the backup is not that account's own, `replace_account` must be set:
     the person confirmed that the account will be unlinked and put on hold."""
     client = client or AdbClient()
     phone, record, scanned, account = _admit(serial, user_id, client, "restored")
-    if not scanned:
-        raise AdmissionRefused(f"User {user_id} was not in the phone's last scan. Scan the phone first.")
+    if expected_user_serial is not None and scanned["user_serial"] != expected_user_serial:
+        raise AdmissionRefused("This Android user changed after the preview. Reopen the restore and confirm the current user.")
     backup = resolve_source(source, backup_id)
     if backup["size"] > capture_op.MAX_COMPRESSED:
         raise AdmissionRefused("That backup is larger than 128 MiB.")
@@ -344,7 +401,13 @@ def _learned(phone: str, target: dict, found: dict, how: str, job_id: str) -> di
     if not found.get("uid"):
         return None
     library.upsert_identity(found["uid"], found.get("name"), how)
-    return identities.apply_to_account(phone, target["user_id"], found["uid"])
+    return identities.apply_to_account(phone, target["user_id"], target.get("user_serial"), found["uid"])
+
+
+def _matches_result(target: dict, reported: dict) -> bool:
+    expected = target.get("user_serial")
+    return (reported.get("user_id") == target["user_id"]
+            and (expected is None or reported.get("user_serial") == expected))
 
 
 def settle(job_id: str) -> dict[str, Any] | None:
@@ -373,7 +436,7 @@ def _settle_capture(job: dict[str, Any]) -> dict[str, Any] | None:
                                        error="The backup stopped without finishing. Check the phone, then free it on the Devices tab.")
     if result.get("status") == "succeeded":
         reported = result.get("origin") or {}
-        if reported.get("user_id") != job["target"]["user_id"]:
+        if not _matches_result(job["target"], reported):
             library.discard_staging(job_id)
             phone_reservations.release(phone, holder, include_interrupted=True)
             return maintenance_jobs.finish(job_id, maintenance_jobs.FAILED,
@@ -399,6 +462,29 @@ def _settle_capture(job: dict[str, Any]) -> dict[str, Any] | None:
     return maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error=result.get("error") or "The backup failed.")
 
 
+def _file_snapshot(job: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Registers the verified rollback archive, preserving the staged link for the worker."""
+    job_id, target = job["id"], job["target"]
+    staging = library.LIBRARY_DIR / "staging" / job_id
+    snapshot = restore_op.read_snapshot(staging)
+    if not snapshot or not snapshot.get("had_data"):
+        return None, None
+    if not _matches_result(target, snapshot) or not snapshot.get("sha256"):
+        return None, "The previous data could not be filed because the snapshot did not match the verified Android user."
+    archive = staging / restore_op.SNAPSHOT_NAME
+    try:
+        before = identities.identity_in_archive(archive)
+        backup = library.register(
+            job_id, archive, {**target, "user_serial": snapshot.get("user_serial")},
+            kind=library.KIND_BEFORE_RESTORE, note=f"Before restoring {target.get('backup_filename')}",
+            identity_uid=before["uid"], preserve_source=True, expected_sha256=snapshot["sha256"])
+        if before["uid"]:
+            library.upsert_identity(before["uid"], before["name"], "capture")
+        return backup["id"], None
+    except Exception as exc:  # noqa: BLE001
+        return None, f"The previous data could not be filed; it stays in {staging}: {exc}"
+
+
 def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
     job_id, target = job["id"], job["target"]
     phone, holder = target["phone"], _holder(job_id, RESTORE)
@@ -406,22 +492,8 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
     result = restore_op.read_result(staging)
     state = restore_op.read_state(staging) or {}
 
-    # The user's previous data is filed first, whatever happened: it may be the only copy left.
-    snapshot_backup, snapshot_error = None, None
-    snapshot = restore_op.read_snapshot(staging)
-    if snapshot and snapshot.get("had_data"):
-        before = identities.identity_in_archive(staging / restore_op.SNAPSHOT_NAME)
-        try:
-            if before["uid"]:
-                library.upsert_identity(before["uid"], before["name"], "capture")
-            snapshot_backup = library.register(
-                job_id, staging / restore_op.SNAPSHOT_NAME,
-                {**target, "user_serial": snapshot.get("user_serial", target.get("user_serial"))},
-                kind=library.KIND_BEFORE_RESTORE, note=f"Before restoring {target.get('backup_filename')}",
-                identity_uid=before["uid"])
-        except Exception as exc:  # noqa: BLE001
-            snapshot_error = f"The previous data could not be filed; it stays in {staging}: {exc}"
-    snapshot_id = snapshot_backup and snapshot_backup["id"]
+    # Idempotent for the new workers and a recovery path for jobs from earlier versions.
+    snapshot_id, snapshot_error = _file_snapshot(job)
     written = identities.identity_in_archive(staging / restore_op.SOURCE_NAME)
     if not written["uid"] and target.get("account_uid"):
         written = {"uid": target["account_uid"], "name": target.get("account_name")}
@@ -448,16 +520,16 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
                             "Check the phone, then free it on the Devices tab.")
     if result.get("status") == "succeeded":
         restored = result.get("restored") or {}
-        if restored.get("user_id") != target["user_id"]:
+        if not _matches_result(target, restored):
             return finish(maintenance_jobs.FAILED, keep_held=True,
                           error="The worker reported restoring a different user than requested. Check the phone.")
         detached = False
-        if target.get("detach_profile_id"):
+        if target.get("detach_profile_id") and target.get("user_serial") is not None:
             detached = android_devices.detach_from_user(
                 target["detach_profile_id"],
-                f"User {target['user_id']} on {target['phone_label']} was restored from {target.get('backup_filename')}")
-        account_change = _learned(phone, {**target, "user_serial": restored.get("user_serial")}, written,
-                                  library.RESTORED, job_id)
+                f"User {target['user_id']} on {target['phone_label']} was restored from {target.get('backup_filename')}",
+                binding=(phone, target["user_id"], target["user_serial"]))
+        account_change = _learned(phone, target, written, library.RESTORED, job_id)
         library.record_restore({
             "job_id": job_id, "phone": phone, "user_id": target["user_id"], "user_serial": restored.get("user_serial"),
             "source": target["source"], "backup_id": target["backup_id"], "backup_filename": target.get("backup_filename"),
@@ -479,11 +551,21 @@ def reconcile() -> list[str]:
     job IDs still running."""
     waiting = []
     for job in maintenance_jobs.running():
-        if job["operation"] not in OPERATIONS or job["module"] != MODULE:
+        if job["module"] != MODULE:
             continue
-        if job.get("worker_pid") and phone_reservations.process_alive(job["worker_pid"], job.get("worker_started")):
+        if job["operation"] == identity_import.OPERATION:
+            identity_import.reconcile(job["id"])
+            continue
+        if job["operation"] not in OPERATIONS:
+            continue
+        target = job["target"]
+        reservation = phone_reservations.holder(target["phone"]) or {}
+        worker = (job.get("worker_pid"), job.get("worker_started"))
+        if reservation.get("holder") == _holder(job["id"], job["operation"]) and reservation.get("pid") is not None:
+            worker = (reservation["pid"], reservation.get("pid_started"))
+        if phone_reservations.process_alive(*worker):
             waiting.append(job["id"])
-            threading.Thread(target=_watch_pid, args=(job["id"], job["worker_pid"]),
+            threading.Thread(target=_watch_pid, args=(job["id"], *worker),
                              name=f"pm-{job['operation']}-{job['id']}", daemon=True).start()
         else:
             settle(job["id"])

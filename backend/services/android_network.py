@@ -166,6 +166,9 @@ def open_account(profile_id: str, job: bool = False, progress: Callable[[str], N
     stopped: list[int] = []
     zone_set = None
     with android_devices.phone_lock(serial, job=job):
+        expected_serial = runtime.get("android_user_serial")
+        if expected_serial is None or client.user_serials(serial).get(user_id) != expected_serial:
+            raise DeviceNotFound("This account's Android user could not be verified. Scan the phone and review the account binding.")
         # The phone's switcher may have been turned back on in Settings; opening hides it again.
         if android_devices.switch_from_app_only(serial) and client.user_switcher_enabled(serial) is not False:
             client.set_user_switcher(serial, False)

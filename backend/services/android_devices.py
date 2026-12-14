@@ -113,12 +113,20 @@ def identity_owner(uid: str, except_profile: str | None = None) -> dict | None:
     return None
 
 
-def _update_account(profile_id: str, change) -> bool:
+def matches_user(runtime: dict, phone: str, user_id: int, user_serial: int | None) -> bool:
+    return (user_serial is not None and runtime.get("android_user_serial") == user_serial
+            and runtime.get("android_user_id") == user_id
+            and canonical_serial(runtime.get("device_serial")) == canonical_serial(phone))
+
+
+def _update_account(profile_id: str, change, *, binding: tuple[str, int, int] | None = None) -> bool:
     path = PROFILES_DIR / profile_id / "config.json"
     with creation_lock():
         try:
             config = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            return False
+        if binding is not None and not matches_user(config.get("runtime") or {}, *binding):
             return False
         if change(config) is False:
             return False
@@ -126,17 +134,17 @@ def _update_account(profile_id: str, change) -> bool:
     return True
 
 
-def set_facebook_uid(profile_id: str, uid: str) -> bool:
+def set_facebook_uid(profile_id: str, uid: str, *, binding: tuple[str, int, int] | None = None) -> bool:
     """Records which Facebook identity the account is. Only ever set once: an account is one identity."""
     def change(config):
         account = config.setdefault("account", {})
         if account.get("facebook_uid"):
             return False
         account["facebook_uid"] = uid
-    return _update_account(profile_id, change)
+    return _update_account(profile_id, change, binding=binding)
 
 
-def hold_account(profile_id: str, note: str) -> bool:
+def hold_account(profile_id: str, note: str, *, binding: tuple[str, int, int] | None = None) -> bool:
     """Puts the account on hold (nothing automatic runs for it) with the reason."""
     from backend.services import account_hold
 
@@ -144,10 +152,10 @@ def hold_account(profile_id: str, note: str) -> bool:
         if account_hold.on_hold(config):
             return False
         account_hold.hold(config, note, datetime.now(dt_timezone.utc))
-    return _update_account(profile_id, change)
+    return _update_account(profile_id, change, binding=binding)
 
 
-def detach_from_user(profile_id: str, reason: str) -> bool:
+def detach_from_user(profile_id: str, reason: str, *, binding: tuple[str, int, int] | None = None) -> bool:
     """A restore put another Facebook identity into this account's Android user. An account is one
     identity, so it no longer has a phone user: it is unlinked (the user it had is kept in
     `runtime.detached`) and put on hold. Nothing is deleted. False if it was not linked."""
@@ -160,6 +168,8 @@ def detach_from_user(profile_id: str, reason: str) -> bool:
             return False
         runtime = config.get("runtime") or {}
         if runtime.get("kind") != ANDROID_RUNTIME or runtime.get("android_user_id") is None:
+            return False
+        if binding is not None and not matches_user(runtime, *binding):
             return False
         now = datetime.now(dt_timezone.utc)
         runtime["detached"] = {"since": now.isoformat(), "reason": reason[:300],
@@ -331,7 +341,7 @@ def list_devices() -> dict:
         entry.setdefault("primary_name", saved.get("primary_name"))
         entry.pop("pin", None)
         entry["pin_set"] = bool(saved.get("pin"))
-        devices.append(entry)
+        devices.append(with_facebook_identities(entry))
     return {"adb_available": adb_error is None, "adb_error": adb_error, "devices": devices}
 
 
@@ -462,7 +472,76 @@ def _scan(serial: str, full: bool) -> dict:
         _save_store(store)
     result = {**saved, "state": live["state"], "connection": live["connection"], "pin_set": bool(saved.get("pin"))}
     result.pop("pin", None)
-    return result
+    return with_facebook_identities(result)
+
+
+def with_facebook_identities(device: dict) -> dict:
+    """The device with each scanned user's last Facebook identity from Phone Manager (who a read,
+    backup or restore found logged in): `facebook_identity` is {uid, name, how, at}, uid None when
+    no account was logged in, or None when Phone Manager never looked. Nothing is read from the phone."""
+    scan = device.get("last_scan")
+    if not isinstance(scan, dict) or not scan.get("users"):
+        return device
+    try:
+        from backend.modules.phone_manager import library as phone_library
+        holders = phone_library.current_holders()
+    except Exception as exc:
+        print(f"[Android] Could not read Phone Manager identities: {exc}")
+        return device
+    serial = canonical_serial(device.get("serial") or "")
+    found: dict[tuple[int, int | None], dict] = {}
+    for held in holders:
+        if canonical_serial(held.get("phone") or "") != serial:
+            continue
+        key = (held["user_id"], held.get("user_serial"))
+        if key not in found or (held.get("at") or 0) > (found[key].get("at") or 0):
+            found[key] = held
+    admin_of, page_names = _page_admins()
+    users = []
+    for user in scan["users"]:
+        held = found.get((user.get("user_id"), user.get("user_serial")))
+        if held is None and user.get("user_serial") is None:
+            held = next((row for (user_id, _), row in found.items() if user_id == user.get("user_id")), None)
+        identity = {key: held.get(key) for key in ("uid", "name", "how", "at")} if held else None
+        # The Pages this user's Facebook account belongs to: the linked account's working Page, and
+        # every Page Page Manager lists its identity (or the linked account's) as an admin of.
+        account = _account_of(user.get("profile_id"))
+        working = account.get("page_id") if isinstance(account.get("page_id"), str) else None
+        uids = {uid for uid in ((identity or {}).get("uid"), account.get("facebook_uid")) if isinstance(uid, str)}
+        page_ids = ([working] if working else []) + sorted(
+            {page_id for uid in uids for page_id in admin_of.get(uid, ())} - {working}, key=lambda page_id: page_names.get(page_id, page_id))
+        users.append({**user, "facebook_identity": identity,
+                      "facebook_pages": [{"page_id": page_id, "name": page_names.get(page_id), "working": page_id == working}
+                                         for page_id in page_ids]})
+    return {**device, "last_scan": {**scan, "users": users}}
+
+
+def _page_admins() -> tuple[dict[str, set[str]], dict[str, str]]:
+    """From Page Manager: the Pages each UID is a (not removed) admin of, and every Page's name."""
+    try:
+        from backend.modules.page_manager import library as page_library
+        admin_of: dict[str, set[str]] = {}
+        names: dict[str, str] = {}
+        for page in page_library.pages():
+            names[page["page_id"]] = page["name"]
+            for row in page["admin_rows"]:
+                if not row.get("removed_at"):
+                    admin_of.setdefault(row["uid"], set()).add(page["page_id"])
+        return admin_of, names
+    except Exception as exc:
+        print(f"[Android] Could not read Page Manager: {exc}")
+        return {}, {}
+
+
+def _account_of(profile_id: str | None) -> dict:
+    if not profile_id or "/" in profile_id or "\\" in profile_id or profile_id.startswith("."):
+        return {}
+    try:
+        config = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    account = config.get("account") if isinstance(config, dict) else None
+    return account if isinstance(account, dict) else {}
 
 
 def forget_saved_agent(serial: str, user_id: int) -> None:

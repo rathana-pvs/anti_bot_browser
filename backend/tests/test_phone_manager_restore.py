@@ -24,7 +24,7 @@ from backend.modules.phone_manager import module as phone_manager_module  # noqa
 from backend.modules.phone_manager.operations import restore as restore_op
 from backend.services import account_hold, android_devices, android_ownership
 from backend.services.adb_client import AdbError
-from backend.tests.test_phone_manager_capture import USB, FakePhone, fake_worker, no_progress, wait_finished
+from backend.tests.test_phone_manager_capture import USB, FakePhone, as_the_phone_parses, fake_worker, no_progress, wait_finished
 
 PACKAGE = restore_op.PACKAGE
 CONTEXT = "u:object_r:app_data_file:s0:c512,c768"
@@ -80,6 +80,7 @@ class FilesPhone(FakePhone):
         self.remote[remote] = Path(local).read_bytes()
 
     def shell(self, serial, *command, timeout=None):
+        command = as_the_phone_parses(command)
         text = " ".join(command)
         if command[:3] == ("pm", "list", "packages"):
             self.calls.append(("shell", text))
@@ -90,8 +91,11 @@ class FilesPhone(FakePhone):
             return f"{uid} {uid}"
         if command[:2] == ("ls", "-Zd"):
             return f"{CONTEXT} {command[-1]}"
-        if command[0] == "sh":
-            path = text.split("test -d ")[1].split(" ")[0].strip("'")
+        if command[0] == "sh":  # only the script after -c runs
+            script = command[2] if len(command) > 2 else ""
+            if "test -d " not in script:
+                return ""
+            path = script.split("test -d ")[1].split(" ")[0].strip("'")
             user, top = self._user(path), path.rsplit("/", 1)[1]
             return "yes" if any(name.startswith(top + "/") for name in self.fs[user]) else ""
         if command[0] == "tar" and command[1] == "-cf":
@@ -175,6 +179,19 @@ def test_a_restore_writes_the_backup_saves_the_old_data_and_puts_the_phone_back(
     first_rm = next(i for i, call in enumerate(phone.calls) if call[0] == "shell" and call[1].startswith("rm -rf /data/user/"))
     snapshot = next(i for i, call in enumerate(phone.calls) if call[0] == "snapshot")
     assert snapshot < first_rm and ("stop", 10) in phone.calls[:snapshot] and ("stop", 12) in phone.calls[:snapshot]
+
+
+def test_a_failed_snapshot_registration_blocks_every_device_write(tmp_path):
+    phone = FilesPhone()
+
+    def refuse_snapshot():
+        assert phone.fs[11] == OLD
+        raise restore_op.RestoreFailed("The backup library could not save the snapshot.")
+
+    with pytest.raises(restore_op.RestoreFailed, match="could not save the snapshot"):
+        run_restore(phone, tmp_path, hybrid_archive(NEW), expected_user_serial=111, save_snapshot=refuse_snapshot)
+    assert phone.fs[11] == OLD and not phone.root and not phone.remote
+    assert not any(call[0] == "shell" and call[1].startswith("rm -rf /data/user/") for call in phone.calls)
 
 
 def test_an_unsafe_backup_is_refused_before_the_phone_is_touched(tmp_path):
@@ -303,7 +320,7 @@ def own_backup(tmp_path, files, profile_id=None, profile_name=None, job_id="capt
                                               "profile_name": profile_name})
 
 
-def restore_worker(*, result=None, snapshot: bytes | None = None, state=None, die=False):
+def restore_worker(*, result=None, snapshot: bytes | None = None, state=None, die=False, wait_for_snapshot=False):
     """A stand-in restore worker: writes a snapshot, its state and (unless it dies) a result."""
     return f"""
 import hashlib, json, os, sys
@@ -314,6 +331,13 @@ if snapshot is not None:
     (out / "snapshot.tar.gz").write_bytes(snapshot)
     (out / "snapshot.json").write_text(json.dumps({{"had_data": True, "user_id": 11, "user_serial": 111,
         "sha256": hashlib.sha256(snapshot).hexdigest(), "size": len(snapshot)}}))
+if {wait_for_snapshot!r}:
+    print(json.dumps({{"event": "snapshot-ready"}}), flush=True)
+    assert sys.stdin.readline() == "snapshot-saved\\n"
+    with __import__("sqlite3").connect(out.parent.parent / "library.sqlite3") as db:
+        backup_id, = db.execute("SELECT id FROM backups WHERE job_id = ?", (out.name,)).fetchone()
+    assert (out.parent.parent / (backup_id + ".tar.gz")).read_bytes() == snapshot
+    assert (out / "snapshot.tar.gz").read_bytes() == snapshot
 (out / "state.json").write_text(json.dumps({state or {"stage": "verified", "data_changed": True}!r}))
 if {die!r}:
     os._exit(9)
@@ -346,7 +370,7 @@ def test_restoring_another_identity_needs_confirmation_then_unlinks_and_holds_th
     config = config_of(tmp_path, "acct11")
     assert config["runtime"]["android_user_id"] is None and config["runtime"]["detached"]["android_user_id"] == 11
     assert account_hold.on_hold(config) is not None
-    assert android_devices.detached_reason(config["runtime"]) and jobs.linked_account(USB, 11) is None
+    assert android_devices.detached_reason(config["runtime"]) and jobs.linked_account(USB, 11, 111) is None
     # The previous data is a "Before restore" backup, and the phone is free.
     before = [item for item in library.listing() if item["kind"] == library.KIND_BEFORE_RESTORE]
     assert len(before) == 1 and before[0]["id"] == done["result"]["snapshot_backup_id"]
@@ -372,9 +396,21 @@ def test_restoring_the_accounts_own_backup_keeps_it_linked(phone, tmp_path, monk
 
 def test_a_user_without_an_account_needs_no_confirmation(phone, tmp_path, monkeypatch):
     backup = own_backup(tmp_path, NEW)
-    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result={**RESTORED, "restored": {**RESTORED["restored"], "user_id": 10}})))
+    restored = {**RESTORED["restored"], "user_id": 10, "user_serial": 110}
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result={**RESTORED, "restored": restored})))
     done = wait_finished(jobs.start_restore(USB, 10, "phone_manager", backup["id"], client=phone)["id"])
     assert done["state"] == "succeeded" and done["result"]["snapshot_backup_id"] is None
+
+
+def test_restore_worker_is_authorized_only_after_snapshot_is_registered(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, ALICE_FILES)
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(
+        result=RESTORED, snapshot=SNAPSHOT, wait_for_snapshot=True)))
+    done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
+    assert done["state"] == "succeeded"
+    snapshot = library.get(done["result"]["snapshot_backup_id"])
+    assert snapshot["kind"] == library.KIND_BEFORE_RESTORE
+    assert archive_files(library.archive_path(snapshot)) == OLD
 
 
 def test_an_interrupted_restore_files_the_snapshot_and_keeps_the_phone(phone, tmp_path, monkeypatch):
@@ -462,10 +498,13 @@ def test_the_restore_routes(phone, tmp_path, monkeypatch):
     assert preview.status_code == 200 and preview.json()["detaches_account"]
     assert client.get(f"{url}/restore-preview", params={"source": "phone_manager", "backup_id": "nope"}).status_code == 404
     monkeypatch.setattr(jobs, "AdbClient", lambda: phone)
-    refused = client.post(f"{url}/restore", json={"source": "phone_manager", "backup_id": backup["id"]})
+    body = {"source": "phone_manager", "backup_id": backup["id"], "user_serial": preview.json()["user_serial"]}
+    stale = client.post(f"{url}/restore", json={**body, "user_serial": 999, "replace_account": True})
+    assert stale.status_code == 400 and "changed after the preview" in stale.json()["detail"]
+    refused = client.post(f"{url}/restore", json=body)
     assert refused.status_code == 400 and "Confirm" in refused.json()["detail"]
     monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED)))
-    started = client.post(f"{url}/restore", json={"source": "phone_manager", "backup_id": backup["id"], "replace_account": True})
+    started = client.post(f"{url}/restore", json={**body, "replace_account": True})
     assert started.status_code == 200 and started.json()["operation"] == "restore"
     wait_finished(started.json()["id"])
     users = client.get(f"/api/phone-manager/phones/{USB}/identities").json()["users"]

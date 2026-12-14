@@ -182,3 +182,12 @@ def test_clearing_needs_an_interrupted_reservation(phone, monkeypatch):
     restart_backend(monkeypatch)
     assert client.post(f"/api/phone-manager/reservations/{WIFI}/clear").json()["state"] == "interrupted"
     assert phone_reservations.reservations() == []
+
+
+def test_interrupted_reservation_cannot_be_cleared_while_its_worker_is_alive(phone):
+    assert hold_maintenance(USB)[0]
+    phone_reservations.attach_process(USB, "maintenance:test", os.getpid())
+    assert phone_reservations.interrupt(USB, "maintenance:test")
+    with pytest.raises(phone_reservations.ReservationError, match="worker is still running"):
+        phone_reservations.clear_interrupted(WIFI)
+    assert phone_reservations.holder(USB)["holder"] == "maintenance:test"

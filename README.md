@@ -684,3 +684,42 @@ automatically published articles, optional unique 10–30 word hooks, and one sa
 comment link per account. Upload the website JSON once in **Settings → Websites**,
 then select the saved website in the composer. Review the article and captions,
 then post or schedule. See [Website connections](docs/WEBSITE_CONNECTIONS.md).
+
+## Pixel boot image library
+
+**Phone Manager → Pixel images** lists original and Magisk-patched image pairs
+stored privately under the runtime's `data/phone_manager/pixel_images/` directory.
+The library supports Pixel 6 (`oriole`), 6 Pro (`raven`), 7 (`panther`), 7 Pro
+(`cheetah`) and 8 Pro (`husky`). Each pair records its exact build ID, partition,
+image sizes and SHA-256 checksums. Identical imports are deduplicated; copies in
+the library do not depend on the original download files remaining in place.
+
+Choose a connected phone and **Check model and build** to read its live Google
+firmware fingerprint and build ID. A matching pair must have intact checksums
+and match both the device codename and exact build. Changing the phone or
+refreshing clears the previous check. Matching uses the shared phone reservation
+and waits for existing maintenance or automation to finish before a new check.
+Imported patches retain an unverified device-of-origin status. This screen
+provides storage and compatibility checks; it does not flash images or install
+or remove Magisk.
+
+To import additional pairs, make a JSON array containing records such as:
+
+```json
+[
+  {
+    "product": "cheetah",
+    "build_id": "CP4A.261205.008.B2",
+    "partition": "init_boot",
+    "original": "/absolute/path/to/original.img",
+    "patched": "/absolute/path/to/magisk-patched.img"
+  }
+]
+```
+
+Run `automation/venv/bin/python scripts/import_pixel_images.py /path/to/pairs.json`
+from the source checkout. Set `AUTOMAT_FB_ROOT` to the desktop runtime directory
+when importing for the native app. Pixel 6/6 Pro imports accept `boot` or
+`vendor_boot`; the other supported models accept `init_boot`. The importer
+checks image headers against the selected partition. Model and build labels
+still need trustworthy source evidence; headers alone cannot establish them.

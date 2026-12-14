@@ -33,7 +33,7 @@ import tarfile
 import tempfile
 import zlib
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from backend.modules.phone_manager.operations import capture as capture_op
 from backend.modules.phone_manager.operations.capture import (
@@ -254,7 +254,7 @@ def _write_data(client: AdbClient, serial: str, user_id: int, uid: int, context:
 
 
 def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir: Path, progress: Progress,
-            *, expected_user_serial: int | None = None) -> dict[str, Any]:
+            *, expected_user_serial: int | None = None, save_snapshot: Callable[[], None] | None = None) -> dict[str, Any]:
     """Restores `source` into user `user_id`. Returns what was restored and any warnings about
     putting the phone back; raises RestoreFailed (RollbackFailed) otherwise."""
     if not isinstance(user_id, int) or user_id < 1:
@@ -306,6 +306,8 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
                     "had_data": had_data, "user_id": user_id, "user_serial": user_serial,
                     "sha256": _sha256(snapshot) if had_data else None,
                     "size": snapshot.stat().st_size if had_data else 0})
+                if had_data and save_snapshot is not None:
+                    save_snapshot()
                 _stage(out_dir, "snapshot-saved")
 
                 client.shell(serial, "mkdir", "-m", "700", remote)
@@ -313,6 +315,8 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
 
                 def about_to_change():
                     nonlocal changed
+                    if user_serial is None or client.user_serials(serial).get(user_id) != user_serial:
+                        raise RestoreFailed(f"Android user {user_id} could no longer be verified. The restore did not write any data.")
                     _stage(out_dir, "restoring", data_changed=True)
                     changed = True
 
@@ -363,7 +367,8 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
 
 # --- worker process ---------------------------------------------------------------------------------
 
-def run_worker(argv: list[str] | None = None, client: AdbClient | None = None) -> int:
+def run_worker(argv: list[str] | None = None, client: AdbClient | None = None, *,
+               save_snapshot: Callable[[], None] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Phone Manager restore worker")
     parser.add_argument("--serial", required=True)
     parser.add_argument("--user", type=int, required=True)
@@ -388,7 +393,7 @@ def run_worker(argv: list[str] | None = None, client: AdbClient | None = None) -
 
     try:
         restored = restore(client or AdbClient(), args.serial, args.user, out_dir / SOURCE_NAME, out_dir, progress,
-                           expected_user_serial=args.user_serial)
+                           expected_user_serial=args.user_serial, save_snapshot=save_snapshot)
         write_result(out_dir, {"status": "succeeded", "restored": restored})
         return 0
     except RollbackFailed as exc:

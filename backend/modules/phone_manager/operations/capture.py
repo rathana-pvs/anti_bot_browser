@@ -170,8 +170,9 @@ def copy_out(client: AdbClient, serial: str, user_id: int, work: Path, archive: 
         raise CaptureFailed("Not enough free space on the phone to stage the backup.")
     client.shell(serial, "am", "force-stop", "--user", str(user_id), PACKAGE)
     client.shell(serial, "sync")
+    # One quoted argument: `adb shell` joins its arguments with spaces (see identities.phone_reader).
     present = [name for name in TOPS if client.shell(
-        serial, "sh", "-c", f"test -d {shlex.quote(data_dir + '/' + name)} && echo yes || true").strip() == "yes"]
+        serial, "sh -c " + shlex.quote(f"test -d {shlex.quote(data_dir + '/' + name)} && echo yes || true")).strip() == "yes"]
     if not present:
         if allow_empty:
             return False
@@ -198,7 +199,8 @@ def copy_out(client: AdbClient, serial: str, user_id: int, work: Path, archive: 
     return True
 
 
-def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progress: Progress) -> dict[str, Any]:
+def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progress: Progress, *,
+            expected_user_serial: int | None = None) -> dict[str, Any]:
     """Captures user `user_id`'s Facebook data into `out_dir/backup.tar.gz`; returns what was captured
     and any warnings about putting the phone back."""
     if not isinstance(user_id, int) or user_id < 1:
@@ -207,11 +209,13 @@ def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progres
     users = {user.user_id: user for user in client.users(serial)}
     if user_id not in users:
         raise CaptureFailed(f"User {user_id} no longer exists on the phone.")
+    user_serial = client.user_serials(serial).get(user_id)
+    if expected_user_serial is not None and user_serial != expected_user_serial:
+        raise CaptureFailed(f"User {user_id} changed since the phone was scanned. Scan the phone again.")
     if not client.package_installed(serial, user_id, PACKAGE):
         raise CaptureFailed("Facebook is not installed for this user.")
     was_current = client.current_user(serial)
     was_running = _running_users(client, serial)
-    user_serial = client.user_serials(serial).get(user_id)
     warnings: list[str] = []
     archive = out_dir / ARCHIVE_NAME
 
@@ -309,6 +313,7 @@ def run_worker(argv: list[str] | None = None, client: AdbClient | None = None) -
     parser.add_argument("--serial", required=True)
     parser.add_argument("--user", type=int, required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--user-serial", type=int)
     args = parser.parse_args(argv)
     out_dir = Path(args.out)
 
@@ -324,7 +329,8 @@ def run_worker(argv: list[str] | None = None, client: AdbClient | None = None) -
                 pass
 
     try:
-        origin = capture(client or AdbClient(), args.serial, args.user, out_dir, progress)
+        origin = capture(client or AdbClient(), args.serial, args.user, out_dir, progress,
+                         expected_user_serial=args.user_serial)
         write_result(out_dir, {"status": "succeeded", "origin": origin})
         return 0
     except CaptureFailed as exc:

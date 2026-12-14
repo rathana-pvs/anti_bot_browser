@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
+import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
 import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/device';
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
@@ -741,15 +741,15 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   const online = device.state === 'device';
   return <div className="p-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
     <div className="overflow-x-auto rounded-control border border-zinc-800 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
-      <table className="w-full min-w-[36rem] text-left text-xs">
+      <table className="w-full min-w-[44rem] text-left text-xs">
         <thead className="sticky top-0 z-10 bg-zinc-900 text-[11px] text-zinc-500">
           <tr><th className="px-3 py-2 font-medium">Android user</th><th className="px-3 py-2 font-medium">Facebook</th>
-            <th className="px-3 py-2 font-medium">Network</th><th className="px-3 py-2 font-medium">Linked account</th><th className="px-3 py-2" /></tr>
+            <th className="px-3 py-2 font-medium">Page</th><th className="px-3 py-2 font-medium">Network</th><th className="px-3 py-2 font-medium">Linked account</th><th className="px-3 py-2" /></tr>
         </thead>
         <tbody>
           {scan.users.map(user => <tr key={user.user_id} className={cn('border-t border-zinc-800/70', online && user.current && 'bg-emerald-500/5')}>
             <td className="px-3 py-2.5">
-              <p className="flex items-center gap-2 font-medium text-zinc-100">{user.name}
+              <p className="flex items-center gap-2 font-medium text-zinc-100">{user.name && user.name !== 'null' ? user.name : user.user_id === 0 ? 'Owner' : `User ${user.user_id}`}
                 {online && user.current && <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-normal text-emerald-300">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />Active</span>}</p>
               <p className="text-[11px] text-zinc-500">User {user.user_id}{online ? (user.current ? ' · on screen' : user.running ? ' · running in background' : ' · stopped') : ''}</p>
@@ -757,9 +757,16 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
             <td className="px-3 py-2.5 text-zinc-300">
               {user.control_user ? <span className="text-zinc-500">—</span>
                 : user.facebook_installed == null ? <span className="text-zinc-500">Unknown</span>
-                  : user.facebook_installed ? <FacebookCell profile={user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined} />
+                  : user.facebook_installed ? user.facebook_identity?.uid
+                    ? <FacebookIdentity identity={user.facebook_identity} />
+                    : <>
+                      <FacebookCell profile={user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined} />
+                      {user.facebook_identity && <span className="block text-[11px] text-zinc-500"
+                        title={`Phone Manager read this user on ${new Date(user.facebook_identity.at * 1000).toLocaleString()}`}>No account logged in</span>}
+                    </>
                     : <span className="text-amber-300">Not installed</span>}
             </td>
+            <td className="px-3 py-2.5"><PagesCell pages={user.control_user ? [] : user.facebook_pages ?? []} /></td>
             <td className="px-3 py-2.5">
               {user.control_user ? <span className="text-zinc-500">Control user</span> : <AgentCell user={user} proxies={proxies} />}
               {user.agent_note && <p className="mt-1 max-w-72 text-[11px] text-amber-300">{user.agent_note}</p>}
@@ -801,6 +808,29 @@ const READINESS_TONE: Record<Readiness['tone'], { text: string; dot: string }> =
   warn: { text: 'text-amber-300', dot: 'bg-amber-400' },
   muted: { text: 'text-zinc-400', dot: 'bg-zinc-500' },
 };
+
+/** The Pages this user's Facebook account belongs to, from Page Manager. */
+function PagesCell({ pages }: { pages: { page_id: string; name: string | null; working: boolean }[] }) {
+  if (pages.length === 0) return <span className="text-zinc-500">—</span>;
+  const working = pages.find(page => page.working);
+  const others = pages.filter(page => !page.working);
+  const label = (page: { page_id: string; name: string | null }) => page.name ?? `Page ${page.page_id}`;
+  return <span className="block min-w-0 max-w-56" title={pages.map(page => `${label(page)} (${page.page_id})${page.working ? ': works as it' : ': admin'}`).join('\n')}>
+    {working && <span className="flex items-center gap-1.5 text-zinc-100"><Flag className="h-3 w-3 shrink-0 text-blue-300" aria-hidden="true" />
+      <span className="truncate">{label(working)}</span></span>}
+    {others.length > 0 && <span className="block truncate text-zinc-300">{others.map(label).join(', ')}</span>}
+  </span>;
+}
+
+/** Who is logged in to Facebook on this user, as Phone Manager last read it. */
+function FacebookIdentity({ identity }: { identity: { uid: string | null; name: string | null; at: number } }) {
+  return <span className="block min-w-0" title={`Read by Phone Manager on ${new Date(identity.at * 1000).toLocaleString()}`}>
+    <span className="inline-flex max-w-56 items-center gap-1.5 text-zinc-100">
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
+      <span className="truncate">{identity.name ?? 'Logged in'}</span></span>
+    <span className="block font-mono text-[11px] text-zinc-400">UID {identity.uid}</span>
+  </span>;
+}
 
 function FacebookCell({ profile }: { profile?: Profile }) {
   const state = facebookReadiness(profile);

@@ -51,7 +51,7 @@ export function Select({
           sideOffset={5}
           collisionPadding={12}
           className={twMerge(
-            'z-[200] max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-zinc-700 bg-zinc-950 p-1 text-xs text-zinc-200 shadow-2xl shadow-black/60',
+            'z-[500] max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-zinc-700 bg-zinc-950 p-1 text-xs text-zinc-200 shadow-2xl shadow-black/60',
             contentClassName,
           )}
         >

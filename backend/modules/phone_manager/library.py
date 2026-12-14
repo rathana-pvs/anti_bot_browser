@@ -55,6 +55,27 @@ MIGRATIONS = [
        CREATE INDEX observations_phone_user ON observations(phone, user_id, at);
        ALTER TABLE backups ADD COLUMN identity_uid TEXT;
        CREATE INDEX backups_identity ON backups(identity_uid);""",
+    """CREATE TABLE IF NOT EXISTS identity_imports (
+         job_id TEXT PRIMARY KEY, added INTEGER NOT NULL, existing INTEGER NOT NULL,
+         ignored_files INTEGER NOT NULL);""",
+    # Imported backups come from an export ZIP, not from a phone: no phone, user or job of their own.
+    # SQLite cannot drop NOT NULL, so the table is rebuilt with the same rows.
+    """CREATE TABLE backups_new (
+         id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, filename TEXT NOT NULL, size INTEGER NOT NULL,
+         created REAL NOT NULL, phone TEXT, phone_label TEXT, user_id INTEGER,
+         user_name TEXT, user_serial INTEGER, profile_id TEXT, profile_name TEXT,
+         job_id TEXT UNIQUE, version INTEGER, kind TEXT NOT NULL DEFAULT 'backup', note TEXT,
+         identity_uid TEXT, collection TEXT, source_filename TEXT, import_job_id TEXT);
+       INSERT INTO backups_new (id, sha256, filename, size, created, phone, phone_label, user_id, user_name,
+                                user_serial, profile_id, profile_name, job_id, version, kind, note, identity_uid)
+         SELECT id, sha256, filename, size, created, phone, phone_label, user_id, user_name,
+                user_serial, profile_id, profile_name, job_id, version, kind, note, identity_uid FROM backups;
+       DROP TABLE backups;
+       ALTER TABLE backups_new RENAME TO backups;
+       CREATE INDEX backups_phone_user ON backups(phone, user_id, created);
+       CREATE INDEX backups_identity ON backups(identity_uid);
+       CREATE INDEX backups_sha256 ON backups(sha256);
+       ALTER TABLE identity_imports ADD COLUMN result_json TEXT;""",
 ]
 
 # How an Android user's identity became known: read from its files, copied by a backup, or written
@@ -64,6 +85,7 @@ _IDENTITY_PUBLIC = ("uid", "name", "notes", "created", "updated", "source")
 
 KIND_BACKUP = "backup"
 KIND_BEFORE_RESTORE = "before_restore"
+KIND_IMPORTED = "imported"
 
 
 def _private_dir(path: Path) -> Path:
@@ -103,7 +125,8 @@ def _sha256(path: Path) -> str:
 
 
 def register(job_id: str, archive: Path, origin: dict[str, Any], *, kind: str = KIND_BACKUP,
-             note: str | None = None, identity_uid: str | None = None) -> dict[str, Any]:
+             note: str | None = None, identity_uid: str | None = None, preserve_source: bool = False,
+             expected_sha256: str | None = None) -> dict[str, Any]:
     """Files a staged archive; returns its record. A job already filed returns its existing record.
     A restore job files at most one archive: the snapshot taken before it changed anything."""
     with _lock:
@@ -112,27 +135,38 @@ def register(job_id: str, archive: Path, origin: dict[str, Any], *, kind: str = 
             existing = db.execute("SELECT * FROM backups WHERE job_id = ?", (job_id,)).fetchone()
             if existing:
                 return dict(existing)
+            checksum = _sha256(archive)
+            if expected_sha256 is not None and checksum != expected_sha256:
+                raise ValueError("The staged backup no longer matches its recorded checksum.")
             backup_id = uuid.uuid4().hex
             version = db.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM backups WHERE phone = ? AND user_id = ?",
                                  (origin["phone"], origin["user_id"])).fetchone()[0]
             prefix = "before-restore" if kind == KIND_BEFORE_RESTORE else "facebook"
             filename = f"{prefix}-user-{origin['user_id']}-v{version}-{backup_id[:8]}.tar.gz"
             destination = LIBRARY_DIR / f"{backup_id}.tar.gz"
-            record = {"id": backup_id, "sha256": _sha256(archive), "filename": filename,
+            record = {"id": backup_id, "sha256": checksum, "filename": filename,
                       "size": archive.stat().st_size, "created": time.time(), "phone": origin["phone"],
                       "phone_label": origin.get("phone_label"), "user_id": origin["user_id"],
                       "user_name": origin.get("user_name"), "user_serial": origin.get("user_serial"),
                       "profile_id": origin.get("profile_id"), "profile_name": origin.get("profile_name"),
                       "job_id": job_id, "version": version, "kind": kind, "note": note,
                       "identity_uid": identity_uid}
-            archive.replace(destination)
-            destination.chmod(0o600)
+            if preserve_source:
+                # Rollback still needs the staged archive. Both paths are on the
+                # same filesystem, so a second link preserves it without copying.
+                destination.hardlink_to(archive)
+            else:
+                archive.replace(destination)
             try:
+                destination.chmod(0o600)
                 with db:
                     db.execute(f"INSERT INTO backups ({', '.join(record)}) VALUES ({', '.join('?' * len(record))})",
                                tuple(record.values()))
             except Exception:
-                destination.replace(archive)  # back to staging, so a retry can file it
+                if preserve_source:
+                    destination.unlink()
+                else:
+                    destination.replace(archive)
                 raise
             return record
         finally:
@@ -198,6 +232,112 @@ def upsert_identity(uid: str, name: str | None, source: str, *, password: str | 
                     db.execute("""UPDATE identities SET password = COALESCE(?, password), secret = COALESCE(?, secret),
                                   extra_json = COALESCE(?, extra_json) WHERE uid = ?""",
                                (password, secret, None if extra is None else json.dumps(extra), uid))
+        finally:
+            db.close()
+
+
+class ImportConflict(ValueError):
+    """The ZIP cannot be filed as it is; nothing was filed."""
+
+
+def import_export(job_id: str, accounts: dict[str, list[str]], staged: list[dict[str, Any]], *,
+                  collection: str | None, skipped: int) -> dict[str, int]:
+    """Files an export ZIP all or nothing: identities by UID, then each staged backup. A backup
+    whose content is already in the library is skipped (and gets this UID if it had none); the
+    same content for two different UIDs stops the whole import. Each staged item is
+    {path, sha256, size, filename, source_filename, uid}. Credentials never leave this table."""
+    with _lock:
+        db = _connect()
+        linked: list[Path] = []
+        try:
+            with db:
+                now = _now()
+                added = existing = 0
+                for uid, fields in accounts.items():
+                    name, password, secret, extra = fields[0], fields[2], fields[3], fields[4:]
+                    row = db.execute("SELECT 1 FROM identities WHERE uid = ?", (uid,)).fetchone()
+                    if row is None:
+                        db.execute("""INSERT INTO identities (uid, name, password, secret, extra_json, created, updated, source)
+                                      VALUES (?, ?, ?, ?, ?, ?, ?, 'import')""",
+                                   (uid, name, password, secret, json.dumps(extra), now, now))
+                        added += 1
+                        continue
+                    existing += 1
+                    # A name read from the phone is kept; empty TXT fields keep what is saved.
+                    db.execute("""UPDATE identities SET name = COALESCE(name, ?),
+                                    password = CASE WHEN ? != '' THEN ? ELSE password END,
+                                    secret = CASE WHEN ? != '' THEN ? ELSE secret END,
+                                    extra_json = CASE WHEN ? != '[]' THEN ? ELSE extra_json END,
+                                    updated = ? WHERE uid = ?""",
+                               (name, password, password, secret, secret, json.dumps(extra), json.dumps(extra), now, uid))
+                filed: dict[str, str | None] = {}
+                backups_added = duplicates = unmatched = 0
+                for item in staged:
+                    uid, digest = item["uid"], item["sha256"]
+                    if digest in filed:
+                        known = filed[digest]
+                        if uid and known and uid != known:
+                            raise ImportConflict("The same backup appears for two different Facebook IDs.")
+                        duplicates += 1
+                        continue
+                    old = db.execute("SELECT id, identity_uid FROM backups WHERE sha256 = ? ORDER BY created LIMIT 1",
+                                     (digest,)).fetchone()
+                    if old:
+                        if uid and old["identity_uid"] and uid != old["identity_uid"]:
+                            raise ImportConflict("A backup in the ZIP is already in the library for a different Facebook ID.")
+                        if uid and not old["identity_uid"]:
+                            db.execute("UPDATE backups SET identity_uid = ? WHERE id = ?", (uid, old["id"]))
+                        filed[digest] = uid or old["identity_uid"]
+                        duplicates += 1
+                        continue
+                    destination = LIBRARY_DIR / f"{item['backup_id']}.tar.gz"
+                    destination.hardlink_to(item["path"])
+                    linked.append(destination)
+                    destination.chmod(0o600)
+                    db.execute("""INSERT INTO backups (id, sha256, filename, size, created, kind, identity_uid,
+                                    collection, source_filename, import_job_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                               (item["backup_id"], digest, item["filename"], item["size"], now, KIND_IMPORTED, uid,
+                                collection, item["source_filename"], job_id))
+                    filed[digest] = uid
+                    backups_added += 1
+                    unmatched += uid is None
+                result = {"accounts": len(accounts), "added": added, "existing": existing,
+                          "backups_added": backups_added, "duplicates": duplicates, "unmatched": unmatched,
+                          "ignored_files": skipped}
+                db.execute("INSERT INTO identity_imports (job_id, added, existing, ignored_files, result_json) VALUES (?, ?, ?, ?, ?)",
+                           (job_id, added, existing, skipped, json.dumps(result)))
+            return result
+        except Exception:
+            for path in linked:
+                path.unlink(missing_ok=True)
+            raise
+        finally:
+            db.close()
+
+
+def discard_unfiled(backup_ids: list[str]) -> None:
+    """After an import stopped mid-filing: removes library files no record points to."""
+    with _lock:
+        db = _connect()
+        try:
+            for backup_id in backup_ids:
+                if not db.execute("SELECT 1 FROM backups WHERE id = ?", (backup_id,)).fetchone():
+                    (LIBRARY_DIR / f"{backup_id}.tar.gz").unlink(missing_ok=True)
+        finally:
+            db.close()
+
+
+def identity_import_result(job_id: str) -> dict[str, int] | None:
+    with _lock:
+        db = _connect()
+        try:
+            result = db.execute("SELECT added, existing, ignored_files, result_json FROM identity_imports WHERE job_id = ?",
+                                (job_id,)).fetchone()
+            if result is None:
+                return None
+            if result["result_json"]:
+                return json.loads(result["result_json"])
+            return {key: result[key] for key in ("added", "existing", "ignored_files")}
         finally:
             db.close()
 
@@ -277,13 +417,62 @@ def current_holders(phone: str | None = None) -> list[dict[str, Any]]:
             db.close()
 
 
+def phones_by_identity() -> dict[str, set[str]]:
+    """Per UID, every phone it was ever seen on (reads, captures, restores) or backed up from."""
+    with _lock:
+        db = _connect()
+        try:
+            rows = db.execute("""SELECT uid, phone FROM observations WHERE uid IS NOT NULL
+                                 UNION SELECT identity_uid, phone FROM backups
+                                 WHERE identity_uid IS NOT NULL AND phone IS NOT NULL""").fetchall()
+        finally:
+            db.close()
+    found: dict[str, set[str]] = {}
+    for uid, phone in rows:
+        found.setdefault(uid, set()).add(phone)
+    return found
+
+
 def listing() -> list[dict[str, Any]]:
     with _lock:
         db = _connect()
         try:
-            return [dict(row) for row in db.execute("SELECT * FROM backups ORDER BY created DESC")]
+            return [dict(row) for row in db.execute(
+                """SELECT b.*, i.name AS identity_name FROM backups b LEFT JOIN identities i ON i.uid = b.identity_uid
+                   ORDER BY b.created DESC""")]
         finally:
             db.close()
+
+
+def delete_backups(backup_ids: list[str], in_use: set[str] = frozenset()) -> dict[str, list[str]]:
+    """Deletes the named backups, their records and archives, all or none. An ID no record names
+    is reported as missing; one in `in_use` (a restore still copying it) stops the whole delete.
+    Identities, restore history and Hybrid's library are left as they are."""
+    wanted = list(dict.fromkeys(backup_ids))
+    with _lock:
+        db = _connect()
+        try:
+            marks = ", ".join("?" * len(wanted))
+            found = [row["id"] for row in db.execute(f"SELECT id FROM backups WHERE id IN ({marks})", wanted)] if wanted else []
+            busy = [backup_id for backup_id in found if backup_id in in_use]
+            if busy:
+                raise BackupInUse(busy)
+            with db:
+                for backup_id in found:
+                    db.execute("DELETE FROM backups WHERE id = ?", (backup_id,))
+            # Files go once their records are gone: a crash here leaves only orphan files, never a
+            # record whose archive is missing.
+            for backup_id in found:
+                (LIBRARY_DIR / f"{backup_id}.tar.gz").unlink(missing_ok=True)
+            return {"deleted": found, "missing": [backup_id for backup_id in wanted if backup_id not in found]}
+        finally:
+            db.close()
+
+
+class BackupInUse(ValueError):
+    def __init__(self, backup_ids: list[str]):
+        super().__init__("A restore is using one of these backups. Wait for it to finish.")
+        self.backup_ids = backup_ids
 
 
 def reset_for_tests(path: Path) -> None:

@@ -1028,3 +1028,41 @@ def test_a_phones_auto_warming_switch_is_saved_and_listed(phone):
     assert listed["R58M12345ABC"]["auto_warming"] is True
     android_devices.update_device_settings("R58M12345ABC", auto_warming=False)
     assert android_devices.auto_warming_on("R58M12345ABC") is False
+
+
+def test_scanned_users_carry_who_phone_manager_last_found_logged_in(monkeypatch):
+    from backend.modules.phone_manager import library as phone_library
+    monkeypatch.setattr(phone_library, "current_holders", lambda phone=None: [
+        {"phone": "R3CM40PLZ4F", "user_id": 11, "user_serial": 111, "uid": "61500000001", "name": "Ann", "how": "pm_read", "at": 5.0},
+        {"phone": "R3CM40PLZ4F", "user_id": 12, "user_serial": 122, "uid": None, "name": None, "how": "pm_read", "at": 6.0},
+        {"phone": "R3CM40PLZ4F", "user_id": 13, "user_serial": 999, "uid": "61500000003", "name": "Old", "how": "pm_read", "at": 1.0},
+        {"phone": "OTHERPHONE", "user_id": 14, "user_serial": 144, "uid": "61500000004", "name": "Elsewhere", "how": "pm_read", "at": 1.0},
+    ])
+    monkeypatch.setattr(android_devices, "_page_admins", lambda: ({}, {}))
+    device = {"serial": "R3CM40PLZ4F", "last_scan": {"users": [
+        {"user_id": 11, "user_serial": 111}, {"user_id": 12, "user_serial": 122},
+        {"user_id": 13, "user_serial": 133}, {"user_id": 14, "user_serial": 144}]}}
+    users = android_devices.with_facebook_identities(device)["last_scan"]["users"]
+    assert users[0]["facebook_identity"] == {"uid": "61500000001", "name": "Ann", "how": "pm_read", "at": 5.0}
+    assert users[1]["facebook_identity"]["uid"] is None  # read: nobody logged in
+    assert users[2]["facebook_identity"] is None  # user 13 was made again since that read
+    assert users[3]["facebook_identity"] is None  # another phone's user 14
+    assert "facebook_identity" not in device["last_scan"]["users"][0]  # the saved scan is not changed
+
+
+def test_scanned_users_carry_the_pages_their_facebook_account_belongs_to(monkeypatch, tmp_path):
+    from backend.modules.phone_manager import library as phone_library
+    monkeypatch.setattr(phone_library, "current_holders", lambda phone=None: [
+        {"phone": "R3CM40PLZ4F", "user_id": 11, "user_serial": 111, "uid": "61500000001", "name": "Ann", "how": "read", "at": 5.0}])
+    monkeypatch.setattr(android_devices, "_page_admins", lambda: (
+        {"61500000001": {"200", "100"}, "61500000002": {"300"}}, {"100": "Daily", "200": "Sports", "300": "Music"}))
+    monkeypatch.setattr(android_devices, "PROFILES_DIR", tmp_path)
+    (tmp_path / "bob").mkdir()
+    (tmp_path / "bob" / "config.json").write_text(json.dumps({"account": {"facebook_uid": "61500000002", "page_id": "100"}}))
+    device = {"serial": "R3CM40PLZ4F", "last_scan": {"users": [
+        {"user_id": 11, "user_serial": 111}, {"user_id": 12, "user_serial": 122, "profile_id": "bob"},
+        {"user_id": 13, "user_serial": 133}]}}
+    users = android_devices.with_facebook_identities(device)["last_scan"]["users"]
+    assert [(p["name"], p["working"]) for p in users[0]["facebook_pages"]] == [("Daily", False), ("Sports", False)]
+    assert [(p["name"], p["working"]) for p in users[1]["facebook_pages"]] == [("Daily", True), ("Music", False)]
+    assert users[2]["facebook_pages"] == []

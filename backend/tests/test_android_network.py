@@ -34,7 +34,7 @@ def account(tmp_path, monkeypatch):
     (root / "profile_020").mkdir(parents=True)
     (root / "profile_020" / "config.json").write_text(json.dumps({
         "id": "profile_020", "name": "1", "network": {"mode": "pool", "proxy_id": "la"},
-        "runtime": {"kind": "android_user", "device_serial": "PIXEL", "android_user_id": 11},
+        "runtime": {"kind": "android_user", "device_serial": "PIXEL", "android_user_id": 11, "android_user_serial": 111},
         "android_network": {"status": "not_set_up"}}))
     pool = tmp_path / "pool.json"
     pool.write_text(json.dumps([PROXY]))
@@ -120,6 +120,9 @@ class FakeTwoUserPhone(FakePhone):
     def users(self, serial):
         return [adb_client.AndroidUser(uid, str(uid), 0, uid in self.running) for uid in (0, 11, 12)]
 
+    def user_serials(self, serial):
+        return {0: 0, 11: 111, 12: 112}
+
     def switch_user(self, serial, user_id):
         self.running.add(user_id)
         self.current = user_id
@@ -186,6 +189,14 @@ def two_users(account, tmp_path, monkeypatch):
     pool[0]["timezone"] = "America/Los_Angeles"
     proxy_service.PROXY_POOL_FILE.write_text(json.dumps(pool))
     return phone
+
+
+@pytest.mark.parametrize("live_serial", [None, 999])
+def test_open_account_refuses_an_unverified_user_before_switching(two_users, monkeypatch, live_serial):
+    monkeypatch.setattr(two_users, "user_serials", lambda serial: {} if live_serial is None else {11: live_serial})
+    with pytest.raises(android_devices.DeviceNotFound, match="could not be verified"):
+        android_network.open_account("profile_020")
+    assert two_users.current == 12 and not two_users.stopped
 
 
 def test_open_account_stops_other_users_sets_time_and_verifies(two_users, account):

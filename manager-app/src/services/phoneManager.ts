@@ -2,6 +2,36 @@ import { API_BASE, apiError } from './api';
 
 const BASE = () => `${API_BASE}/phone-manager`;
 
+export interface PixelImagePair {
+  id: string;
+  product: string;
+  model: string;
+  build_id: string;
+  partition: 'boot' | 'init_boot' | 'vendor_boot';
+  original: { filename: string; sha256: string; size: number };
+  patched: { filename: string; sha256: string; size: number };
+  integrity_ok: boolean;
+  patch_device_verified: boolean;
+}
+
+export interface PixelImageMatch {
+  serial: string;
+  device: { manufacturer: string; product: string; build_id: string; android_version: string;
+    fingerprint: string; slot: string; flash_locked: string };
+  matching_ids: string[];
+  reason: string;
+  bootloader_unlocked: boolean;
+  flashing_available: boolean;
+}
+
+export const fetchPixelImages = () => get<PixelImagePair[]>('/pixel-images', 'Could not load Pixel images');
+
+export async function matchPixelImages(serial: string): Promise<PixelImageMatch> {
+  const res = await fetch(`${BASE()}/phones/${encodeURIComponent(serial)}/pixel-images/match`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not check Pixel firmware');
+  return res.json();
+}
+
 /** Who holds a phone: a queued job ("post:…", "warming:…") or maintenance ("maintenance:…"). */
 export interface PhoneReservation {
   phone: string;
@@ -163,13 +193,13 @@ export async function setLibraryLocation(dataDir: string | null): Promise<Librar
 /** A backup, restore or repair started from Phone Manager. Recorded before it starts; never restarted on its own. */
 export interface MaintenanceJob {
   id: string;
-  operation: 'capture' | 'restore' | 'read';
+  operation: 'capture' | 'restore' | 'read' | 'import_identities';
   title: string;
-  target: {
+  target: Partial<{
     phone: string; phone_label: string; user_id: number; user_name: string | null; profile_id: string | null; profile_name: string | null;
     /** Restore only. */
     backup_filename?: string; account_name?: string | null; detach_profile_id?: string | null;
-  };
+  }>;
   /** `interrupted`: the worker stopped without an outcome; the phone stays held until freed on the Devices tab. */
   state: 'running' | 'succeeded' | 'failed' | 'interrupted';
   stage: string;
@@ -178,7 +208,21 @@ export interface MaintenanceJob {
   started_at: string | null;
   ended_at: string | null;
   error: string | null;
-  result: CaptureResult | RestoreResult | ReadResult | null;
+  result: CaptureResult | RestoreResult | ReadResult | IdentityImportResult | null;
+}
+
+export interface IdentityImportResult {
+  /** Identities new to the library, and ones already there (their saved login is updated). */
+  added: number;
+  existing: number;
+  ignored_files: number;
+  /** Absent on imports made before backups were imported. */
+  accounts?: number;
+  backups_added?: number;
+  /** Backups whose content was already in the library. */
+  duplicates?: number;
+  /** Backups imported without an account: no single UID from the TXT in the file name. */
+  unmatched?: number;
 }
 
 export interface CaptureResult {
@@ -202,24 +246,29 @@ export interface RestoreResult {
   account_change?: AccountChange | null;
 }
 
-/** A backup captured by Phone Manager (Hybrid's library is listed separately). */
+/** A backup captured or imported by Phone Manager (Hybrid's library is listed separately). */
 export interface OwnBackup {
   id: string;
   filename: string;
   size: number;
   /** Unix seconds. */
   created: number;
-  phone: string;
+  /** Null for an imported backup, which came from a ZIP rather than a phone. */
+  phone: string | null;
   phone_label: string | null;
-  user_id: number;
+  user_id: number | null;
   user_name: string | null;
   user_serial: number | null;
   profile_id: string | null;
   profile_name: string | null;
-  version: number;
-  /** `before_restore`: the user's data saved by a restore just before it wrote anything. */
-  kind: 'backup' | 'before_restore';
+  version: number | null;
+  /** `before_restore`: the user's data saved by a restore just before it wrote anything. `imported`: from a ZIP. */
+  kind: 'backup' | 'before_restore' | 'imported';
   note: string | null;
+  identity_uid: string | null;
+  identity_name: string | null;
+  collection: string | null;
+  source_filename: string | null;
 }
 
 export type BackupSource = 'phone_manager' | 'hybrid';
@@ -228,6 +277,7 @@ export interface RestorePreview {
   phone: string;
   phone_label: string;
   user_id: number;
+  user_serial: number;
   user_name: string | null;
   backup: { source: BackupSource; backup_id: string; filename: string; size: number; account_name: string | null; account_uid: string | null };
   account: LinkedAccount | null;
@@ -239,6 +289,15 @@ export interface RestorePreview {
 
 export const fetchJobs = () => get<MaintenanceJob[]>('/jobs', 'Could not load maintenance jobs');
 export const fetchOwnBackups = () => get<OwnBackup[]>('/backups', 'Could not load Phone Manager backups');
+
+/** Deletes Phone Manager backups (never Hybrid's), all or none; refused while a restore uses one. */
+export async function deleteOwnBackups(ids: string[]): Promise<{ deleted: string[]; missing: string[] }> {
+  const res = await fetch(`${BASE()}/backups/delete`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }),
+  });
+  if (!res.ok) throw await apiError(res, 'Could not delete the backups');
+  return res.json();
+}
 
 /** Starts backing up one Android user's Facebook data; the phone is held until it finishes. */
 export async function startCapture(serial: string, userId: number): Promise<MaintenanceJob> {
@@ -252,11 +311,11 @@ export const fetchRestorePreview = (serial: string, userId: number, source: Back
     new URLSearchParams({ source, backup_id: backupId }).toString(), 'Could not check the restore');
 
 /** Starts restoring a backup into one Android user; its current data is saved first. */
-export async function startRestore(serial: string, userId: number, source: BackupSource, backupId: string,
-  replaceAccount: boolean): Promise<MaintenanceJob> {
+export async function startRestore(serial: string, userId: number, userSerial: number, source: BackupSource,
+  backupId: string, replaceAccount: boolean): Promise<MaintenanceJob> {
   const res = await fetch(`${BASE()}/phones/${encodeURIComponent(serial)}/users/${userId}/restore`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ source, backup_id: backupId, replace_account: replaceAccount }),
+    body: JSON.stringify({ source, backup_id: backupId, user_serial: userSerial, replace_account: replaceAccount }),
   });
   if (!res.ok) throw await apiError(res, 'Could not start the restore');
   return res.json();
@@ -265,6 +324,40 @@ export async function startRestore(serial: string, userId: number, source: Backu
 export const fetchIdentities = () => get<Identity[]>('/identities', 'Could not load identities');
 export const fetchIdentityCredentials = (uid: string) =>
   get<IdentityCredentials>(`/identities/${encodeURIComponent(uid)}/credentials`, 'Could not load the saved login');
+
+export const fetchLatestIdentityImport = async () =>
+  (await get<MaintenanceJob[]>('/jobs?operation=import_identities&limit=1', 'Could not load ZIP import status'))[0] ?? null;
+
+export async function importIdentityZip(file: File): Promise<MaintenanceJob> {
+  const collection = file.name.replace(/\.zip$/i, '');
+  const res = await fetch(`${BASE()}/identities/import?${new URLSearchParams({ collection }).toString()}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file,
+  });
+  if (!res.ok) throw await apiError(res, 'Could not start the ZIP import');
+  return res.json();
+}
+
+export interface ReadAllStatus {
+  running: boolean;
+  total?: number;
+  done?: number;
+  current_user?: number | null;
+  failed?: { user_id: number | null; name: string | null; error: string }[];
+  finished?: number | null;
+}
+
+/** Starts reading every Android user on the phone, one after another, in the background. */
+export async function startReadAll(serial: string): Promise<ReadAllStatus> {
+  const res = await fetch(`${BASE()}/phones/${encodeURIComponent(serial)}/read-all`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not start reading the users');
+  return res.json();
+}
+
+export async function fetchReadAll(serial: string): Promise<ReadAllStatus> {
+  const res = await fetch(`${BASE()}/phones/${encodeURIComponent(serial)}/read-all`);
+  if (!res.ok) throw await apiError(res, 'Could not check the reads');
+  return res.json();
+}
 
 /** Starts reading which Facebook identity a user holds; the phone is held until it finishes. */
 export async function startRead(serial: string, userId: number): Promise<MaintenanceJob> {

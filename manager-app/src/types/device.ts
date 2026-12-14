@@ -26,6 +26,10 @@ export interface AndroidUserRow {
   current: boolean;
   control_user: boolean;
   facebook_installed: boolean | null;
+  /** Who Phone Manager last found logged in to Facebook here (uid null: nobody); null when never read. */
+  facebook_identity?: { uid: string | null; name: string | null; how: string; at: number } | null;
+  /** Pages from Page Manager this user's Facebook account belongs to; `working` is the one it posts as. */
+  facebook_pages?: { page_id: string; name: string | null; working: boolean }[];
   profile_id: string | null;
   profile_name: string | null;
   /** The companion app in this user; null when it is not installed. */

@@ -40,6 +40,8 @@ proxies/proxy_pool.json
 /android-agent/keystore.properties
 /data/android_devices.json
 /data/pc_identity.json
+/data/phone_manager/
+/data/page_manager/
 
 # Environment Variables & Logs
 *.log

@@ -5,6 +5,7 @@ the tests can check the phone is put back as it was, whatever happens."""
 import hashlib
 import io
 import json
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -96,6 +97,7 @@ class FakePhone:
         Path(local).write_bytes(self.tar)
 
     def shell(self, serial, *command, timeout=None):
+        command = as_the_phone_parses(command)
         text = " ".join(command)
         self.calls.append(("shell", text))
         if command[0] == "id":
@@ -109,8 +111,9 @@ class FakePhone:
         if command[0] == "mkdir":
             self.staged.add(command[-1])
             return ""
-        if command[0] == "sh":
-            return "yes" if "/databases" in text or "/shared_prefs" in text else ""
+        if command[0] == "sh":  # only the script after -c runs
+            script = command[2] if len(command) > 2 else ""
+            return "yes" if "/databases" in script or "/shared_prefs" in script else ""
         if command[0] == "sha256sum":
             digest = hashlib.sha256(self.tar).hexdigest()
             return ("0" * 64 if self.corrupt_copy else digest) + "  /data/local/tmp/x/app.tar"
@@ -118,6 +121,12 @@ class FakePhone:
             self.staged.discard(command[2])
             return ""
         return ""
+
+
+def as_the_phone_parses(command):
+    """What a phone's shell runs: `adb shell` joins its arguments with spaces and the phone's shell
+    splits that line again, so `sh -c` gets only the next word unless the script is quoted."""
+    return tuple(shlex.split(" ".join(command)))
 
 
 def no_progress(stage, message):
@@ -129,7 +138,8 @@ def phone(tmp_path, monkeypatch):
     monkeypatch.setattr(android_devices, "DEVICES_FILE", tmp_path / "android_devices.json")
     android_devices.DEVICES_FILE.write_text(json.dumps({"devices": {USB: {
         "serial": USB, "aliases": [USB], "label": "Pixel",
-        "last_scan": {"users": [{"user_id": 10, "name": "u10"}, {"user_id": 11, "name": "u11"}]}}}}))
+        "last_scan": {"users": [{"user_id": 10, "name": "u10", "user_serial": 110},
+                                {"user_id": 11, "name": "u11", "user_serial": 111}]}}}}))
     monkeypatch.setattr(android_devices, "_switch_locks", {})
     monkeypatch.setattr(android_devices, "linked_profiles", lambda root=None: [])
     monkeypatch.setattr(android_ownership, "ensure_primary", lambda serial, client=None: None)
@@ -203,7 +213,8 @@ def test_the_worker_reports_its_outcome_in_result_json(phone, tmp_path):
 def fake_worker(script: str):
     """A stand-in worker process running `script` with the staging folder as argv[1]."""
     def spawn(operation, phone_serial, user_id, staging, *extra):
-        return subprocess.Popen([sys.executable, "-c", script, str(staging)], stdout=subprocess.PIPE,
+        gated = 'import sys\nif sys.stdin.readline() != "start\\n": sys.exit(1)\n' + script
+        return subprocess.Popen([sys.executable, "-c", gated, str(staging)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, start_new_session=True)
     return spawn
 
@@ -231,6 +242,30 @@ def wait_finished(job_id, timeout=10):
             return job
         time.sleep(0.05)
     raise AssertionError("job did not finish")
+
+
+def test_worker_holds_the_controller_lock_and_cannot_start_on_eof(tmp_path, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    path = tmp_path / "controller.lock"
+    monkeypatch.setattr(jobs, "CONTROLLER_LOCK", path)
+    with path.open("a") as legacy:
+        fcntl.flock(legacy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(jobs.PhoneBusy, match="Hybrid Phone Manager"):
+            jobs._spawn(jobs.CAPTURE, USB, 11, tmp_path)
+    proc = jobs._spawn(jobs.CAPTURE, USB, 11, tmp_path)
+    try:
+        with path.open("a") as legacy:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(legacy, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        output, _ = proc.communicate(timeout=10)  # EOF simulates the owner disappearing before it records the PID.
+        assert proc.returncode != 0 and "did not authorize" in output
+        assert not (tmp_path / capture_op.RESULT_NAME).exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    with path.open("a") as legacy:
+        fcntl.flock(legacy, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_a_capture_job_files_the_backup_and_frees_the_phone(phone, monkeypatch):

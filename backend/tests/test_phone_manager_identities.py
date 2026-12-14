@@ -13,7 +13,7 @@ from backend.core.jobs import maintenance_jobs
 from backend.modules.phone_manager import identities, jobs, library
 from backend.modules.phone_manager.operations import read_identity as read_op
 from backend.services import account_hold, android_devices
-from backend.tests.test_phone_manager_capture import USB, fake_worker, no_progress, wait_finished
+from backend.tests.test_phone_manager_capture import USB, as_the_phone_parses, fake_worker, no_progress, wait_finished
 from backend.tests.test_phone_manager_restore import (  # noqa: F401 (fixture)
     NEW, OLD, PACKAGE, RESTORED, FilesPhone, account_config, config_of, hybrid_archive, own_backup, phone,
     restore_worker,
@@ -78,8 +78,9 @@ class ReadablePhone(FilesPhone):
     """FilesPhone that answers the size check and base64 read of one file."""
 
     def shell(self, serial, *command, timeout=None):
-        if command[0] == "sh" and "stat -c %s" in command[-1]:
-            path = shlex.split(command[-1])[2]
+        command = as_the_phone_parses(command)
+        if command[0] == "sh" and "stat -c %s" in command[2]:  # only the script after -c runs
+            path = shlex.split(command[2])[2]
             data = self.fs[self._user(path)].get(path.split(f"/{PACKAGE}/", 1)[1])
             return "" if data is None else str(len(data))
         if command[0] == "base64":
@@ -156,6 +157,17 @@ def test_a_read_records_the_identity_and_fills_in_the_accounts_uid(phone, tmp_pa
     # Read again with the same identity: nothing changes.
     done = wait_finished(jobs.start_read(USB, 11, client=phone)["id"])
     assert done["result"]["account_change"] is None
+
+
+def test_reading_a_recreated_user_does_not_change_the_previous_accounts_identity(phone, tmp_path, monkeypatch):
+    previous = account_config("acct11", 11, "Alice")["runtime"]
+    add_account(tmp_path, "acct11", 11, "Alice", BOB, runtime={**previous, "android_user_serial": 77})
+    before = config_of(tmp_path, "acct11")
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(read_worker(ANN)))
+    done = wait_finished(jobs.start_read(USB, 11, client=phone)["id"])
+    assert done["state"] == "succeeded" and done["result"]["account_change"] is None
+    assert config_of(tmp_path, "acct11") == before
+    assert identities.uid_on_user(USB, 11, 111) == ANN
 
 
 def test_another_identity_on_the_phone_holds_the_account(phone, tmp_path, monkeypatch):

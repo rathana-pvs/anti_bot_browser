@@ -123,10 +123,11 @@ def get(job_id: str) -> dict[str, Any] | None:
         return dict(job) if job else None
 
 
-def jobs(limit: int = 50) -> list[dict[str, Any]]:
+def jobs(limit: int = 50, *, module: str | None = None, operation: str | None = None) -> list[dict[str, Any]]:
     """Newest first: running jobs, then the most recently finished."""
     with _lock:
-        values = list(_load().values())
+        values = [job for job in _load().values()
+                  if (module is None or job["module"] == module) and (operation is None or job["operation"] == operation)]
         active = sorted((job for job in values if job["state"] == RUNNING), key=lambda job: job["created_at"], reverse=True)
         finished = sorted((job for job in values if job["state"] != RUNNING),
                           key=lambda job: job.get("ended_at") or job["created_at"], reverse=True)

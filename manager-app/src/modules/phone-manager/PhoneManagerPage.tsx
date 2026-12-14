@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Archive, ArchiveRestore, Copy, Eye, FolderOpen, Lock, RefreshCw, ScanSearch, Smartphone, Usb, UserRound, Wifi } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Archive, ArchiveRestore, Copy, Eye, FolderOpen, Lock, RefreshCw, ScanSearch, Smartphone, Trash2, Upload, Usb, UserRound, Wifi, X } from 'lucide-react';
 import { AndroidDevice, DeviceListResponse } from '../../types/device';
 import { fetchDevices } from '../../services/devices';
 import {
   AccountChange, BackupSource, CaptureResult, Identity, IdentityCredentials, LibraryListing, ReadResult, LibraryStatus, MaintenanceJob, OwnBackup, PhoneIdentities, PhoneIdentityRow,
-  PhoneReservation, RecordedIdentity, RestorePreview, RestoreResult, clearInterruptedReservation, fetchJobs, fetchLibrary,
+  PhoneReservation, RecordedIdentity, RestorePreview, RestoreResult, clearInterruptedReservation, deleteOwnBackups, fetchJobs, fetchLibrary,
   fetchLibraryStatus, fetchOwnBackups, fetchPhoneIdentities, fetchReservations, fetchRestorePreview, setLibraryLocation,
-  fetchIdentities, fetchIdentityCredentials, startCapture, startRead, startRestore,
+  fetchIdentities, fetchIdentityCredentials, fetchLatestIdentityImport, IdentityImportResult, importIdentityZip, startCapture, startRead, startReadAll, fetchReadAll, ReadAllStatus, startRestore,
 } from '../../services/phoneManager';
 import { Alert } from '../../components/ui/Alert';
 import { Badge } from '../../components/ui/Badge';
@@ -20,14 +20,16 @@ import { Select } from '../../components/ui/Select';
 import { Spinner } from '../../components/ui/Spinner';
 import { Tabs } from '../../components/ui/Tabs';
 import { useAppDialog } from '../../components/ui/AppDialogProvider';
+import { PixelImagesSection } from './PixelImagesSection';
 
-type Section = 'devices' | 'users' | 'identities' | 'backups';
+type Section = 'devices' | 'users' | 'identities' | 'backups' | 'pixel_images';
 
 const SECTIONS = [
   { value: 'devices' as const, label: 'Devices' },
   { value: 'users' as const, label: 'Android users' },
   { value: 'identities' as const, label: 'Identities' },
   { value: 'backups' as const, label: 'Backups' },
+  { value: 'pixel_images' as const, label: 'Pixel images' },
 ];
 
 const ACTIVITY: Record<string, string> = {
@@ -69,7 +71,7 @@ function reservationFor(device: AndroidDevice, reservations: PhoneReservation[])
   return reservations.find(item => names.has(item.phone)) ?? null;
 }
 
-/** Phone Manager: phones, their Android users and Hybrid's backup library. Read-only for now. */
+/** Phone Manager: phones, Android users, identities, backups and Pixel images. */
 export function PhoneManagerPage({ active }: { active: boolean }) {
   const [section, setSection] = useState<Section>('devices');
   const [phones, setPhones] = useState<DeviceListResponse | null>(null);
@@ -79,6 +81,7 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
   const [loading, setLoading] = useState(false);
   const [usersPhone, setUsersPhone] = useState('');
   const [restoring, setRestoring] = useState<RestoreChoice | null>(null);
+  const [imageRefresh, setImageRefresh] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -87,6 +90,7 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
       setPhones(devices);
       setReservations(held);
       setLibrary(status);
+      setImageRefresh(value => value + 1);
       setLoadError('');
     } catch (error) {
       setLoadError(errorText(error, 'Could not load Phone Manager'));
@@ -112,8 +116,9 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
       {phones && section === 'devices' && <DevicesSection phones={phones} reservations={reservations} onChanged={load} />}
       {phones && section === 'users' && <UsersSection phones={phones.devices} library={library} serial={usersPhone}
         onSerial={setUsersPhone} onOpenBackups={() => setSection('backups')} onPhoneChanged={load} />}
-      {section === 'identities' && <IdentitiesSection />}
+      {section === 'identities' && <IdentitiesSection active={active} />}
       {section === 'backups' && library && <BackupsSection status={library} onStatus={setLibrary} onRestore={setRestoring} />}
+      {section === 'pixel_images' && phones && <PixelImagesSection phones={phones.devices} refreshKey={imageRefresh} />}
     </div>
     {restoring && phones && <RestoreDialog choice={restoring} phones={phones.devices} onClose={() => setRestoring(null)}
       onStarted={serial => { setRestoring(null); setUsersPhone(serial); setSection('users'); void load(); }} />}
@@ -198,7 +203,8 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
   const [starting, setStarting] = useState<number | null>(null);
   const [settled, setSettled] = useState(0);
   const phone = phones.find(item => item.serial === serial) ?? null;
-  const phoneJobs = jobs.filter(job => phone && (job.target.phone === phone.serial || phone.aliases?.includes(job.target.phone)));
+  const phoneJobs = jobs.filter(job => phone && job.target.phone
+    && (job.target.phone === phone.serial || phone.aliases?.includes(job.target.phone)));
   const running = phoneJobs.find(job => job.state === 'running') ?? null;
 
   useEffect(() => {
@@ -247,6 +253,51 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
     }
   };
 
+  // Reading every user runs on the backend; follow it while it runs and report what did not work.
+  const [readAll, setReadAll] = useState<ReadAllStatus | null>(null);
+  useEffect(() => {
+    if (!phone) return;
+    let current = true;
+    fetchReadAll(phone.serial).then(found => { if (current) setReadAll(found); }).catch(() => { /* shown again later */ });
+    return () => { current = false; };
+  }, [phone?.serial]);
+  useEffect(() => {
+    if (!phone || !readAll?.running) return;
+    const timer = window.setInterval(() => {
+      fetchReadAll(phone.serial).then(found => {
+        setReadAll(found);
+        if (found.running) return;
+        void onPhoneChanged();
+        setSettled(count => count + 1);
+        const failed = found.failed ?? [];
+        if (failed.length) {
+          void showAlert(failed.map(row => `• ${row.name ?? (row.user_id === null ? 'Read all' : `User ${row.user_id}`)}: ${row.error}`).join('\n'),
+            { title: `${(found.total ?? 0) - failed.length} of ${found.total} users read`, variant: 'warning' });
+        } else {
+          showToast(`All ${found.total} users read`, 'success');
+        }
+      }).catch(() => { /* tried again on the next tick */ });
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [phone?.serial, readAll?.running, onPhoneChanged, showAlert, showToast]);
+
+  const readEveryUser = async () => {
+    if (!phone) return;
+    const count = identities?.users.filter(user => user.user_id > 0 && user.seen_in_last_scan).length ?? 0;
+    const ok = await showConfirm(
+      `Read which Facebook account is on each of the ${count} users of ${phone.label}, one after another? For each read, ` +
+      'ADB restarts as root for a few seconds and the user is started with Facebook closed if it was stopped. Other users ' +
+      'keep running; queued jobs for this phone wait between reads. Nothing is changed. It carries on if you leave this page.',
+      { title: 'Read every user?', confirmLabel: 'Read all', variant: 'default' });
+    if (!ok) return;
+    try {
+      setReadAll(await startReadAll(phone.serial));
+      await loadJobs();
+    } catch (reason) {
+      await showAlert(errorText(reason, 'Could not start reading the users'), { title: 'Read all not started', variant: 'warning' });
+    }
+  };
+
   const backUp = async (userId: number, label: string) => {
     if (!phone) return;
     const ok = await showConfirm(
@@ -275,16 +326,25 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
       : phone.connection !== 'usb' ? 'Connect the phone by USB to back it up: a backup restarts ADB, which drops Wi-Fi.'
         : running ? 'Phone Manager is already working on this phone.' : null;
   return <div className="space-y-4">
-    <div className="max-w-xs">
-      <Field label="Phone">
-        <Select value={serial} onValueChange={setSerial} options={phones.map(item => ({ value: item.serial, label: item.label }))} />
-      </Field>
+    <div className="flex flex-wrap items-end gap-3">
+      <div className="w-full max-w-xs">
+        <Field label="Phone">
+          <Select value={serial} onValueChange={setSerial} options={phones.map(item => ({ value: item.serial, label: item.label }))} />
+        </Field>
+      </div>
+      <Button variant="outline" loading={!!readAll?.running}
+        disabled={!!readAll?.running || (!!blocked && !running) || starting !== null || !identities?.users.some(user => user.user_id > 0 && user.seen_in_last_scan)}
+        title={blocked && !running ? blocked : 'Read which Facebook account is logged in on every user of this phone, one after another'}
+        onClick={() => void readEveryUser()}>
+        {!readAll?.running && <ScanSearch className="mr-1.5 h-3.5 w-3.5" />}Read all</Button>
+      {readAll?.running && <span className="pb-2 text-xs text-zinc-400">
+        Reading {readAll.current_user != null ? `user ${readAll.current_user}` : 'users'} · {readAll.done ?? 0} of {readAll.total} done</span>}
     </div>
     {library && !library.available && <Alert variant="info">
       Recorded identities come from Hybrid’s backup library, which wasn’t found.{' '}
       <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={onOpenBackups}>Choose its folder</button>.
     </Alert>}
-    {phoneJobs.length > 0 && <JobList jobs={phoneJobs.slice(0, 5)} />}
+    {phoneJobs.length > 0 && <JobList jobs={phoneJobs} limit={5} />}
     {error && <Alert variant="warning">{error}</Alert>}
     {!identities && !error && <Spinner label="Loading users" />}
     {identities && identities.users.length === 0 && <EmptyState icon={<UserRound className="h-6 w-6" />}
@@ -311,7 +371,9 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
                   {user.identity?.uid
                     ? <><p className="text-zinc-100">{user.identity.name || 'Name unknown'}</p>
                       <p className="select-text text-[11px] text-zinc-400">UID {user.identity.uid}</p></>
-                    : <span className="text-zinc-500">{user.identity ? 'Unknown after a failed restore' : 'Nothing recorded'}</span>}
+                    : <span className="text-zinc-500">{!user.identity ? 'Nothing recorded'
+                      : user.identity.source === 'restore-failed' ? 'Unknown after a failed restore'
+                        : user.identity.source === 'pm_read' ? 'No Facebook account logged in' : 'Not known'}</span>}
                 </td>
                 <td className="px-3 py-2.5 text-zinc-400">
                   {user.identity ? <><p>{SOURCE[user.identity.source]}</p>
@@ -349,12 +411,46 @@ const JOB_STATE: Record<MaintenanceJob['state'], { label: string; variant: 'info
   failed: { label: 'Failed', variant: 'danger' }, interrupted: { label: 'Interrupted', variant: 'warning' },
 };
 
-function JobList({ jobs }: { jobs: MaintenanceJob[] }) {
+const DISMISSED_KEY = 'phoneManager.dismissedJobs';
+const KEEP_DISMISSED = 300;
+
+function readDismissed(): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? '[]');
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Finished jobs the person closed, remembered on this computer. A running job can't be closed. */
+function useDismissedJobs() {
+  const [dismissed, setDismissed] = useState<string[]>(readDismissed);
+  const dismiss = useCallback((ids: string[]) => {
+    setDismissed(current => {
+      const next = [...current.filter(id => !ids.includes(id)), ...ids].slice(-KEEP_DISMISSED);
+      try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* still hidden until reload */ }
+      return next;
+    });
+  }, []);
+  return { dismissed, dismiss };
+}
+
+function JobList({ jobs: all, limit }: { jobs: MaintenanceJob[]; limit?: number }) {
+  const { dismissed, dismiss } = useDismissedJobs();
+  const shown = all.filter(job => job.state === 'running' || !dismissed.includes(job.id));
+  const jobs = limit ? shown.slice(0, limit) : shown;
+  const finished = jobs.filter(job => job.state !== 'running');
+  if (jobs.length === 0) return null;
   return <div className="space-y-2" aria-live="polite">
+    {finished.length > 1 && <div className="flex justify-end">
+      <button type="button" className="text-[11px] text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
+        onClick={() => dismiss(finished.map(job => job.id))}>Clear finished</button>
+    </div>}
     {jobs.map(job => {
       const state = JOB_STATE[job.state];
       const last = job.messages[job.messages.length - 1];
-      const warnings = job.result?.warnings ?? [];
+      const warnings = job.result && 'warnings' in job.result ? job.result.warnings ?? [] : [];
 
       return <div key={job.id} className="rounded-panel border border-border bg-surface px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
@@ -363,6 +459,9 @@ function JobList({ jobs }: { jobs: MaintenanceJob[] }) {
           <Badge variant={state.variant}>{state.label}</Badge>
           <span className="flex-1" />
           <span className="text-[11px] text-zinc-500">{new Date(job.ended_at ?? job.created_at).toLocaleString()}</span>
+          {job.state !== 'running' && <button type="button" aria-label={`Close: ${job.title}`} title="Close"
+            className="-mr-1 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200" onClick={() => dismiss([job.id])}>
+            <X className="h-3.5 w-3.5" /></button>}
         </div>
         {job.state === 'running' && last && <p className="mt-1 text-zinc-400">{last.text}…</p>}
         {job.state === 'succeeded' && job.result && <JobOutcome job={job} />}
@@ -386,6 +485,18 @@ function ChangeLine({ change }: { change: AccountChange | null | undefined }) {
 }
 
 function JobOutcome({ job }: { job: MaintenanceJob }) {
+  if (job.operation === 'import_identities') {
+    const result = job.result as IdentityImportResult;
+    return <div className="mt-1 space-y-0.5 text-zinc-400">
+      <p>Accounts: {result.added} new · {result.existing} already present (saved login updated)</p>
+      {result.backups_added !== undefined && <p>
+        Backups: {result.backups_added} added · {result.duplicates ?? 0} already in the library
+        {!!result.unmatched && <span className="text-amber-300"> · {result.unmatched} without an account</span>}
+      </p>}
+      {!!result.ignored_files && <p className="text-[11px] text-zinc-500">
+        {result.ignored_files} export file{result.ignored_files === 1 ? '' : 's'} skipped (accounts.json, device_info/)</p>}
+    </div>;
+  }
   if (job.operation === 'read') {
     const result = job.result as ReadResult;
     return <div className="mt-1 space-y-0.5 text-zinc-400">
@@ -531,29 +642,78 @@ function RestoreButton({ onClick }: { onClick: () => void }) {
 }
 
 function OwnBackups({ onRestore }: { onRestore: (choice: RestoreChoice) => void }) {
+  const { showConfirm, showAlert, showToast } = useAppDialog();
   const [backups, setBackups] = useState<OwnBackup[] | null>(null);
   const [error, setError] = useState('');
-  useEffect(() => {
-    let current = true;
-    fetchOwnBackups()
-      .then(result => { if (current) setBackups(result); })
-      .catch(reason => { if (current) setError(errorText(reason, 'Could not load Phone Manager backups')); });
-    return () => { current = false; };
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deleting, setDeleting] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const result = await fetchOwnBackups();
+      setBackups(result);
+      setError('');
+      // Drop selections for backups that are gone.
+      setSelected(previous => new Set(result.filter(backup => previous.has(backup.id)).map(backup => backup.id)));
+    } catch (reason) {
+      setError(errorText(reason, 'Could not load Phone Manager backups'));
+    }
   }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const toggle = (id: string, on: boolean) => setSelected(previous => {
+    const next = new Set(previous);
+    if (on) next.add(id); else next.delete(id);
+    return next;
+  });
+  const all = backups ?? [];
+  const allChecked: boolean | 'indeterminate' = selected.size === 0 ? false
+    : selected.size === all.length ? true : 'indeterminate';
+
+  const remove = async () => {
+    const chosen = all.filter(backup => selected.has(backup.id));
+    if (chosen.length === 0) return;
+    const imported = chosen.filter(backup => backup.kind === 'imported').length;
+    const ok = await showConfirm(
+      `Delete ${chosen.length} backup${chosen.length === 1 ? '' : 's'} (${formatSize(chosen.reduce((sum, backup) => sum + backup.size, 0))})` +
+      `${imported ? `, ${imported} of them imported` : ''}? The archive files are removed from this computer and cannot be ` +
+      'recovered. Saved identities and their logins are kept. Hybrid’s library is not touched.',
+      { title: 'Delete backups?', confirmLabel: 'Delete', variant: 'danger' });
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      const result = await deleteOwnBackups(chosen.map(backup => backup.id));
+      showToast(`Deleted ${result.deleted.length} backup${result.deleted.length === 1 ? '' : 's'}`, 'success');
+    } catch (reason) {
+      await showAlert(errorText(reason, 'Could not delete the backups'), { title: 'Backups not deleted', variant: 'warning' });
+    } finally {
+      setDeleting(false);
+      await load();
+    }
+  };
+
   return <section className="space-y-2">
-    <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Phone Manager backups</h2>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Phone Manager backups</h2>
+      {all.length > 0 && <Button size="sm" variant="danger" disabled={selected.size === 0} loading={deleting} onClick={remove}
+        title="Delete the checked backups from this computer">
+        <Trash2 className="mr-1.5 h-3.5 w-3.5" />Delete selected{selected.size ? ` (${selected.size})` : ''}</Button>}
+    </div>
     {error && <Alert variant="warning">{error}</Alert>}
     {!backups && !error && <Spinner label="Loading backups" />}
     {backups && backups.length === 0 && <p className="text-xs text-zinc-500">
-      None yet. Back up a user from the Android users tab; its backup appears here.</p>}
+      None yet. Back up a user from the Android users tab, or import an accounts ZIP on the Identities tab.</p>}
     {backups && backups.length > 0 && <div className="overflow-x-auto rounded-panel border border-border">
       <table className="w-full min-w-[40rem] text-left text-xs">
         <thead className="bg-zinc-900 text-[11px] text-zinc-500">
-          <tr><th className="px-3 py-2 font-medium">Backup</th><th className="px-3 py-2 font-medium">Phone and user</th>
+          <tr><th className="w-8 px-3 py-2"><Checkbox checked={allChecked} ariaLabel="Select all backups"
+              onCheckedChange={on => setSelected(on ? new Set(all.map(backup => backup.id)) : new Set())} /></th>
+            <th className="px-3 py-2 font-medium">Backup</th><th className="px-3 py-2 font-medium">Phone and user</th>
             <th className="px-3 py-2 font-medium">Account at the time</th><th className="px-3 py-2" /></tr>
         </thead>
         <tbody>
           {backups.map(backup => <tr key={backup.id} className="border-t border-zinc-800/70 align-top">
+            <td className="px-3 py-2.5"><Checkbox checked={selected.has(backup.id)} ariaLabel={`Select ${backup.filename}`}
+              onCheckedChange={on => toggle(backup.id, on)} /></td>
             <td className="px-3 py-2.5">
               <p className="break-all font-medium text-zinc-100">{backup.filename}</p>
               <p className="text-[11px] text-zinc-500">{formatSize(backup.size)} · {fromUnix(backup.created)}</p>
@@ -561,12 +721,21 @@ function OwnBackups({ onRestore }: { onRestore: (choice: RestoreChoice) => void 
                 <Badge variant="neutral">Before restore</Badge>{backup.note}</p>}
             </td>
             <td className="px-3 py-2.5 text-zinc-400">
-              <p>{backup.phone_label || backup.phone}</p>
-              <p className="text-[11px] text-zinc-500">{backup.user_name ? `${backup.user_name} · ` : ''}User {backup.user_id} · version {backup.version}</p>
+              {backup.kind === 'imported' ? <>
+                <p className="flex flex-wrap items-center gap-1.5"><Badge variant="neutral">Imported</Badge>{backup.collection}</p>
+                {backup.source_filename && <p className="break-all text-[11px] text-zinc-500">{backup.source_filename}</p>}
+              </> : <>
+                <p>{backup.phone_label || backup.phone}</p>
+                <p className="text-[11px] text-zinc-500">{backup.user_name ? `${backup.user_name} · ` : ''}User {backup.user_id} · version {backup.version}</p>
+              </>}
             </td>
-            <td className="px-3 py-2.5 text-zinc-400">{backup.profile_name ?? <span className="text-zinc-500">No account set up</span>}</td>
+            <td className="px-3 py-2.5 text-zinc-400">
+              {backup.profile_name ?? backup.identity_name
+                ?? (backup.identity_uid ? `UID ${backup.identity_uid}` : <span className="text-zinc-500">No account set up</span>)}
+            </td>
             <td className="px-3 py-2.5 text-right">
-              <RestoreButton onClick={() => onRestore({ source: 'phone_manager', id: backup.id, filename: backup.filename, account: backup.profile_name })} />
+              <RestoreButton onClick={() => onRestore({ source: 'phone_manager', id: backup.id, filename: backup.filename,
+                account: backup.profile_name ?? backup.identity_name })} />
             </td>
           </tr>)}
         </tbody>
@@ -620,7 +789,8 @@ function RestoreDialog({ choice, phones, onClose, onStarted }: {
     if (!preview) return;
     setStarting(true);
     try {
-      await startRestore(serial, preview.user_id, choice.source, choice.id, preview.detaches_account && confirmed);
+      await startRestore(serial, preview.user_id, preview.user_serial, choice.source, choice.id,
+        preview.detaches_account && confirmed);
       showToast(`Restoring into ${userLabel({ name: preview.user_name, user_id: preview.user_id })}`, 'info');
       onStarted(serial);
     } catch (reason) {
@@ -686,64 +856,119 @@ function RestoreDialog({ choice, phones, onClose, onStarted }: {
 }
 
 /** Facebook identities Phone Manager knows of: who they are, which account is them, where they were seen. */
-function IdentitiesSection() {
+function IdentitiesSection({ active }: { active: boolean }) {
   const [rows, setRows] = useState<Identity[] | null>(null);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [revealing, setRevealing] = useState<Identity | null>(null);
+  const [importJob, setImportJob] = useState<MaintenanceJob | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [importError, setImportError] = useState('');
+  const picker = useRef<HTMLInputElement>(null);
+  const completedImport = importJob?.state === 'succeeded' ? importJob.id : null;
   useEffect(() => {
+    if (!active) return;
     let current = true;
     fetchIdentities()
-      .then(result => { if (current) setRows(result); })
+      .then(result => { if (current) { setRows(result); setError(''); } })
       .catch(reason => { if (current) setError(errorText(reason, 'Could not load identities')); });
     return () => { current = false; };
-  }, []);
+  }, [active, completedImport]);
+  useEffect(() => {
+    if (!active) return;
+    let current = true;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const latest = await fetchLatestIdentityImport();
+        if (current && latest) setImportJob(previous =>
+          !previous || latest.created_at >= previous.created_at ? latest : previous);
+      } catch {
+        // A transient connection error should not erase the last known job state.
+      } finally {
+        if (current) timer = window.setTimeout(poll, 2500);
+      }
+    };
+    void poll();
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [active]);
+  const upload = async (file: File) => {
+    setImportError('');
+    if (!file.name.toLowerCase().endsWith('.zip') || file.size === 0 || file.size > 8 * 1024 ** 3) {
+      setImportError('Choose a ZIP no larger than 8 GiB.');
+      return;
+    }
+    setUploading(true);
+    try {
+      setImportJob(await importIdentityZip(file));
+    } catch (reason) {
+      setImportError(errorText(reason, 'Could not start the ZIP import'));
+    } finally {
+      setUploading(false);
+    }
+  };
   const shown = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return (rows ?? []).filter(row => !needle || [row.uid, row.name, ...row.accounts.map(account => account.name)]
       .some(value => value?.toLowerCase().includes(needle)));
   }, [rows, search]);
 
-  if (error) return <Alert variant="warning">{error}</Alert>;
-  if (!rows) return <Spinner label="Loading identities" />;
-  if (rows.length === 0) return <EmptyState icon={<UserRound className="h-6 w-6" />} title="No identities yet"
-    description="An identity is added when a user is read, backed up or restored. Read a user from the Android users tab." />;
   return <div className="space-y-3">
-    <div className="max-w-xs"><Input value={search} onChange={event => setSearch(event.target.value)}
-      placeholder="Search by name, UID or account" aria-label="Search identities" /></div>
-    <div className="overflow-x-auto rounded-panel border border-border">
+    <div className="flex flex-wrap items-center gap-3">
+      <div className="min-w-44 max-w-xs flex-1"><Input value={search} onChange={event => setSearch(event.target.value)}
+        placeholder="Search by name, UID or account" aria-label="Search identities" /></div>
+      <input ref={picker} type="file" accept=".zip,application/zip" aria-label="Identity export ZIP" hidden
+        onChange={event => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (file) void upload(file);
+        }} />
+      <Button size="sm" variant="outline" onClick={() => picker.current?.click()} loading={uploading}
+        disabled={importJob?.state === 'running'} aria-describedby="identity-import-scope">
+        <Upload className="mr-1.5 h-3.5 w-3.5" />{uploading ? 'Uploading ZIP…' : 'Import accounts ZIP'}
+      </Button>
+    </div>
+    <p id="identity-import-scope" className="text-xs text-zinc-400">
+      The ZIP’s account list (name|UID|password|2FA) and its Facebook backups are saved in Phone Manager’s private library.
+      Saved logins are never shown in lists.</p>
+    {importError && <Alert variant="warning">{importError}</Alert>}
+    {importJob && !uploading && <JobList jobs={[importJob]} />}
+    {error && <Alert variant="warning">{error}</Alert>}
+    {!rows && !error && <Spinner label="Loading identities" />}
+    {rows?.length === 0 && <EmptyState icon={<UserRound className="h-6 w-6" />} title="No identities yet"
+      description="Import an identity list or read a user from the Android users tab." />}
+    {!!rows?.length && <div className="overflow-x-auto rounded-panel border border-border">
       <table className="w-full min-w-[48rem] text-left text-xs">
         <thead className="bg-zinc-900 text-[11px] text-zinc-500">
-          <tr><th className="px-3 py-2 font-medium">Facebook identity</th><th className="px-3 py-2 font-medium">Account</th>
+          <tr><th className="px-3 py-2 font-medium">Name</th><th className="px-3 py-2 font-medium">UID</th>
+            <th className="px-3 py-2 font-medium">Account</th>
             <th className="px-3 py-2 font-medium">Last seen on</th><th className="px-3 py-2 font-medium">Backups</th>
             <th className="px-3 py-2 font-medium">Saved login</th></tr>
         </thead>
         <tbody>
-          {shown.map(row => <tr key={row.uid} className="border-t border-zinc-800/70 align-top">
-            <td className="px-3 py-2.5">
-              <p className="font-medium text-zinc-100">{row.name ?? 'Name unknown'}</p>
-              <p className="select-text text-[11px] text-zinc-400">UID {row.uid}</p>
-            </td>
-            <td className="px-3 py-2.5 text-zinc-400">
+          {shown.map(row => <tr key={row.uid} className="whitespace-nowrap border-t border-zinc-800/70 align-middle">
+            <td className="px-3 py-1 font-medium text-zinc-100">{row.name ?? 'Name unknown'}</td>
+            <td className="select-text px-3 py-1 font-mono text-[11px] text-zinc-400">{row.uid}</td>
+            <td className="px-3 py-1 text-zinc-400">
               {row.accounts.length === 0 ? <span className="text-zinc-500">No account</span>
                 : row.accounts.map(account => <p key={account.profile_id}>{account.name}{account.detached ? ' · unlinked' : ''}</p>)}
             </td>
-            <td className="px-3 py-2.5 text-zinc-400">
+            <td className="px-3 py-1 text-zinc-400">
               {row.on_users.length === 0 ? <span className="text-zinc-500">Not on a phone</span>
                 : row.on_users.map(user => <p key={`${user.phone}-${user.user_id}`}>{user.phone} · user {user.user_id}
                   <span className="text-[11px] text-zinc-500"> · {fromUnix(user.at)}</span></p>)}
             </td>
-            <td className="px-3 py-2.5 text-zinc-400">{row.backups}</td>
-            <td className="px-3 py-2.5">
+            <td className="px-3 py-1 text-zinc-400">{row.backups}</td>
+            <td className="px-3 py-1">
               {row.has_password || row.has_2fa
-                ? <Button size="sm" variant="ghost" onClick={() => setRevealing(row)}><Eye className="mr-1.5 h-3.5 w-3.5" />Show</Button>
+                ? <Button size="sm" variant="ghost" className="min-h-6 px-2 py-0" onClick={() => setRevealing(row)}><Eye className="mr-1.5 h-3.5 w-3.5" />Show</Button>
                 : <span className="text-zinc-500">None saved</span>}
             </td>
           </tr>)}
         </tbody>
       </table>
-    </div>
-    {shown.length === 0 && <p className="text-xs text-zinc-500">No identities match “{search}”.</p>}
+    </div>}
+    {!!rows?.length && shown.length === 0 && <p className="text-xs text-zinc-500">No identities match “{search}”.</p>}
     {revealing && <CredentialsDialog identity={revealing} onClose={() => setRevealing(null)} />}
   </div>;
 }

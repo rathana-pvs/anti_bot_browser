@@ -87,7 +87,8 @@ def _process_alive(record: dict[str, Any]) -> bool:
     except psutil.Error:
         return True  # It exists but can't be inspected; assume it is ours rather than release early.
     # A reused PID belongs to a process that started later than the one recorded.
-    return abs(started - float(record.get("pid_started") or 0)) < 1.0
+    expected = record.get("pid_started")
+    return expected is None or abs(started - expected) < 1.0
 
 
 def _settle(key: str) -> dict[str, Any] | None:
@@ -205,6 +206,8 @@ def clear_interrupted(serial: str) -> dict[str, Any]:
         key, record = _find(serial)
         if record is None or record.get("state") != INTERRUPTED:
             raise ReservationError("This phone has no interrupted reservation to clear.")
+        if _process_alive(record):
+            raise ReservationError("The maintenance worker is still running. Wait for it to finish.")
         del _load()[key]
         _save()
         return dict(record)

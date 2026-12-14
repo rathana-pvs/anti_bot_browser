@@ -128,7 +128,10 @@ def phone_reader(client: AdbClient, serial: str, user_id: int) -> Reader:
 
     def read(relative: str) -> bytes:
         path = shlex.quote(f"{root}/{relative}")
-        size = client.shell(serial, "sh", "-c", f"test -f {path} && test ! -L {path} && stat -c %s {path} || true").strip()
+        # `adb shell` joins its arguments with spaces, so the script goes as one quoted argument:
+        # passed as `sh`, `-c`, script, the phone's shell would run only `sh -c test`.
+        script = f"test -f {path} && test ! -L {path} && stat -c %s {path} || true"
+        size = client.shell(serial, f"sh -c {shlex.quote(script)}").strip()
         if not size.isdigit():
             return b""
         if int(size) > MAX_METADATA:
@@ -162,24 +165,29 @@ def _config(profile_id: str) -> dict | None:
     return config if isinstance(config, dict) else None
 
 
-def apply_to_account(phone: str, user_id: int, uid: str | None) -> dict[str, Any] | None:
+def apply_to_account(phone: str, user_id: int, user_serial: int | None, uid: str | None) -> dict[str, Any] | None:
     """Applies what the phone showed on a user to the account linked to it. Returns what changed:
     {profile_id, name, change: recorded|held_mismatch|held_duplicate}, or None."""
     from backend.modules.phone_manager import jobs  # imports this module
-    link = jobs.linked_account(phone, user_id)
-    if not link or not uid:
+    link = jobs.linked_account(phone, user_id, user_serial)
+    if not link or not uid or user_serial is None:
         return None
+    binding = (phone, user_id, user_serial)
     current = account_uid(link["profile_id"])
     if current == uid:
         return None
     if current is None:
         owner = active_account_with(uid, except_profile=link["profile_id"])
         if owner:
-            android_devices.hold_account(link["profile_id"], f"Its Facebook identity is already the account {owner['name']}")
+            if not android_devices.hold_account(link["profile_id"], f"Its Facebook identity is already the account {owner['name']}",
+                                                binding=binding):
+                return None
             return {"profile_id": link["profile_id"], "name": link["name"], "change": "held_duplicate", "other": owner}
-        android_devices.set_facebook_uid(link["profile_id"], uid)
+        if not android_devices.set_facebook_uid(link["profile_id"], uid, binding=binding):
+            return None
         return {"profile_id": link["profile_id"], "name": link["name"], "change": "recorded"}
-    android_devices.hold_account(link["profile_id"], "Identity on the phone changed")
+    if not android_devices.hold_account(link["profile_id"], "Identity on the phone changed", binding=binding):
+        return None
     return {"profile_id": link["profile_id"], "name": link["name"], "change": "held_mismatch", "found": uid}
 
 
@@ -196,6 +204,6 @@ def uid_on_user(phone: str, user_id: int, user_serial: int | None) -> str | None
     with a different serial is a different user, so its observations don't count."""
     from backend.modules.phone_manager import library
     for held in library.current_holders(android_devices.canonical_serial(phone)):
-        if held["user_id"] == user_id and (user_serial is None or held["user_serial"] in (None, user_serial)):
+        if user_serial is not None and held["user_id"] == user_id and held["user_serial"] == user_serial:
             return held["uid"]
     return None
