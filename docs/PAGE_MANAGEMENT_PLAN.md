@@ -172,7 +172,10 @@ Goal: see a risky Page before it is lost.
   reason is shown on the admin. Restores settle in the background every 15 s while one runs, and
   whenever the Pages are read.
 
-## Phase 5: post to a Page
+## Phase 5: post to a Page (dropped)
+
+Not planned: decided on 2026-12-14 that Page Manager does not post. Kept here
+only as a record of what was considered.
 
 Goal: posts, schedules and batches target a Page, and the app picks the admin.
 

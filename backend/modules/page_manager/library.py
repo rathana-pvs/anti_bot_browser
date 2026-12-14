@@ -21,7 +21,6 @@ from backend.config import DATA_DIR
 
 LIBRARY_DIR = DATA_DIR / "page_manager"
 ID_RE = re.compile(r"[0-9]{5,30}")
-ROLES = ("admin", "editor", "moderator", "unknown")
 # How a Page or an admin became known: entered by hand, because an account works as the Page, or
 # because a warming visit saw the account switched into the Page.
 MANUAL, ACCOUNT, SEEN = "manual", "account", "seen"
@@ -184,6 +183,28 @@ def update_page(page_id: str, changes: dict[str, Any]) -> dict[str, Any]:
             db.close()
 
 
+def change_page_id(old: str, new: str) -> None:
+    """Moves a Page to another ID (its link was wrong): the Page row, its admins, follower history
+    and restores move together, in one transaction."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                if not db.execute("SELECT 1 FROM pages WHERE page_id = ?", (old,)).fetchone():
+                    raise PageError("That Page is not in Page Manager.")
+                if db.execute("SELECT 1 FROM pages WHERE page_id = ?", (new,)).fetchone():
+                    raise PageError(f"Page {new} is already in Page Manager. Delete one of the two first.")
+                columns = [row["name"] for row in db.execute("PRAGMA table_info(pages)") if row["name"] != "page_id"]
+                db.execute(f"INSERT INTO pages (page_id, {', '.join(columns)}) "
+                           f"SELECT ?, {', '.join(columns)} FROM pages WHERE page_id = ?", (new, old))
+                db.execute("UPDATE pages SET updated = ? WHERE page_id = ?", (time.time(), new))
+                for table in ("page_admins", "page_followers", "page_restores"):
+                    db.execute(f"UPDATE {table} SET page_id = ? WHERE page_id = ?", (new, old))
+                db.execute("DELETE FROM pages WHERE page_id = ?", (old,))
+        finally:
+            db.close()
+
+
 def delete_page(page_id: str) -> None:
     with _lock:
         db = _connect()
@@ -218,12 +239,10 @@ def pages() -> list[dict[str, Any]]:
     return [{**page, "admin_rows": admins.get(page["page_id"], [])} for page in rows]
 
 
-def add_admin(page_id: str, uid: str, role: str = "unknown", source: str = MANUAL) -> dict[str, Any]:
-    """Adds an admin, or brings back one that was marked removed. An admin already there keeps its
-    role unless a known role is given."""
+def add_admin(page_id: str, uid: str, source: str = MANUAL) -> dict[str, Any]:
+    """Adds an admin, or brings back one that was marked removed. Every admin is just an admin:
+    Page Manager keeps no roles (the old role column is always 'admin' for new rows)."""
     uid = valid_uid(uid)
-    if role not in ROLES:
-        raise PageError(f"The role must be one of: {', '.join(ROLES)}.")
     with _lock:
         db = _connect()
         try:
@@ -231,25 +250,9 @@ def add_admin(page_id: str, uid: str, role: str = "unknown", source: str = MANUA
                 if not db.execute("SELECT 1 FROM pages WHERE page_id = ?", (page_id,)).fetchone():
                     raise PageError("That Page is not in Page Manager.")
                 now = time.time()
-                db.execute("""INSERT INTO page_admins (page_id, uid, role, source, first_seen) VALUES (?, ?, ?, ?, ?)
-                              ON CONFLICT(page_id, uid) DO UPDATE SET removed_at = NULL,
-                                role = CASE WHEN excluded.role != 'unknown' THEN excluded.role ELSE page_admins.role END""",
-                           (page_id, uid, role, source, now))
-                return dict(db.execute("SELECT * FROM page_admins WHERE page_id = ? AND uid = ?", (page_id, uid)).fetchone())
-        finally:
-            db.close()
-
-
-def set_admin_role(page_id: str, uid: str, role: str) -> dict[str, Any]:
-    if role not in ROLES:
-        raise PageError(f"The role must be one of: {', '.join(ROLES)}.")
-    with _lock:
-        db = _connect()
-        try:
-            with db:
-                if not db.execute("UPDATE page_admins SET role = ? WHERE page_id = ? AND uid = ?",
-                                  (role, page_id, uid)).rowcount:
-                    raise PageError("That identity is not an admin of this Page.")
+                db.execute("""INSERT INTO page_admins (page_id, uid, role, source, first_seen) VALUES (?, ?, 'admin', ?, ?)
+                              ON CONFLICT(page_id, uid) DO UPDATE SET removed_at = NULL""",
+                           (page_id, uid, source, now))
                 return dict(db.execute("SELECT * FROM page_admins WHERE page_id = ? AND uid = ?", (page_id, uid)).fetchone())
         finally:
             db.close()
@@ -310,7 +313,7 @@ def admin_seen(page_id: str, uid: str, when: float | None = None) -> None:
                 if not db.execute("SELECT 1 FROM pages WHERE page_id = ?", (page_id,)).fetchone():
                     return
                 db.execute("""INSERT INTO page_admins (page_id, uid, role, source, first_seen, last_seen)
-                              VALUES (?, ?, 'unknown', ?, ?, ?)
+                              VALUES (?, ?, 'admin', ?, ?, ?)
                               ON CONFLICT(page_id, uid) DO UPDATE SET removed_at = NULL,
                                 last_seen = MAX(COALESCE(page_admins.last_seen, 0), excluded.last_seen)""",
                            (page_id, uid, SEEN, when, when))

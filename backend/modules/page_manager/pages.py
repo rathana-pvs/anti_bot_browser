@@ -98,6 +98,24 @@ def _timestamp(value: Any) -> float | None:
     return None
 
 
+def _phone_history() -> dict[str, set[str]]:
+    try:
+        from backend.modules.phone_manager import library as phone_library
+        return phone_library.phones_by_identity()
+    except Exception as error:
+        print(f"[Page Manager] Could not read Phone Manager history: {error}")
+        return {}
+
+
+def _connected_phones() -> set[str]:
+    """Phones ADB sees right now. Nothing on the phone is changed."""
+    try:
+        return {android_devices.canonical_serial(device["serial"]) for device in android_devices._client().devices()
+                if device.get("state") == "device"}
+    except Exception:
+        return set()
+
+
 def _identity_names() -> dict[str, str]:
     try:
         from backend.modules.phone_manager import library as phone_library
@@ -257,7 +275,7 @@ def _admin(uid: str | None, row: dict | None, account: dict | None, backups: dic
     else:
         state = "missing"
     return {"uid": uid, "name": (account or {}).get("name") or names.get(uid or "") or None,
-            "role": (row or {}).get("role", "unknown"), "source": (row or {}).get("source", library.ACCOUNT),
+            "source": (row or {}).get("source", library.ACCOUNT),
             "listed": row is not None, "first_seen": (row or {}).get("first_seen"),
             "last_seen": (row or {}).get("last_seen"), "removed_at": (row or {}).get("removed_at"),
             "state": state, "account": account, "backups": backups or {"count": 0, "latest": None, "sources": []}}
@@ -298,15 +316,64 @@ def _suggestions(active: list[dict], known_pages: list[dict]) -> list[dict[str, 
 
 def candidates() -> list[dict[str, Any]]:
     """Identities that can be added as admins: active accounts with a known UID, and identities
-    Phone Manager knows (from phones or backups) that no active account is."""
-    active = accounts()
-    rows = [{"uid": entry["uid"], "name": entry["name"], "profile_id": entry["profile_id"],
-             "where": entry["where"]["label"]} for entry in active if entry["uid"]]
+    Phone Manager knows (on a phone user or only in backups) that no active account is.
+
+    kind is pc, phone (an account on a phone), on_phone (seen on a phone user that has no account)
+    or backup (only in backups). phone and phone_label say which phone it is on now, for the phone
+    kinds. phones lists every phone it is on now or was ever seen on or backed up from, each with
+    whether it is connected now."""
+    devices = android_devices.load_store().get("devices", {})
+    backups = _backups()
+    history = _phone_history()
+    connected = _connected_phones()
+
+    def phone_label(serial: str | None) -> str | None:
+        return ((devices.get(serial) or {}).get("label") or serial) if serial else None
+
+    def backup_info(uid: str, now: str | None) -> dict[str, Any]:
+        entry = backups.get(uid) or {}
+        serials = {android_devices.canonical_serial(serial) for serial in history.get(uid, set()) if serial}
+        if now:
+            serials.add(now)
+        phones = sorted(({"serial": serial, "label": phone_label(serial), "now": serial == now,
+                          "connected": serial in connected} for serial in serials),
+                        key=lambda phone: (not phone["now"], str(phone["label"]).casefold()))
+        return {"backups": entry.get("count", 0), "latest_backup": entry.get("latest"), "phones": phones}
+
+    rows = []
+    for entry in accounts():
+        if not entry["uid"]:
+            continue
+        where = entry["where"]
+        on_phone = where["surface"] == "phone"
+        rows.append({"uid": entry["uid"], "name": entry["name"], "profile_id": entry["profile_id"],
+                     "where": where["label"], "kind": "phone" if on_phone else "pc",
+                     "phone": where.get("phone") if on_phone else None,
+                     "phone_label": phone_label(where.get("phone")) if on_phone else None,
+                     "user": where["label"].split(" · ", 1)[-1] if on_phone else None,
+                     "state": entry["state"], "page_id": entry["page_id"],
+                     **backup_info(entry["uid"], where.get("phone") if on_phone else None)})
     seen = {row["uid"] for row in rows}
     names = _identity_names()
-    for uid in sorted(_backups().keys() | names.keys()):
-        if uid not in seen:
-            rows.append({"uid": uid, "name": names.get(uid), "profile_id": None, "where": "Backup or Phone Manager only"})
+    holders: dict[str, dict[str, Any]] = {}
+    try:
+        from backend.modules.phone_manager import library as phone_library
+        for held in phone_library.current_holders():
+            if held.get("uid") and held["uid"] not in holders:
+                holders[held["uid"]] = held
+    except Exception as error:
+        print(f"[Page Manager] Could not read Phone Manager users: {error}")
+    for uid in sorted(backups.keys() | names.keys() | holders.keys()):
+        if uid in seen:
+            continue
+        held = holders.get(uid)
+        serial = android_devices.canonical_serial(held["phone"]) if held and held.get("phone") else None
+        label = phone_label(serial)
+        rows.append({"uid": uid, "name": names.get(uid), "profile_id": None,
+                     "where": f"{label} · user {held['user_id']} · no account" if held else "Backup only",
+                     "kind": "on_phone" if held else "backup", "phone": serial, "phone_label": label,
+                     "user": f"user {held['user_id']}" if held else None,
+                     "state": None, "page_id": None, **backup_info(uid, serial)})
     return rows
 
 
@@ -418,6 +485,32 @@ def remove_admin(page_id: str, uid: str) -> None:
         if entry["uid"] == uid and entry["page_id"] == page_id:
             raise PageError(f"{entry['name']} works as this Page. Change its working Page first.")
     library.remove_admin(page_id, uid)
+
+
+def change_link(page_id: str, link: str) -> str:
+    """Points a Page at another link. When the link carries another Page ID, the Page moves to it
+    with its admins, follower history and restores, and every account working as it follows.
+    Refused while a restore for the Page runs. Returns the Page's ID afterwards."""
+    from backend.modules.page_manager import restore
+    new = library.parse_page_id(link)
+    if new == page_id:
+        return page_id
+    if any(record["page_id"] == page_id for record in library.restores(state=restore.RUNNING)):
+        raise PageError("A restore for this Page is running. Change the link when it has finished.")
+    library.change_page_id(page_id, new)
+    with creation_lock():
+        for config in _configs():
+            account = config.get("account") or {}
+            if account.get("page_id") != page_id:
+                continue
+            path = android_devices.PROFILES_DIR / config["id"] / "config.json"
+            try:
+                current = json.loads(path.read_text(encoding="utf-8"))
+                current.setdefault("account", {})["page_id"] = new
+                atomic_write_json(path, current)
+            except (OSError, ValueError) as error:
+                print(f"[Page Manager] Could not move {config['id']} to Page {new}: {error}")
+    return new
 
 
 def delete_page(page_id: str) -> None:

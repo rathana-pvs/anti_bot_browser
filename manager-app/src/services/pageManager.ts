@@ -2,7 +2,6 @@ import { API_BASE, apiError } from './api';
 
 const BASE = () => `${API_BASE}/page-manager`;
 
-export type AdminRole = 'admin' | 'editor' | 'moderator' | 'unknown';
 /** Where an admin is now: an active account (live, held, attention), only a backup, or neither. */
 export type AdminState = 'live' | 'held' | 'attention' | 'backup_only' | 'missing';
 
@@ -23,7 +22,6 @@ export interface PageAccount {
 export interface PageAdmin {
   uid: string | null;
   name: string | null;
-  role: AdminRole;
   source: 'manual' | 'account' | 'seen';
   /** False for an account that works as the Page but whose UID is not known yet. */
   listed: boolean;
@@ -99,7 +97,14 @@ export interface PagesOverview {
   not_seen_days: number;
 }
 
-export interface AdminCandidate { uid: string; name: string | null; profile_id: string | null; where: string }
+export type CandidateKind = 'pc' | 'phone' | 'on_phone' | 'backup';
+export interface AdminCandidate {
+  uid: string; name: string | null; profile_id: string | null; where: string;
+  kind: CandidateKind; phone: string | null; phone_label: string | null; user: string | null;
+  state: string | null; page_id: string | null; backups: number; latest_backup: number | null;
+  /** Every phone it is on now or was seen on or backed up from. */
+  phones: { serial: string; label: string; now: boolean; connected: boolean }[];
+}
 export interface AccountChoice { profile_id: string; name: string; uid: string | null; page_id: string | null; state: string; where: string }
 
 export interface NewPage {
@@ -136,14 +141,12 @@ export const fetchFollowerHistory = (pageId: string) =>
 export const fetchPageAccounts = () => get<AccountChoice[]>('/accounts', 'Could not load accounts');
 
 export const createPage = (value: NewPage) => send<FacebookPage>('/pages', 'POST', value, 'Could not add the Page');
-export const updatePage = (pageId: string, changes: Partial<Pick<FacebookPage, 'name' | 'username' | 'category' | 'group_name' | 'notes' | 'tags' | 'status'>>) =>
+export const updatePage = (pageId: string, changes: Partial<Pick<FacebookPage, 'name' | 'username' | 'category' | 'group_name' | 'notes' | 'tags' | 'status'>> & { link?: string }) =>
   send<FacebookPage>(page(pageId), 'PATCH', changes, 'Could not save the Page');
 export const deletePage = (pageId: string) => send<{ deleted: string }>(page(pageId), 'DELETE', undefined, 'Could not delete the Page');
 
-export const addPageAdmin = (pageId: string, uid: string, role: AdminRole) =>
-  send(`${page(pageId)}/admins`, 'POST', { uid, role }, 'Could not add the admin');
-export const setPageAdminRole = (pageId: string, uid: string, role: AdminRole) =>
-  send(`${page(pageId)}/admins/${encodeURIComponent(uid)}`, 'PATCH', { role }, 'Could not change the role');
+export const addPageAdmin = (pageId: string, uid: string) =>
+  send(`${page(pageId)}/admins`, 'POST', { uid }, 'Could not add the admin');
 export const removePageAdmin = (pageId: string, uid: string) =>
   send(`${page(pageId)}/admins/${encodeURIComponent(uid)}`, 'DELETE', undefined, 'Could not remove the admin');
 

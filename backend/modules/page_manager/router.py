@@ -24,6 +24,7 @@ class NewPage(BaseModel):
 
 
 class PageChanges(BaseModel):
+    link: Optional[str] = None
     name: Optional[str] = None
     username: Optional[str] = None
     category: Optional[str] = None
@@ -35,11 +36,6 @@ class PageChanges(BaseModel):
 
 class NewAdmin(BaseModel):
     uid: str
-    role: str = "unknown"
-
-
-class AdminChanges(BaseModel):
-    role: str
 
 
 class WorkingPage(BaseModel):
@@ -78,7 +74,11 @@ def create_page(body: NewPage) -> dict:
 @router.patch("/pages/{page_id}")
 def update_page(page_id: str, body: PageChanges) -> dict:
     try:
-        return library.update_page(page_id, body.model_dump(exclude_unset=True))
+        changes = body.model_dump(exclude_unset=True)
+        link = changes.pop("link", None)
+        if link is not None:
+            page_id = pages.change_link(page_id, link)
+        return library.update_page(page_id, changes)
     except PageError as error:
         raise _refused(error) from error
 
@@ -101,15 +101,7 @@ def follower_history(page_id: str) -> list[dict]:
 @router.post("/pages/{page_id}/admins")
 def add_admin(page_id: str, body: NewAdmin) -> dict:
     try:
-        return library.add_admin(page_id, body.uid, body.role)
-    except PageError as error:
-        raise _refused(error) from error
-
-
-@router.patch("/pages/{page_id}/admins/{uid}")
-def update_admin(page_id: str, uid: str, body: AdminChanges) -> dict:
-    try:
-        return library.set_admin_role(page_id, uid, body.role)
+        return library.add_admin(page_id, body.uid)
     except PageError as error:
         raise _refused(error) from error
 

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Archive, ArchiveRestore, ExternalLink, Flag, OctagonAlert, Pencil, Plus, RefreshCw, RotateCcw, ScanSearch, Trash2, UserMinus, UserPlus, Users } from 'lucide-react';
+import { AlertTriangle, Archive, ArchiveRestore, ExternalLink, Flag, OctagonAlert, Pencil, Plus, RefreshCw, RotateCcw, ScanSearch, Search, Smartphone, Monitor, Trash2, UserMinus, UserPlus, Users } from 'lucide-react';
 import {
-  AccountChoice, AdminCandidate, AdminRole, AdminState, FacebookPage, FollowerReading, NewPage, PageAdmin, PageHealth, RestoreOptions, PageSuggestion, PagesOverview,
+  AccountChoice, AdminCandidate, AdminState, CandidateKind, FacebookPage, FollowerReading, NewPage, PageAdmin, PageHealth, RestoreOptions, PageSuggestion, PagesOverview,
   addPageAdmin, createPage, deletePage, fetchAdminCandidates, fetchFollowerHistory, fetchPageAccounts, fetchPages, removePageAdmin,
-  fetchRestoreOptions, readPcIdentities, restorePageAdmin, setPageAdminRole, setWorkingPage, updatePage,
+  fetchRestoreOptions, readPcIdentities, restorePageAdmin, setWorkingPage, updatePage,
 } from '../../services/pageManager';
 import { FollowersChart } from './FollowersChart';
 import { Alert } from '../../components/ui/Alert';
@@ -27,10 +27,6 @@ const STATE: Record<AdminState, { label: string; variant: 'success' | 'warning' 
   missing: { label: 'Missing', variant: 'neutral', hint: 'No active account and no backup of this identity.' },
 };
 
-const ROLES: { value: AdminRole; label: string }[] = [
-  { value: 'admin', label: 'Admin' }, { value: 'editor', label: 'Editor' },
-  { value: 'moderator', label: 'Moderator' }, { value: 'unknown', label: 'Role unknown' },
-];
 
 const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 const fromUnix = (seconds: number | null) => seconds ? new Date(seconds * 1000).toLocaleDateString() : '—';
@@ -83,6 +79,7 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
   }), [overview, search, status, attentionOnly]);
 
   const current = overview?.pages.find(page => page.page_id === selected) ?? null;
+  const pageNames = useMemo(() => Object.fromEntries((overview?.pages ?? []).map(page => [page.page_id, page.name])), [overview]);
   const danger = (overview?.pages ?? []).filter(page => page.health.level === 'danger').length;
   const warning = (overview?.pages ?? []).filter(page => page.health.level === 'warning').length;
 
@@ -158,8 +155,8 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
         </div>
       </aside>
       <section className="min-h-0 flex-1 overflow-y-auto p-5">
-        {current ? <PageDetail page={current} notSeenDays={overview.not_seen_days} onChanged={load} onOpenAccount={onOpenAccount}
-          onDeleted={() => { setSelected(null); void load(); }} />
+        {current ? <PageDetail page={current} pageNames={pageNames} notSeenDays={overview.not_seen_days} onChanged={load} onOpenAccount={onOpenAccount}
+          onDeleted={() => { setSelected(null); void load(); }} onMoved={pageId => { setSelected(pageId); void load(); }} />
           : <EmptyState icon={<Flag className="h-6 w-6" />} title="Choose a Page"
             description="Each Page lists its admins by Facebook UID, and where each one is: a live account, on hold, or only in a backup." />}
       </section>
@@ -202,8 +199,8 @@ function Suggestions({ suggestions, pages, onCreate, onChanged }: {
   </div>;
 }
 
-function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: {
-  page: FacebookPage; notSeenDays: number; onChanged: () => void; onDeleted: () => void; onOpenAccount: (profileId: string) => void;
+function PageDetail({ page, pageNames, notSeenDays, onChanged, onMoved, onDeleted, onOpenAccount }: {
+  page: FacebookPage; pageNames: Record<string, string>; notSeenDays: number; onChanged: () => void; onMoved: (pageId: string) => void; onDeleted: () => void; onOpenAccount: (profileId: string) => void;
 }) {
   const { showConfirm, showAlert, showToast } = useAppDialog();
   const [editing, setEditing] = useState(false);
@@ -274,7 +271,7 @@ function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: 
       <Button size="sm" variant="outline" onClick={() => window.open(`https://www.facebook.com/profile.php?id=${page.page_id}`, '_blank', 'noopener')}>
         <ExternalLink className="mr-1.5 h-3.5 w-3.5" />Open on Facebook
       </Button>
-      <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Rename</Button>
+      <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Edit</Button>
       <Button size="sm" variant="outline" onClick={() => void toggleArchive()}>
         {page.status === 'active' ? <><Archive className="mr-1.5 h-3.5 w-3.5" />Archive</> : <><ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore</>}
       </Button>
@@ -301,7 +298,7 @@ function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: 
         : <div className="overflow-hidden rounded-lg border border-border">
           <table className="w-full text-left text-xs">
             <thead className="bg-surface text-[11px] text-zinc-500">
-              <tr><th className="px-3 py-2 font-medium">Admin</th><th className="px-3 py-2 font-medium">Role</th>
+              <tr><th className="px-3 py-2 font-medium">Admin</th>
                 <th className="px-3 py-2 font-medium">Where</th><th className="px-3 py-2 font-medium">State</th>
                 <th className="px-3 py-2 font-medium">Backups</th><th className="px-3 py-2" /></tr>
             </thead>
@@ -310,12 +307,6 @@ function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: 
                 <td className="px-3 py-2">
                   <span className="block text-zinc-100">{admin.name ?? 'Unnamed identity'}</span>
                   <span className="block text-[11px] text-zinc-500">{admin.uid ? `UID ${admin.uid}` : 'UID not known yet'}</span>
-                </td>
-                <td className="w-36 px-3 py-2">
-                  {admin.listed && admin.uid
-                    ? <Select value={admin.role} options={ROLES} ariaLabel={`Role of ${admin.name ?? admin.uid}`}
-                      onValueChange={role => void run(() => setPageAdminRole(page.page_id, admin.uid!, role as AdminRole), 'Could not change the role')} />
-                    : <span className="text-zinc-500">—</span>}
                 </td>
                 <td className="px-3 py-2 text-zinc-300">
                   {admin.account ? <>
@@ -351,11 +342,12 @@ function PageDetail({ page, notSeenDays, onChanged, onDeleted, onOpenAccount }: 
           </table>
         </div>}
     </div>
-    {editing && <PageDialog page={page} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); onChanged(); }} />}
+    {editing && <PageDialog page={page} onClose={() => setEditing(false)}
+      onSaved={saved => { setEditing(false); if (saved.page_id !== page.page_id) onMoved(saved.page_id); else onChanged(); }} />}
     {adding === 'account' && <AddAccountDialog page={page} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
     {restoringAdmin && <RestoreAdminDialog page={page} admin={restoringAdmin} onClose={() => setRestoringAdmin(null)}
       onStarted={() => { setRestoringAdmin(null); onChanged(); }} />}
-    {adding === 'admin' && <AddAdminDialog page={page} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
+    {adding === 'admin' && <AddAdminDialog page={page} pageNames={pageNames} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
   </div>;
 }
 
@@ -382,7 +374,8 @@ function followerTrend(history: FollowerReading[]) {
 function PageDialog({ page, initial, onClose, onSaved }: {
   page?: FacebookPage; initial?: Partial<NewPage>; onClose: () => void; onSaved: (page: FacebookPage) => void;
 }) {
-  const [link, setLink] = useState(page?.page_id ?? initial?.page_id ?? '');
+  const startLink = page ? `https://www.facebook.com/profile.php?id=${page.page_id}` : initial?.page_id ?? '';
+  const [link, setLink] = useState(startLink);
   const [name, setName] = useState(page?.name ?? initial?.name ?? '');
   const [nameTouched, setNameTouched] = useState(!!(page?.name ?? initial?.name));
   const [saving, setSaving] = useState(false);
@@ -400,7 +393,7 @@ function PageDialog({ page, initial, onClose, onSaved }: {
     setSaving(true);
     setError('');
     try {
-      onSaved(page ? await updatePage(page.page_id, { name })
+      onSaved(page ? await updatePage(page.page_id, link.trim() !== startLink ? { name, link: link.trim() } : { name })
         : await createPage({ name, page_id: link, followers: initial?.followers ?? null, profile_ids: initial?.profile_ids ?? [] }));
     } catch (reason) {
       setError(errorText(reason, 'Could not save the Page'));
@@ -409,15 +402,17 @@ function PageDialog({ page, initial, onClose, onSaved }: {
     }
   };
 
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title={page ? 'Rename Page' : 'Add Page'} className="max-w-lg"
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title={page ? 'Edit Page' : 'Add Page'} className="max-w-lg"
     description={page ? undefined : accounts ? `${accounts} account(s) will work as this Page.` : undefined}
     footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button>
-      <Button onClick={() => void save()} loading={saving} disabled={!name.trim() || (!page && !link.trim())}>{page ? 'Save' : 'Add Page'}</Button></>}>
+      <Button onClick={() => void save()} loading={saving} disabled={!name.trim() || !link.trim()}>{page ? 'Save' : 'Add Page'}</Button></>}>
     <div className="space-y-3">
       {error && <Alert variant="warning">{error}</Alert>}
-      {!page && <Field label="Page link" htmlFor="page-link" description="Copy it from the Page's address bar, such as facebook.com/profile.php?id=… The Page ID alone works too.">
-        <Input id="page-link" value={link} onChange={event => changeLink(event.target.value)} autoFocus />
-      </Field>}
+      <Field label="Page link" htmlFor="page-link" description={page
+        ? 'A link with another Page ID moves this Page to it, with its admins, follower history and the accounts working as it.'
+        : "Copy it from the Page's address bar, such as facebook.com/profile.php?id=… The Page ID alone works too."}>
+        <Input id="page-link" value={link} onChange={event => changeLink(event.target.value)} autoFocus={!page} />
+      </Field>
       <Field label="Page name" htmlFor="page-name">
         <Input id="page-name" value={name} onChange={event => { setName(event.target.value); setNameTouched(true); }} autoFocus={!!page} />
       </Field>
@@ -570,48 +565,100 @@ function RestoreAdminDialog({ page, admin, onClose, onStarted }: {
   </Dialog>;
 }
 
-function AddAdminDialog({ page, onClose, onSaved }: { page: FacebookPage; onClose: () => void; onSaved: () => void }) {
+const KIND_FILTERS: { value: 'all' | CandidateKind; label: string }[] = [
+  { value: 'all', label: 'All' }, { value: 'pc', label: 'PC' }, { value: 'phone', label: 'Phone account' },
+  { value: 'on_phone', label: 'On a phone, no account' }, { value: 'backup', label: 'Backup only' },
+];
+const KIND_ORDER: Record<CandidateKind, number> = { pc: 0, phone: 1, on_phone: 2, backup: 3 };
+const ALL_PHONES = '__all__';
+const CONNECTED_PHONES = '__connected__';
+
+function KindIcon({ kind }: { kind: CandidateKind }) {
+  const Icon = kind === 'pc' ? Monitor : kind === 'backup' ? Archive : Smartphone;
+  return <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
+    kind === 'backup' ? 'border-zinc-800 bg-zinc-900 text-zinc-500' : 'border-zinc-700 bg-zinc-800/70 text-zinc-300')}>
+    <Icon className="h-4 w-4" aria-hidden /></span>;
+}
+
+function CandidateRow({ row, pageNames }: { row: AdminCandidate; pageNames: Record<string, string> }) {
+  const place = row.kind === 'pc' ? 'PC' : row.kind === 'backup' ? 'Backup only'
+    : [row.phone_label, row.user].filter(Boolean).join(' · ');
+  const past = row.phones.filter(phone => !phone.now);
+  return <div className="flex min-w-0 items-center gap-3">
+    <KindIcon kind={row.kind} />
+    <div className="min-w-0 flex-1">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="truncate text-sm font-medium text-zinc-100">{row.name ?? 'Unnamed'}</span>
+        {row.state === 'held' && <Badge variant="warning">On hold</Badge>}
+        {row.state === 'attention' && <Badge variant="warning">Needs attention</Badge>}
+        {row.kind === 'on_phone' && <Badge>No account</Badge>}
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-[11px] text-zinc-500">
+        <span className="font-mono">{row.uid}</span>
+        <span aria-hidden>·</span><span className="truncate">{place}</span>
+        {row.backups > 0 && <><span aria-hidden>·</span><span>{row.backups} backup{row.backups === 1 ? '' : 's'}</span></>}
+        {past.length > 0 && <><span aria-hidden>·</span><span className="truncate">Was on {past.map(phone => phone.label).join(', ')}</span></>}
+        {row.page_id && <><span aria-hidden>·</span><span className="truncate">Works as {pageNames[row.page_id] ?? row.page_id}</span></>}
+      </div>
+    </div>
+  </div>;
+}
+
+function AddAdminDialog({ page, pageNames, onClose, onSaved }: {
+  page: FacebookPage; pageNames: Record<string, string>; onClose: () => void; onSaved: () => void;
+}) {
   const [candidates, setCandidates] = useState<AdminCandidate[] | null>(null);
   const [query, setQuery] = useState('');
+  const [kind, setKind] = useState<'all' | CandidateKind>('all');
+  const [phone, setPhone] = useState(ALL_PHONES);
   const [chosen, setChosen] = useState<string | null>(null);
   const [active, setActive] = useState(0);
-  const [role, setRole] = useState<AdminRole>('admin');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     fetchAdminCandidates().then(setCandidates).catch(reason => setError(errorText(reason, 'Could not load identities')));
   }, []);
-  const listed = new Set(page.admins.filter(admin => !admin.removed_at && admin.listed).map(admin => admin.uid));
-  const available = (candidates ?? []).filter(row => !listed.has(row.uid));
-  // Search by name, UID or where the identity is; a UID nobody has can be used as typed.
+  const listed = useMemo(() => new Set(page.admins.filter(admin => !admin.removed_at && admin.listed).map(admin => admin.uid)),
+    [page.admins]);
+  const available = useMemo(() => (candidates ?? []).filter(row => !listed.has(row.uid))
+    .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || (a.name ?? '~').localeCompare(b.name ?? '~')),
+  [candidates, listed]);
+  // Every phone any identity is on now or was on before; connected ones first.
+  const phones = useMemo(() => {
+    const seen = new Map<string, { label: string; connected: boolean }>();
+    for (const row of available) for (const item of row.phones) seen.set(item.serial, { label: item.label, connected: item.connected });
+    return [...seen].sort(([, a], [, b]) => Number(b.connected) - Number(a.connected) || a.label.localeCompare(b.label))
+      .map(([value, item]) => ({ value, label: item.connected ? `${item.label} · connected` : item.label }));
+  }, [available]);
+  const anyConnected = phones.some(item => item.label.endsWith(' · connected'));
   const text = query.trim().toLowerCase();
-  const matches = available.filter(row => !text || [row.name ?? '', row.uid, row.where].some(value => value.toLowerCase().includes(text)));
+  const byText = available.filter(row => !text
+    || [row.name ?? '', row.uid, row.where, row.phone_label ?? ''].some(value => value.toLowerCase().includes(text)));
+  const byPhone = byText.filter(row => phone === ALL_PHONES
+    || (phone === CONNECTED_PHONES ? row.phones.some(item => item.connected) : row.phones.some(item => item.serial === phone)));
+  const counts = Object.fromEntries(KIND_FILTERS.map(filter =>
+    [filter.value, filter.value === 'all' ? byPhone.length : byPhone.filter(row => row.kind === filter.value).length]));
+  const matches = byPhone.filter(row => kind === 'all' || row.kind === kind);
   const typedUid = /^[0-9]{5,30}$/.test(query.trim()) && !available.some(row => row.uid === query.trim()) ? query.trim() : null;
-  const choices: { uid: string; label: string; hint: string }[] = [
-    ...(typedUid ? [{ uid: typedUid, label: `Use UID ${typedUid}`, hint: listed.has(typedUid) ? 'Already an admin' : 'Typed' }] : []),
-    ...matches.map(row => ({ uid: row.uid, label: `${row.name ?? 'Unnamed'} · ${row.uid}`, hint: row.where })),
-  ];
-  const uid = chosen ?? '';
+  const choices = [...(typedUid ? [typedUid] : []), ...matches.map(row => row.uid)];
+  const picked = chosen ? available.find(row => row.uid === chosen) ?? null : null;
 
-  const pick = (value: string) => {
-    setChosen(value);
-    const found = available.find(row => row.uid === value);
-    setQuery(found ? `${found.name ?? 'Unnamed'} · ${found.uid}` : value);
-  };
+  const pick = (uid: string) => { setChosen(uid); setError(''); };
   const onKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (choices.length) setActive(index => (index + (event.key === 'ArrowDown' ? 1 : choices.length - 1)) % choices.length);
-    } else if (event.key === 'Enter' && !chosen && choices[active]) {
+    } else if (event.key === 'Enter' && choices[active]) {
       event.preventDefault();
-      pick(choices[active].uid);
+      pick(choices[active]);
     }
   };
 
   const save = async () => {
+    if (!chosen) return;
     setSaving(true);
     try {
-      await addPageAdmin(page.page_id, uid, role);
+      await addPageAdmin(page.page_id, chosen);
       onSaved();
     } catch (reason) {
       setError(errorText(reason, 'Could not add the admin'));
@@ -619,31 +666,61 @@ function AddAdminDialog({ page, onClose, onSaved }: { page: FacebookPage; onClos
     }
   };
 
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title={`Add an admin to ${page.name}`}
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title={`Add an admin to ${page.name}`} className="max-w-2xl"
     description="Records that this Facebook identity is an admin of the Page. Facebook is not changed."
     footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button>
-      <Button onClick={() => void save()} loading={saving} disabled={!uid}>Add admin</Button></>}>
+      <Button onClick={() => void save()} loading={saving} disabled={!chosen}>Add admin</Button></>}>
     <div className="space-y-3">
       {error && <Alert variant="warning">{error}</Alert>}
-      <Field label="Identity" htmlFor="admin-search" description="Search accounts and backed-up identities by name or UID, or type a UID.">
-        <Input id="admin-search" value={query} autoFocus autoComplete="off" placeholder="Name or UID"
-          role="combobox" aria-expanded={!chosen} aria-controls="admin-choices" aria-autocomplete="list"
-          aria-activedescendant={!chosen && choices[active] ? `admin-choice-${active}` : undefined}
-          onChange={event => { setQuery(event.target.value); setChosen(null); setActive(0); }} onKeyDown={onKey} />
-      </Field>
-      {!chosen && <div id="admin-choices" role="listbox" aria-label="Matching identities"
-        className="max-h-56 overflow-y-auto rounded-lg border border-border bg-surface p-1">
-        {!candidates && !error && <div className="p-2"><Spinner label="Loading identities" /></div>}
-        {candidates && choices.length === 0 && <p className="px-2 py-3 text-center text-xs text-zinc-500">
-          {text ? 'Nothing matches. Type a full UID (digits only) to add it.' : 'No identities to choose from. Type a UID.'}</p>}
-        {choices.map((choice, index) => <div key={choice.uid} id={`admin-choice-${index}`} role="option" aria-selected={index === active}
-          className={cn('cursor-pointer rounded-md px-2 py-1.5 text-xs', index === active ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-300 hover:bg-zinc-900')}
-          onMouseEnter={() => setActive(index)} onMouseDown={event => { event.preventDefault(); pick(choice.uid); }}>
-          <span className="block truncate">{choice.label}</span>
-          <span className="block truncate text-[11px] text-zinc-500">{choice.hint}</span>
-        </div>)}
-      </div>}
-      <Field label="Role"><Select value={role} options={ROLES} onValueChange={value => setRole(value as AdminRole)} ariaLabel="Role" /></Field>
+      {chosen ? <div className="flex items-center gap-3 rounded-lg border border-blue-800/70 bg-blue-950/30 px-3 py-2.5">
+        <div className="min-w-0 flex-1">
+          {picked ? <CandidateRow row={picked} pageNames={pageNames} />
+            : <div className="flex items-center gap-3"><KindIcon kind="backup" />
+              <div><p className="text-sm font-medium text-zinc-100">Typed UID</p><p className="font-mono text-[11px] text-zinc-500">{chosen}</p></div></div>}
+        </div>
+        <Button variant="ghost" size="sm" onClick={() => setChosen(null)}>Change</Button>
+      </div> : <>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[14rem] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" aria-hidden />
+            <Input value={query} autoFocus autoComplete="off" placeholder="Search name, UID or phone, or type a UID" className="pl-8"
+              aria-label="Search identities" role="combobox" aria-expanded aria-controls="admin-choices" aria-autocomplete="list"
+              aria-activedescendant={choices[active] ? `admin-choice-${active}` : undefined}
+              onChange={event => { setQuery(event.target.value); setActive(0); }} onKeyDown={onKey} />
+          </div>
+          {phones.length > 0 && <div className="w-60">
+            <Select value={phone} ariaLabel="Phone, now or before" onValueChange={value => { setPhone(value); setActive(0); }}
+              options={[{ value: ALL_PHONES, label: 'Any phone or none' },
+                ...(anyConnected ? [{ value: CONNECTED_PHONES, label: 'Connected phones' }] : []), ...phones]} />
+          </div>}
+        </div>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Show">
+          {KIND_FILTERS.map(filter => <button key={filter.value} type="button" aria-pressed={kind === filter.value}
+            onClick={() => { setKind(filter.value); setActive(0); }}
+            className={cn('rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
+              kind === filter.value ? 'border-blue-700 bg-blue-950/60 text-blue-200' : 'border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200')}>
+            {filter.label} <span className="text-zinc-500">{counts[filter.value]}</span>
+          </button>)}
+        </div>
+        <div id="admin-choices" role="listbox" aria-label="Matching identities"
+          className="h-80 overflow-y-auto rounded-lg border border-border bg-surface p-1">
+          {!candidates && !error && <div className="p-3"><Spinner label="Loading identities" /></div>}
+          {candidates && choices.length === 0 && <p className="px-3 py-8 text-center text-xs text-zinc-500">
+            {text ? 'Nothing matches. Type a full UID (digits only) to add it.' : 'No identities here.'}</p>}
+          {choices.map((uid, index) => {
+            const row = available.find(candidate => candidate.uid === uid);
+            return <div key={uid} id={`admin-choice-${index}`} role="option" aria-selected={index === active}
+              className={cn('cursor-pointer rounded-md px-2 py-2', index === active ? 'bg-zinc-800' : 'hover:bg-zinc-900')}
+              onMouseEnter={() => setActive(index)} onMouseDown={event => { event.preventDefault(); pick(uid); }}>
+              {row ? <CandidateRow row={row} pageNames={pageNames} />
+                : <div className="flex items-center gap-3"><KindIcon kind="backup" />
+                  <div><p className="text-sm font-medium text-zinc-100">Use UID {uid}</p>
+                    <p className="text-[11px] text-zinc-500">{listed.has(uid) ? 'Already an admin' : 'Not known to this app yet'}</p></div></div>}
+            </div>;
+          })}
+        </div>
+        {candidates && <p className="text-[11px] text-zinc-500">Showing {matches.length} of {available.length} identities · ↑ ↓ to move, Enter to pick</p>}
+      </>}
     </div>
   </Dialog>;
 }

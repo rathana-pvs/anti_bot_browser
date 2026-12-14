@@ -22,7 +22,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(android_devices, "PROFILES_DIR", profiles)
     monkeypatch.setattr(facebook_page, "PROFILES_DIR", profiles)
     monkeypatch.setattr(android_devices, "load_store", lambda: {"devices": {"PHONE1": {"label": "Pixel 7"}}})
-    state = {"health": {}, "backups": {}, "names": {}}
+    state = {"health": {}, "backups": {}, "names": {}, "holders": []}
+    from backend.modules.phone_manager import library as phone_library
+    monkeypatch.setattr(phone_library, "current_holders", lambda phone=None: state["holders"])
+    state["history"], state["connected"] = {}, set()
+    monkeypatch.setattr(pages, "_phone_history", lambda: state["history"])
+    monkeypatch.setattr(pages, "_connected_phones", lambda: state["connected"])
     monkeypatch.setattr(pages, "_health", lambda: state["health"])
     monkeypatch.setattr(pages, "_backups", lambda: state["backups"])
     monkeypatch.setattr(pages, "_identity_names", lambda: state["names"])
@@ -83,19 +88,15 @@ def test_a_page_is_created_once_and_edited(env):
         library.update_page(PAGE, {"status": "gone"})
 
 
-def test_an_identity_is_an_admin_of_a_page_once_and_keeps_a_known_role(env):
+def test_an_identity_is_an_admin_of_a_page_once(env):
     library.create_page(PAGE, "Daily News")
-    library.add_admin(PAGE, ANN, "editor")
-    library.add_admin(PAGE, ANN)  # again, role unknown: keeps editor
-    assert [(row["uid"], row["role"]) for row in library.pages()[0]["admin_rows"]] == [(ANN, "editor")]
-    library.set_admin_role(PAGE, ANN, "admin")
-    assert library.pages()[0]["admin_rows"][0]["role"] == "admin"
+    library.add_admin(PAGE, ANN)
+    library.add_admin(PAGE, ANN)  # again: still one admin
+    assert [row["uid"] for row in library.pages()[0]["admin_rows"]] == [ANN]
     with pytest.raises(PageError):
         library.add_admin(PAGE, "not-a-uid")
     with pytest.raises(PageError):
         library.add_admin(OTHER, ANN)
-    with pytest.raises(PageError):
-        library.add_admin(PAGE, BOB, "owner")
 
 
 # --- where each admin is ---------------------------------------------------------------------------
@@ -207,13 +208,60 @@ def test_the_api_creates_a_page_from_a_suggestion_and_refuses_bad_input(env):
     listing = client.get("/api/page-manager/pages").json()
     assert {admin["uid"] for admin in listing["pages"][0]["admins"]} == {ANN, BOB}
     assert client.post("/api/page-manager/pages", json={"page_id": "somepage", "name": "X"}).status_code == 400
-    assert client.post(f"/api/page-manager/pages/{PAGE}/admins", json={"uid": CARA, "role": "editor"}).status_code == 200
-    assert client.patch(f"/api/page-manager/pages/{PAGE}/admins/{CARA}", json={"role": "boss"}).status_code == 400
+    assert client.post(f"/api/page-manager/pages/{PAGE}/admins", json={"uid": CARA}).status_code == 200
     assert client.delete(f"/api/page-manager/pages/{PAGE}/admins/{CARA}").status_code == 200
     assert client.put("/api/page-manager/accounts/a/page", json={"page_id": None}).json() == {"profile_id": "a", "page_id": None}
     accounts = {row["profile_id"]: row for row in client.get("/api/page-manager/accounts").json()}
     assert accounts["a"]["page_id"] is None and accounts["b"]["page_id"] == PAGE
     assert {row["uid"] for row in client.get("/api/page-manager/candidates").json()} == {ANN, BOB}
+    moved = client.patch(f"/api/page-manager/pages/{PAGE}", json={"link": "https://facebook.com/profile.php?id=100000000000555", "name": "Daily"})
+    assert moved.status_code == 200 and (moved.json()["page_id"], moved.json()["name"]) == ("100000000000555", "Daily")
+    assert client.patch("/api/page-manager/pages/100000000000555", json={"link": "facebook.com/daily"}).status_code == 400
+
+
+def test_changing_the_link_moves_the_page_its_admins_history_and_working_accounts(env):
+    env["account"]("a", "Ann", ANN, page_id=PAGE)
+    library.create_page(PAGE, "Daily News")
+    library.add_admin(PAGE, ANN)
+    library.record_seen(PAGE, followers=1200, seen_at="2026-01-01T00:00:00Z")
+    new = "100000000000777"
+    assert pages.change_link(PAGE, f"https://www.facebook.com/profile.php?id={new}") == new
+    assert library.get_page(PAGE) is None and library.get_page(new)["name"] == "Daily News"
+    assert [row["uid"] for row in library.pages()[0]["admin_rows"]] == [ANN]
+    assert [row["followers"] for row in library.follower_history(new)] == [1200]
+    assert config(env, "a")["account"]["page_id"] == new
+    assert pages.change_link(new, new) == new  # same ID: nothing moves
+    library.create_page(OTHER, "Other")
+    with pytest.raises(PageError):
+        pages.change_link(new, OTHER)  # taken
+    with pytest.raises(PageError):
+        pages.change_link(new, "https://www.facebook.com/dailynews")  # username only
+
+
+def test_candidates_say_where_each_identity_is(env):
+    env["account"]("a", "Ann", ANN)
+    env["account"]("b", "Bob", BOB, phone=True, page_id=PAGE)
+    env["names"] = {CARA: "Cara", "61500000009": "Dee"}
+    env["backups"] = {CARA: {"count": 2, "latest": 5.0, "sources": []}, BOB: {"count": 1, "latest": 1.0, "sources": []}}
+    env["holders"] = [{"uid": "61500000009", "phone": "PHONE1", "user_id": 14}]
+    rows = {row["uid"]: row for row in pages.candidates()}
+    assert rows[ANN]["kind"] == "pc" and rows[ANN]["phone"] is None and rows[ANN]["backups"] == 0
+    assert (rows[BOB]["kind"], rows[BOB]["phone"], rows[BOB]["phone_label"], rows[BOB]["page_id"], rows[BOB]["backups"]) == (
+        "phone", "PHONE1", "Pixel 7", PAGE, 1)
+    assert (rows[CARA]["kind"], rows[CARA]["name"], rows[CARA]["backups"]) == ("backup", "Cara", 2)
+    assert (rows["61500000009"]["kind"], rows["61500000009"]["phone_label"], rows["61500000009"]["user"]) == (
+        "on_phone", "Pixel 7", "user 14")
+
+
+def test_candidates_list_every_phone_an_identity_was_on_and_which_are_connected(env):
+    env["account"]("b", "Bob", BOB, phone=True)
+    env["names"] = {CARA: "Cara"}
+    env["history"] = {BOB: {"PHONE1", "OLDPHONE"}, CARA: {"OLDPHONE"}}
+    env["connected"] = {"PHONE1"}
+    rows = {row["uid"]: row for row in pages.candidates()}
+    assert [(p["serial"], p["now"], p["connected"]) for p in rows[BOB]["phones"]] == [
+        ("PHONE1", True, True), ("OLDPHONE", False, False)]
+    assert rows[CARA]["kind"] == "backup" and [p["serial"] for p in rows[CARA]["phones"]] == ["OLDPHONE"]
 
 
 # --- phase 2: what warming visits read -------------------------------------------------------------
