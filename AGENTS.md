@@ -19,6 +19,12 @@ controls in application UI.
   account has its own proxy). Each proxy keeps the list of accounts using it in
   `profile_ids`, and that limit applies to PC and phone accounts alike. Lowering
   the limit keeps the accounts already on a proxy but lets no new one join.
+- No Android user may be used while its phone's ADB runs as root: no opening,
+  switching, live control or queued job on that phone until root is off
+  (`android_devices.ensure_not_rooted`). Queued jobs wait rather than fail.
+  Maintenance that needs root (a backup) holds the phone's reservation, starts
+  only the user it reads with Facebook stopped, and starts no other user while
+  ADB is still root.
 
 ## Read cross-project context
 
