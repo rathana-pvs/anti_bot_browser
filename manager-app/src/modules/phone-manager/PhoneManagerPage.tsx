@@ -1,0 +1,338 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Archive, FolderOpen, Lock, RefreshCw, Smartphone, Usb, UserRound, Wifi } from 'lucide-react';
+import { AndroidDevice, DeviceListResponse } from '../../types/device';
+import { fetchDevices } from '../../services/devices';
+import {
+  LibraryListing, LibraryStatus, PhoneIdentities, PhoneReservation, RecordedIdentity,
+  clearInterruptedReservation, fetchLibrary, fetchLibraryStatus, fetchPhoneIdentities, fetchReservations, setLibraryLocation,
+} from '../../services/phoneManager';
+import { Alert } from '../../components/ui/Alert';
+import { Badge } from '../../components/ui/Badge';
+import { Button } from '../../components/ui/Button';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { Field } from '../../components/ui/Field';
+import { Input } from '../../components/ui/Input';
+import { Select } from '../../components/ui/Select';
+import { Spinner } from '../../components/ui/Spinner';
+import { Tabs } from '../../components/ui/Tabs';
+import { useAppDialog } from '../../components/ui/AppDialogProvider';
+
+type Section = 'devices' | 'users' | 'backups';
+
+const SECTIONS = [
+  { value: 'devices' as const, label: 'Devices' },
+  { value: 'users' as const, label: 'Android users' },
+  { value: 'backups' as const, label: 'Backups' },
+];
+
+const ACTIVITY: Record<string, string> = {
+  post: 'Posting', warming: 'Warming up', comment: 'Commenting', setup: 'Getting ready',
+  page_info: 'Filling Page info', maintenance: 'Maintenance',
+};
+
+const SOURCE: Record<RecordedIdentity['source'], string> = {
+  phone: 'Read from phone', restore: 'Restored', backup: 'Backed up from here', 'restore-failed': 'Restore failed',
+};
+
+const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
+const fromUnix = (seconds: number) => new Date(seconds * 1000).toLocaleString();
+
+function formatSize(bytes: number) {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** The reservation holding this phone, matched by its serial or any alias. */
+function reservationFor(device: AndroidDevice, reservations: PhoneReservation[]) {
+  const names = new Set([device.serial, ...(device.aliases ?? [])]);
+  return reservations.find(item => names.has(item.phone)) ?? null;
+}
+
+/** Phone Manager: phones, their Android users and Hybrid's backup library. Read-only for now. */
+export function PhoneManagerPage({ active }: { active: boolean }) {
+  const [section, setSection] = useState<Section>('devices');
+  const [phones, setPhones] = useState<DeviceListResponse | null>(null);
+  const [reservations, setReservations] = useState<PhoneReservation[]>([]);
+  const [library, setLibrary] = useState<LibraryStatus | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [devices, held, status] = await Promise.all([fetchDevices(), fetchReservations(), fetchLibraryStatus()]);
+      setPhones(devices);
+      setReservations(held);
+      setLibrary(status);
+      setLoadError('');
+    } catch (error) {
+      setLoadError(errorText(error, 'Could not load Phone Manager'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { if (active) void load(); }, [active, load]);
+
+  return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <header className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3">
+      <h1 className="text-sm font-semibold text-zinc-100">Phone Manager</h1>
+      <Tabs value={section} options={SECTIONS} onValueChange={setSection} ariaLabel="Phone Manager sections" />
+      <div className="flex-1" />
+      <Button size="sm" variant="outline" onClick={() => void load()} loading={loading}>
+        <RefreshCw className="mr-1.5 h-3.5 w-3.5" />Refresh
+      </Button>
+    </header>
+    <div className="min-h-0 flex-1 overflow-y-auto p-5">
+      {loadError && <Alert variant="warning" className="mb-4">{loadError}</Alert>}
+      {!phones && !loadError && <Spinner label="Loading phones" />}
+      {phones && section === 'devices' && <DevicesSection phones={phones} reservations={reservations} onChanged={load} />}
+      {phones && section === 'users' && <UsersSection phones={phones.devices} library={library} onOpenBackups={() => setSection('backups')} />}
+      {section === 'backups' && library && <BackupsSection status={library} onStatus={setLibrary} />}
+    </div>
+  </div>;
+}
+
+function DevicesSection({ phones, reservations, onChanged }: {
+  phones: DeviceListResponse; reservations: PhoneReservation[]; onChanged: () => Promise<void>;
+}) {
+  const { showConfirm, showAlert, showToast } = useAppDialog();
+  const [clearing, setClearing] = useState<string | null>(null);
+
+  const clear = async (device: AndroidDevice, reservation: PhoneReservation) => {
+    const ok = await showConfirm(
+      `Maintenance on ${device.label} stopped before it finished. Check the phone first: it may be part-way through a restore or repair. Freeing it lets queued jobs and manual controls use it again.`,
+      { title: 'Free this phone?', confirmLabel: 'Free phone', variant: 'warning' });
+    if (!ok) return;
+    setClearing(device.serial);
+    try {
+      await clearInterruptedReservation(reservation.phone);
+      showToast(`${device.label} is free again`, 'success');
+      await onChanged();
+    } catch (error) {
+      await showAlert(errorText(error, 'Could not free the phone'), { title: 'Not freed', variant: 'danger' });
+    } finally {
+      setClearing(null);
+    }
+  };
+
+  return <div className="space-y-3">
+    {!phones.adb_available && <Alert variant="warning">
+      ADB isn’t available, so connected phones can’t be read. {phones.adb_error}
+    </Alert>}
+    {phones.devices.length === 0 && <EmptyState icon={<Smartphone className="h-6 w-6" />} title="No phones yet"
+      description="Connect a phone with USB debugging on. Phones added on the Devices page appear here too." />}
+    {phones.devices.map(device => {
+      const reservation = reservationFor(device, reservations);
+      const online = device.state === 'device';
+      return <div key={device.serial} className="flex flex-wrap items-center gap-3 rounded-panel border border-border bg-surface px-4 py-3">
+        <Smartphone className="h-5 w-5 shrink-0 text-zinc-500" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium text-zinc-100">{device.label}</p>
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500">
+            <span className="select-text">{device.serial}</span>
+            {device.connection === 'usb' && <span className="flex items-center gap-1"><Usb className="h-3 w-3" />USB</span>}
+            {device.connection === 'wifi' && <span className="flex items-center gap-1"><Wifi className="h-3 w-3" />Wi-Fi</span>}
+            {device.android_version && <span>Android {device.android_version}</span>}
+            <span>{device.last_scan ? `${device.last_scan.users.length} users` : 'Not scanned'}</span>
+          </p>
+        </div>
+        <Badge variant={online ? 'success' : 'neutral'}>{online ? 'Connected' : 'Not connected'}</Badge>
+        {reservation ? <ReservationBadge reservation={reservation} /> : <Badge>Free</Badge>}
+        {reservation?.state === 'interrupted' && <Button size="sm" variant="outline" loading={clearing === device.serial}
+          onClick={() => void clear(device, reservation)}>Free phone</Button>}
+      </div>;
+    })}
+  </div>;
+}
+
+function ReservationBadge({ reservation }: { reservation: PhoneReservation }) {
+  const activity = ACTIVITY[reservation.holder.split(':', 1)[0]] ?? 'In use';
+  const since = new Date(reservation.acquired_at).toLocaleString();
+  if (reservation.state === 'interrupted') {
+    return <Badge variant="warning" title={`Held since ${since}; interrupted when the app stopped`}>
+      <Lock className="mr-1 h-3 w-3" />{activity} interrupted
+    </Badge>;
+  }
+  return <Badge variant="info" title={`Held since ${since}`}><Lock className="mr-1 h-3 w-3" />{activity}</Badge>;
+}
+
+function UsersSection({ phones, library, onOpenBackups }: {
+  phones: AndroidDevice[]; library: LibraryStatus | null; onOpenBackups: () => void;
+}) {
+  const [serial, setSerial] = useState(phones[0]?.serial ?? '');
+  const [identities, setIdentities] = useState<PhoneIdentities | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!phones.some(phone => phone.serial === serial)) setSerial(phones[0]?.serial ?? '');
+  }, [phones, serial]);
+
+  useEffect(() => {
+    setIdentities(null);
+    setError('');
+    if (!serial || !library?.available) return;
+    let current = true;
+    fetchPhoneIdentities(serial)
+      .then(result => { if (current) setIdentities(result); })
+      .catch(reason => { if (current) setError(errorText(reason, 'Could not load recorded identities')); });
+    return () => { current = false; };
+  }, [serial, library?.available]);
+
+  if (phones.length === 0) {
+    return <EmptyState icon={<UserRound className="h-6 w-6" />} title="No phones yet" description="Android users appear once a phone is added and scanned." />;
+  }
+  return <div className="space-y-4">
+    <div className="max-w-xs">
+      <Field label="Phone">
+        <Select value={serial} onValueChange={setSerial} options={phones.map(phone => ({ value: phone.serial, label: phone.label }))} />
+      </Field>
+    </div>
+    {library && !library.available && <Alert variant="info">
+      Recorded identities come from Hybrid’s backup library, which wasn’t found.{' '}
+      <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={onOpenBackups}>Choose its folder</button>.
+    </Alert>}
+    {error && <Alert variant="warning">{error}</Alert>}
+    {library?.available && !identities && !error && <Spinner label="Loading users" />}
+    {identities && <>
+      <div className="overflow-x-auto rounded-panel border border-border">
+        <table className="w-full min-w-[36rem] text-left text-xs">
+          <thead className="bg-zinc-900 text-[11px] text-zinc-500">
+            <tr><th className="px-3 py-2 font-medium">Android user</th><th className="px-3 py-2 font-medium">Recorded Facebook identity</th>
+              <th className="px-3 py-2 font-medium">From</th></tr>
+          </thead>
+          <tbody>
+            {identities.users.map(user => <tr key={user.user_id} className="border-t border-zinc-800/70">
+              <td className="px-3 py-2.5">
+                <p className="font-medium text-zinc-100">{user.name && user.name !== 'null' ? user.name : user.user_id === 0 ? 'Main user' : `User ${user.user_id}`}</p>
+                <p className="text-[11px] text-zinc-500">User {user.user_id}{user.seen_in_last_scan ? '' : ' · not in the last scan'}</p>
+              </td>
+              <td className="px-3 py-2.5">
+                {user.identity?.uid
+                  ? <><p className="text-zinc-100">{user.identity.name || 'Name unknown'}</p>
+                    <p className="select-text text-[11px] text-zinc-400">UID {user.identity.uid}</p></>
+                  : <span className="text-zinc-500">{user.identity ? 'Unknown after a failed restore' : 'Nothing recorded'}</span>}
+              </td>
+              <td className="px-3 py-2.5 text-zinc-400">
+                {user.identity ? <><p>{SOURCE[user.identity.source]}</p>
+                  <p className="text-[11px] text-zinc-500">{fromUnix(user.identity.recorded_at)}</p></> : '—'}
+              </td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-[11px] text-zinc-500">
+        Identities are what Hybrid last recorded on each user. They aren’t checked against the phone: a user removed and
+        created again keeps the same number, and a login may have changed since. {identities.scanned_at
+          ? `Users from the scan of ${new Date(identities.scanned_at).toLocaleString()}.` : 'Scan the phone on the Devices page to list its users.'}
+      </p>
+    </>}
+  </div>;
+}
+
+function BackupsSection({ status, onStatus }: { status: LibraryStatus; onStatus: (status: LibraryStatus) => void }) {
+  const { showAlert } = useAppDialog();
+  const [listing, setListing] = useState<LibraryListing | null>(null);
+  const [error, setError] = useState('');
+  const [folder, setFolder] = useState(status.data_dir);
+  const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState('');
+
+  useEffect(() => setFolder(status.data_dir), [status.data_dir]);
+
+  useEffect(() => {
+    setListing(null);
+    setError('');
+    if (!status.available) return;
+    let current = true;
+    fetchLibrary()
+      .then(result => { if (current) setListing(result); })
+      .catch(reason => { if (current) setError(errorText(reason, "Could not load Hybrid's backup library")); });
+    return () => { current = false; };
+  }, [status.available, status.data_dir]);
+
+  const chooseFolder = async (dataDir: string | null) => {
+    setSaving(true);
+    try {
+      onStatus(await setLibraryLocation(dataDir));
+    } catch (reason) {
+      await showAlert(errorText(reason, 'Could not use that folder'), { title: 'Folder not used', variant: 'warning' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const accounts = useMemo(() => new Map((listing?.accounts ?? []).map(account => [account.uid, account])), [listing]);
+  const backups = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return (listing?.backups ?? []).filter(backup => !needle || [backup.filename, backup.collection, backup.account_uid,
+      accounts.get(backup.account_uid ?? '')?.name].some(value => value?.toLowerCase().includes(needle)));
+  }, [listing, accounts, search]);
+
+  return <div className="space-y-4">
+    <div className="rounded-panel border border-border bg-surface p-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="min-w-[18rem] flex-1">
+          <Field label="Hybrid data folder" htmlFor="hybrid-data-dir"
+            description={status.custom ? 'Chosen here.' : 'Where an installed Hybrid keeps its data.'}>
+            <Input id="hybrid-data-dir" value={folder} onChange={event => setFolder(event.target.value)} spellCheck={false} />
+          </Field>
+        </div>
+        <Button size="sm" onClick={() => void chooseFolder(folder.trim() || null)} loading={saving}
+          disabled={!folder.trim() || folder.trim() === status.data_dir}><FolderOpen className="mr-1.5 h-3.5 w-3.5" />Use folder</Button>
+        {status.custom && <Button size="sm" variant="ghost" onClick={() => void chooseFolder(null)} disabled={saving}>Use default</Button>}
+      </div>
+      {status.available && status.counts && <p className="mt-3 text-[11px] text-zinc-500">
+        {status.counts.backups} backups · {status.counts.accounts} accounts · {status.counts.history} restores.
+        Read-only: nothing here changes Hybrid’s library, and passwords and 2FA secrets stay in Hybrid.
+      </p>}
+      {!status.available && <Alert variant="info" className="mt-3">{status.reason}</Alert>}
+    </div>
+    {error && <Alert variant="warning">{error}</Alert>}
+    {status.available && !listing && !error && <Spinner label="Loading backups" />}
+    {listing && listing.backups.length === 0 && <EmptyState icon={<Archive className="h-6 w-6" />} title="No backups yet"
+      description="Backups captured or imported in Hybrid appear here." />}
+    {listing && listing.backups.length > 0 && <>
+      <div className="max-w-xs"><Input value={search} onChange={event => setSearch(event.target.value)}
+        placeholder="Search by file, collection, name or UID" aria-label="Search backups" /></div>
+      <div className="overflow-x-auto rounded-panel border border-border">
+        <table className="w-full min-w-[48rem] text-left text-xs">
+          <thead className="bg-zinc-900 text-[11px] text-zinc-500">
+            <tr><th className="px-3 py-2 font-medium">Backup</th><th className="px-3 py-2 font-medium">Account</th>
+              <th className="px-3 py-2 font-medium">Captured from</th><th className="px-3 py-2 font-medium">Restores</th></tr>
+          </thead>
+          <tbody>
+            {backups.map(backup => {
+              const account = backup.account_uid ? accounts.get(backup.account_uid) : undefined;
+              const last = backup.history[0];
+              return <tr key={backup.id} className="border-t border-zinc-800/70 align-top">
+                <td className="px-3 py-2.5">
+                  <p className="break-all font-medium text-zinc-100">{backup.filename}</p>
+                  <p className="text-[11px] text-zinc-500">{formatSize(backup.size)} · {backup.collection} · {fromUnix(backup.uploaded)}</p>
+                </td>
+                <td className="px-3 py-2.5">
+                  {account ? <><p className="text-zinc-100">{account.name}</p>
+                    <p className="select-text text-[11px] text-zinc-400">UID {account.uid}</p>
+                    <p className="text-[11px] text-zinc-500">{[account.has_password && 'Password saved', account.has_2fa && '2FA saved'].filter(Boolean).join(' · ') || 'No login saved'}</p></>
+                    : <span className="text-zinc-500">Not assigned</span>}
+                </td>
+                <td className="px-3 py-2.5 text-zinc-400">
+                  {backup.capture ? <><p>{backup.capture.device_name}</p><p className="text-[11px] text-zinc-500">User {backup.capture.user_id}</p></>
+                    : <span className="text-zinc-500">Imported</span>}
+                </td>
+                <td className="px-3 py-2.5 text-zinc-400">
+                  {backup.history.length === 0 ? <span className="text-zinc-500">Never</span> : <>
+                    <p>{backup.restores} succeeded{backup.history.length > backup.restores ? `, ${backup.history.length - backup.restores} failed` : ''}</p>
+                    {last && <p className="text-[11px] text-zinc-500">Last: {last.device_name}, user {last.user_id} · {fromUnix(last.restored)}</p>}
+                  </>}
+                </td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>
+      {backups.length === 0 && <p className="text-xs text-zinc-500">No backups match “{search}”.</p>}
+    </>}
+  </div>;
+}

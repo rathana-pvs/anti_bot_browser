@@ -36,6 +36,7 @@ import { RetainedPage } from './components/RetainedPage';
 import { NavRail, AppPage } from './components/NavRail';
 import { AccountsPage } from './components/accounts/AccountsPage';
 import { DevicesPage } from './components/devices/DevicesPage';
+import { PhoneManagerPage } from './modules/phone-manager/PhoneManagerPage';
 import { useDevices } from './components/devices/useDevices';
 import { CleanProgress, createDeviceUser, startPhoneClean, importDeviceUser, startAccountSetup } from './services/devices';
 import type { PhoneAccountRequest } from './components/devices/PhoneAccountForm';
@@ -627,6 +628,12 @@ export const App: React.FC = () => {
               onImport={(device, user) => { setPhonePreset({ serial: device.serial, userId: user.user_id }); setIsCreateModalOpen(true); }}
               onAccountsChanged={loadData} onViewAccounts={viewDeviceAccounts}
               onOpenAccount={(profileId) => openAccountPage(profileId, 'overview', 'devices')} />
+          </RetainedPage>
+        </main>
+
+        <main className={`flex-1 flex min-w-0 overflow-hidden ${page === 'phone-manager' ? '' : 'hidden'}`}>
+          <RetainedPage active={page === 'phone-manager'}>
+            <PhoneManagerPage active={page === 'phone-manager'} />
           </RetainedPage>
         </main>
 

@@ -1,0 +1,118 @@
+import { API_BASE, apiError } from './api';
+
+const BASE = () => `${API_BASE}/phone-manager`;
+
+/** Who holds a phone: a queued job ("post:…", "warming:…") or maintenance ("maintenance:…"). */
+export interface PhoneReservation {
+  phone: string;
+  holder: string;
+  profile_id: string | null;
+  attempt_id: string | null;
+  recovery: 'auto' | 'review';
+  /** `interrupted`: maintenance stopped when the app did; the phone stays held until cleared. */
+  state: 'active' | 'interrupted';
+  acquired_at: string;
+  interrupted_at?: string | null;
+}
+
+export interface LibraryStatus {
+  data_dir: string;
+  default_data_dir: string;
+  custom: boolean;
+  available: boolean;
+  reason: string | null;
+  counts: { accounts: number; backups: number; history: number } | null;
+}
+
+/** An account in Hybrid's library. Its password and 2FA secret stay in Hybrid; only whether one is saved is known here. */
+export interface LibraryAccount {
+  uid: string;
+  name: string;
+  has_password: boolean;
+  has_2fa: boolean;
+}
+
+export interface LibraryDeviceRecord {
+  device_kind: string;
+  device_id: string;
+  device_name: string;
+  serial: string;
+  user_id: number;
+  user_name: string;
+}
+
+export interface RestoreRecord extends LibraryDeviceRecord {
+  backup_id: string;
+  status: string;
+  /** Unix seconds. */
+  restored: number;
+}
+
+export interface LibraryBackup {
+  id: string;
+  filename: string;
+  size: number;
+  collection: string;
+  /** Unix seconds. */
+  uploaded: number;
+  account_uid: string | null;
+  history: RestoreRecord[];
+  restores: number;
+  capture: (LibraryDeviceRecord & { backup_id: string }) | null;
+}
+
+export interface LibraryListing {
+  accounts: LibraryAccount[];
+  backups: LibraryBackup[];
+}
+
+/** What Hybrid last recorded on a phone user. Always `historical`: Hybrid can't tell a recreated user from the old one. */
+export interface RecordedIdentity {
+  uid: string | null;
+  name: string | null;
+  source: 'phone' | 'restore' | 'backup' | 'restore-failed';
+  /** Unix seconds. */
+  recorded_at: number;
+  binding_status: 'historical';
+}
+
+export interface PhoneIdentityRow {
+  user_id: number;
+  name: string | null;
+  user_serial: number | null;
+  seen_in_last_scan: boolean;
+  identity: RecordedIdentity | null;
+}
+
+export interface PhoneIdentities {
+  serial: string;
+  scanned_at: string | null;
+  users: PhoneIdentityRow[];
+}
+
+async function get<T>(path: string, fallback: string): Promise<T> {
+  const res = await fetch(`${BASE()}${path}`);
+  if (!res.ok) throw await apiError(res, fallback);
+  return res.json();
+}
+
+export const fetchReservations = () => get<PhoneReservation[]>('/reservations', 'Could not load phone reservations');
+export const fetchLibraryStatus = () => get<LibraryStatus>('/library/status', "Could not check Hybrid's backup library");
+export const fetchLibrary = () => get<LibraryListing>('/library', "Could not load Hybrid's backup library");
+export const fetchPhoneIdentities = (serial: string) =>
+  get<PhoneIdentities>(`/phones/${encodeURIComponent(serial)}/identities`, 'Could not load recorded identities');
+
+export async function clearInterruptedReservation(serial: string): Promise<PhoneReservation> {
+  const res = await fetch(`${BASE()}/reservations/${encodeURIComponent(serial)}/clear`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not free the phone');
+  return res.json();
+}
+
+/** Where Hybrid keeps its data; null goes back to where an installed Hybrid keeps it. */
+export async function setLibraryLocation(dataDir: string | null): Promise<LibraryStatus> {
+  const res = await fetch(`${BASE()}/library/location`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data_dir: dataDir }),
+  });
+  if (!res.ok) throw await apiError(res, "Could not use that folder for Hybrid's library");
+  return res.json();
+}
