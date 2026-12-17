@@ -42,7 +42,7 @@ def read_identity(client: AdbClient, serial: str, user_id: int, progress: Progre
                 "warnings": []}
     warnings: list[str] = []
     started = False
-    with rooted(client, serial, warnings):
+    with rooted(client, serial, warnings) as root:
         try:
             if user_id not in _running_users(client, serial):
                 progress("starting", f"Starting user {user_id} with Facebook stopped")
@@ -53,7 +53,7 @@ def read_identity(client: AdbClient, serial: str, user_id: int, progress: Progre
                 raise ReadFailed("Unlock this user on the phone once, then try again.")
             progress("reading", "Reading Facebook's account files")
             try:
-                found = identities.identity_from(identities.phone_reader(client, serial, user_id))
+                found = identities.identity_from(identities.phone_reader(root, serial, user_id))
             except identities.IdentityUnreadable as exc:
                 raise ReadFailed(str(exc)) from exc
         finally:

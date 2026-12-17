@@ -409,7 +409,7 @@ export interface AdaptiveLimitsUpdate {
 
 export type QueueWaitReason = 'scheduled' | 'planned' | 'replanning' | 'active_hours' | 'active_hours_limit' | 'travelling' | 'on_hold'
   | 'waiting_for_visit' | 'previous_post' | 'rest_between_posts' | 'network_recovery' | 'waiting_for_slot' | 'starting' | 'prepared'
-  | 'paused';
+  | 'paused' | 'phone_rooted';
 
 export interface CreateBatchParams {
   name: string;

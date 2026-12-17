@@ -33,6 +33,8 @@ export interface PageAdmin {
   backups: { count: number; latest: number | null; sources: ('phone_manager' | 'hybrid')[] };
   /** The newest restore of this admin from a backup, if any. */
   restore: AdminRestore | null;
+  /** What Phone Manager saved for this identity's login (only whether, never the values); null when nothing. */
+  saved_login?: { password: boolean; two_factor: boolean } | null;
 }
 
 export interface AdminRestore {
@@ -82,10 +84,11 @@ export interface PageHealth {
   issues: { code: 'no_live_admin' | 'few_live_admins' | 'same_proxy' | 'same_phone' | 'not_seen'; level: HealthLevel; text: string }[];
 }
 
+/** A Page an account shows whose Facebook ID is not known yet: listed with its accounts until its link is added. */
 export interface PageSuggestion {
   name: string;
   followers: number | null;
-  accounts: { profile_id: string; name: string; uid: string | null; where: PageAccount['where'] }[];
+  accounts: { profile_id: string; name: string; uid: string | null; where: PageAccount['where']; state: AdminState; hold_note: string | null }[];
   /** Known Pages with the same name: the accounts may belong there. */
   matching_pages: string[];
 }
@@ -107,8 +110,12 @@ export interface AdminCandidate {
 }
 export interface AccountChoice { profile_id: string; name: string; uid: string | null; page_id: string | null; state: string; where: string }
 
+/** Whether a Page ID is the local one of a Page whose link (Facebook's ID) is not known yet. */
+export const isLocalPage = (pageId: string | null | undefined) => !!pageId && /^unlinked-[0-9a-f]{12}$/.test(pageId);
+
 export interface NewPage {
-  page_id: string;
+  /** The Page's link or ID; empty when not known yet (the Page gets a local ID until it is). */
+  page_id?: string;
   name: string;
   username?: string | null;
   category?: string | null;
@@ -168,3 +175,17 @@ export const readPcIdentities = () => send<PcIdentityScan>('/read-pc-identities'
 export const setWorkingPage = (profileId: string, pageId: string | null) =>
   send<{ profile_id: string; page_id: string | null }>(`/accounts/${encodeURIComponent(profileId)}/page`, 'PUT',
     { page_id: pageId }, "Could not change the account's Page");
+
+export interface PagesExportResult { path: string; pages: number; admins: number }
+/** Writes the Pages (all when `pageIds` is left out) into one .csv in `folder`: a row per Page and admin, with
+ *  the admin's UID and where it is. Import reads the same file. */
+export const exportPages = (folder: string, pageIds?: string[]) =>
+  send<PagesExportResult>('/pages/export', 'POST', { folder, page_ids: pageIds ?? null }, 'Could not export the Pages');
+
+export interface PagesImportResult {
+  created: number; updated: number; unchanged: number; admins_added: number; followers_added: number; accounts_linked: number;
+  skipped: { line: number; page_id: string | null; name: string | null; error: string }[];
+}
+/** Adds and fills Pages from a Page export's .csv text. Nothing is removed. */
+export const importPages = (csv: string) =>
+  send<PagesImportResult>('/pages/import', 'POST', { csv }, 'Could not import the Pages');

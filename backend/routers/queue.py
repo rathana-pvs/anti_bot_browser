@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Body, Request
 from fastapi.responses import FileResponse, Response
 
 from backend.config import PROFILES_DIR
-from backend.services import active_hours, android_jobs, batch_edit, posting_plan, queue_eta
+from backend.services import active_hours, android_devices, android_jobs, batch_edit, posting_plan, queue_eta
 from backend.services.execution_evidence import resolve_execution_evidence
 from backend.services.caption_hook import prepare_scheduled_post
 from backend.services.website_service import snapshot_post, execution_variant
@@ -1241,6 +1241,11 @@ async def run_execution_now(execution_id: str):
             deferred_reason = "waiting for the phone to finish its current job"
         else:
             raise HTTPException(status_code=409, detail="The phone is running another job.")
+    elif phone and android_devices.phone_rooted(phone.get("device_serial")):
+        if is_manual_retry:
+            deferred_reason = "waiting for root to be turned off on the phone"
+        else:
+            raise HTTPException(status_code=409, detail=android_devices.ROOT_MESSAGE)
 
     container_running = not phone and await asyncio.to_thread(get_container_status, pid) == "running"
     if not phone and not container_running and await asyncio.to_thread(count_running_profile_containers) >= scheduler_cfg["max_active_profile_containers"]:

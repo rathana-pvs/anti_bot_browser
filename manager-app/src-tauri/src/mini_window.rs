@@ -110,6 +110,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) -> bool {
             true
         }
         WindowEvent::Destroyed if label.starts_with(crate::live_window::LIVE_PREFIX) => {
+            crate::live_window::forget_window(label);
             if let Some(profile_id) = crate::live_window::profile_of(label) {
                 let _ = app.emit_to(MAIN_LABEL, "live-window-closed", serde_json::json!({ "profileId": profile_id }));
             }

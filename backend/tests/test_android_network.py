@@ -146,6 +146,12 @@ class FakeTwoUserPhone(FakePhone):
 
     switcher = True  # someone turned the phone's switcher back on in Settings
 
+    def root_signs(self, serial):
+        return {"rooted": False, "reasons": []}
+
+    def root_available(self, serial):
+        return True
+
     def user_switcher_enabled(self, serial):
         return self.switcher
 

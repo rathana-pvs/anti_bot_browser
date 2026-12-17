@@ -1,10 +1,11 @@
 """Phase 3 of the mini app plan: backup capture as a durable maintenance job.
 
 A fake phone stands in for ADB; it keeps users, the user on screen, ADB root and staging files, so
-the tests can check the phone is put back as it was, whatever happens."""
+the tests can check the phone is left on the owner with every other user stopped, whatever happens."""
 import hashlib
 import io
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -42,8 +43,12 @@ def facebook_tar() -> bytes:
 
 
 class FakePhone:
-    def __init__(self, *, rootable=True, current=12, running=(10, 12), corrupt_copy=False, connection="usb"):
+    def __init__(self, *, rootable=True, current=12, running=(10, 12), corrupt_copy=False, connection="usb",
+                 su=None, su_granted=True):
         self.root = False
+        # A stock phone rooted with Magisk: `adb root` refused, root through this su instead.
+        self.su, self.su_granted = su, su_granted
+        self.given_to_shell: set[str] = set()
         self.rootable = rootable
         self.current = current
         self.running = set(running)
@@ -55,6 +60,15 @@ class FakePhone:
         self.tar = facebook_tar()
 
     # AdbClient surface used by the capture and the admission checks
+    def root_available(self, serial):
+        return self.root or self.rootable or bool(self.su)
+
+    def adb_root_possible(self, serial):
+        return self.root or self.rootable
+
+    def su_path(self, serial):
+        return self.su
+
     def devices(self):
         return [{"serial": USB, "aliases": [USB], "state": "device", "connection": self.connection}]
 
@@ -93,13 +107,26 @@ class FakePhone:
         self.running.add(user_id)
 
     def pull(self, serial, remote, local, timeout=180):
-        assert self.root and remote in {f"{path}/app.tar" for path in self.staged}
+        # ADB pulls as root only when ADB itself is root; through su it is the shell user.
+        assert remote in {f"{path}/app.tar" for path in self.staged}
+        assert self.root or remote.rsplit("/", 1)[0] in self.given_to_shell
         Path(local).write_bytes(self.tar)
 
     def shell(self, serial, *command, timeout=None):
         command = as_the_phone_parses(command)
+        if self.su and command[:2] == (self.su, "-c"):
+            if not self.su_granted:
+                return "Permission denied"
+            self.calls.append(("su", command[2]))
+            was, self.root = self.root, True
+            try:
+                return self.shell(serial, command[2], timeout=timeout)
+            finally:
+                self.root = was
         text = " ".join(command)
         self.calls.append(("shell", text))
+        if command[0] == "chown" and self.root:
+            self.given_to_shell.add(command[-1])
         if command[0] == "id":
             return "uid=0(root) gid=0(root)" if self.root else "uid=2000(shell)"
         if command[:3] == ("dumpsys", "activity", "users"):
@@ -126,7 +153,10 @@ class FakePhone:
 def as_the_phone_parses(command):
     """What a phone's shell runs: `adb shell` joins its arguments with spaces and the phone's shell
     splits that line again, so `sh -c` gets only the next word unless the script is quoted."""
-    return tuple(shlex.split(" ".join(command)))
+    line = " ".join(command)
+    if re.search(r"(^|\s)[()](\s|$)", line):
+        raise AssertionError(f"An unquoted bracket is a syntax error in the phone's shell: {line}")
+    return tuple(shlex.split(line))
 
 
 def no_progress(stage, message):
@@ -157,26 +187,64 @@ def test_a_capture_saves_hybrids_format_and_puts_the_phone_back(phone, tmp_path)
         names = sorted(member.name for member in archive)
     assert names == [f"data/data/{PACKAGE}/databases/prefs_db", f"data/data/{PACKAGE}/shared_prefs/a.xml"]
     assert origin["user_id"] == 11 and origin["user_serial"] == 111 and origin["warnings"] == []
-    # Back as it was: users 10 and 12 running, 12 on screen, user 11 stopped again, ADB not root,
-    # nothing left in /data/local/tmp.
-    assert phone.running == {10, 12} and phone.current == 12
+    # Left on the owner with every other user stopped (10 and 12 are not started again), ADB not
+    # root, nothing left in /data/local/tmp.
+    assert phone.running == set() and phone.current == 0
     assert not phone.root and not phone.staged
     # Everything else was stopped before Facebook was copied.
     first_copy = next(i for i, call in enumerate(phone.calls) if call[0] == "shell" and call[1].startswith("tar "))
     assert ("stop", 10) in phone.calls[:first_copy] and ("stop", 12) in phone.calls[:first_copy]
 
 
-def test_a_bad_copy_saves_nothing_and_still_puts_the_phone_back(tmp_path):
+def test_only_the_copied_folders_count_towards_the_size_limit(tmp_path):
+    """Caches and downloaded code (lib-compressed, JS bundles) can be hundreds of MiB; they are not
+    backed up, so they must not make the backup fail."""
+    phone = FakePhone()
+    capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    sizes = [call[1] for call in phone.calls if call[0] == "shell" and call[1].startswith("du ")]
+    assert sizes == [f"du -sk /data/user/11/{PACKAGE}/databases /data/user/11/{PACKAGE}/shared_prefs"]
+
+
+def test_account_data_over_512_mib_is_refused_before_anything_is_copied(tmp_path, monkeypatch):
+    phone = FakePhone()
+    monkeypatch.setattr(capture_op, "_folders_size", lambda client, serial, paths: 600 * 1024 ** 2)
+    with pytest.raises(capture_op.CaptureFailed, match=r"\(600 MiB\) is larger than 512 MiB"):
+        capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    assert not any(call[0] == "shell" and call[1].startswith("tar ") for call in phone.calls)
+    assert phone.running == set() and phone.current == 0 and not phone.root and not phone.staged
+
+
+def test_a_bad_copy_saves_nothing_and_still_leaves_the_phone_on_the_owner(tmp_path):
     phone = FakePhone(corrupt_copy=True)
     with pytest.raises(capture_op.CaptureFailed, match="did not match"):
         capture_op.capture(phone, USB, 11, tmp_path, no_progress)
     assert not (tmp_path / capture_op.ARCHIVE_NAME).exists()
-    assert phone.running == {10, 12} and phone.current == 12 and not phone.root and not phone.staged
+    assert phone.running == set() and phone.current == 0 and not phone.root and not phone.staged
 
 
 def test_without_rooted_debugging_nothing_is_touched(tmp_path):
     phone = FakePhone(rootable=False)
     with pytest.raises(capture_op.CaptureFailed, match="Rooted debugging"):
+        capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    assert not any(call[0] in ("stop", "switch") for call in phone.calls)
+
+
+MAGISK_SU = "/debug_ramdisk/su"
+
+
+def test_a_phone_rooted_with_magisk_is_captured_through_su_without_touching_adb_root(tmp_path):
+    phone = FakePhone(rootable=False, su=MAGISK_SU)
+    origin = capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    assert origin["warnings"] == [] and (tmp_path / capture_op.ARCHIVE_NAME).exists()
+    # ADB was never switched to root: the copy ran through su, and the pull as the shell user.
+    assert not any(call[0] == "root" for call in phone.calls)
+    assert any(call[0] == "su" and call[1].startswith("tar ") for call in phone.calls)
+    assert phone.running == set() and phone.current == 0 and not phone.staged
+
+
+def test_magisk_refusing_root_to_adb_changes_nothing(tmp_path):
+    phone = FakePhone(rootable=False, su=MAGISK_SU, su_granted=False)
+    with pytest.raises(capture_op.CaptureFailed, match="allow Shell in Magisk"):
         capture_op.capture(phone, USB, 11, tmp_path, no_progress)
     assert not any(call[0] in ("stop", "switch") for call in phone.calls)
 
@@ -188,16 +256,20 @@ def test_the_main_user_and_missing_users_are_refused(tmp_path):
         capture_op.capture(FakePhone(), USB, 42, tmp_path, no_progress)
 
 
-def test_a_failure_to_put_the_phone_back_is_reported(phone, tmp_path, monkeypatch):
-    real_start = phone.start_user
+def test_a_user_that_will_not_stop_afterwards_is_reported(phone, tmp_path, monkeypatch):
+    real_stop = phone.stop_user
+    stops = []
 
-    def flaky_start(serial, user_id):
-        if user_id == 10:
-            raise AdbError("user 10 would not start")
-        real_start(serial, user_id)
-    monkeypatch.setattr(phone, "start_user", flaky_start)
+    def flaky_stop(serial, user_id):
+        stops.append(user_id)
+        if user_id == 11 and stops.count(11) == 1:
+            raise AdbError("user 11 would not stop")
+        real_stop(serial, user_id)
+    monkeypatch.setattr(phone, "stop_user", flaky_stop)
     origin = capture_op.capture(phone, USB, 11, tmp_path, no_progress)
-    assert any("User 10 could not be started again" in warning for warning in origin["warnings"])
+    assert any("User 11 could not be stopped again" in warning for warning in origin["warnings"])
+    # The final sweep still stops it: only the owner is left.
+    assert phone.running == set() and phone.current == 0
 
 
 def test_the_worker_reports_its_outcome_in_result_json(phone, tmp_path):
@@ -397,3 +469,15 @@ def test_capture_routes_answer_on_this_pc_only(phone, monkeypatch):
     monkeypatch.setattr(jobs, "AdbClient", lambda: phone)
     refused = api.post(f"/api/phone-manager/phones/{USB}/users/11/backups")
     assert refused.status_code == 409 and "posting" in refused.json()["detail"]
+
+
+def test_a_phone_that_cannot_run_adb_as_root_is_refused_before_anything_changes(monkeypatch):
+    from backend.modules.phone_manager import jobs
+    phone = FakePhone(rootable=False)
+    monkeypatch.setattr(jobs, "_live_device", lambda client, serial: {"state": "device", "connection": "usb"})
+    monkeypatch.setattr(jobs.android_devices, "load_store", lambda: {"devices": {USB: {"label": "Pixel", "last_scan": {
+        "users": [{"user_id": 11, "user_serial": 111}]}}}})
+    monkeypatch.setattr(jobs.hybrid_library, "hybrid_running", lambda: None)
+    with pytest.raises(jobs.AdmissionRefused, match="can't get root on this phone"):
+        jobs.start_capture(USB, 11, client=phone)
+    assert phone.calls == []

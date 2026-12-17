@@ -173,3 +173,63 @@ def test_grant_media_grants_the_reel_pickers_permission_too(monkeypatch):
     for permission in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_VISUAL_USER_SELECTED"):
         assert f"pm grant --user 16 com.facebook.katana android.permission.{permission} " in script
     assert script.endswith("; true")  # a permission older Android lacks does not fail the rest
+
+
+def _parcel_dump(words: list[int]) -> str:
+    """`service call` output for these 32-bit words, in its hex dump layout."""
+    lines = []
+    for offset in range(0, len(words), 4):
+        row = " ".join(f"{word & 0xFFFFFFFF:08x}" for word in words[offset:offset + 4])
+        lines.append(f"0x{offset * 4:08x}: {row} '................'")
+    return "Result: Parcel(\n" + "\n".join(lines) + ")"
+
+
+def _utf8_words(text: str) -> list[int]:
+    data = text.encode("utf-8") + b"\0"
+    data += b"\0" * (-len(data) % 4)
+    return [len(text.encode("utf-8"))] + [int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4)]
+
+
+def _utf16_words(text: str) -> list[int]:
+    data = text.encode("utf-16-le") + b"\0\0"
+    data += b"\0" * (-len(data) % 4)
+    return [len(text)] + [int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4)]
+
+
+def _clip_reply(text: str, label: str | None = None) -> str:
+    """A getPrimaryClip reply laid out as a Pixel on Android 17 sends it."""
+    label_words = [1] + (_utf8_words(label) if label else [-1])
+    description = label_words + [1] + _utf16_words("text/plain") + [-1, 0x7DE2EF84, 0x1A2, 0, 3, 0]
+    return _parcel_dump([0, 1] + description + [0, 1, 1] + _utf8_words(text) + [-1, 0, 0, 0, 0])
+
+
+def test_clipboard_reply_gives_the_first_items_text():
+    assert adb_client.parse_clipboard_reply(_clip_reply("https://example.com/share/abc/")) == "https://example.com/share/abc/"
+    assert adb_client.parse_clipboard_reply(_clip_reply("héllo 👋\nline two", label="text")) == "héllo 👋\nline two"
+    # One character next to counts that look like one-byte strings.
+    assert adb_client.parse_clipboard_reply(_clip_reply("*")) == "*"
+
+
+def test_clipboard_reply_without_a_clip_or_from_a_refusal():
+    assert adb_client.parse_clipboard_reply("Result: Parcel(00000000 00000000   '........')") is None
+    with pytest.raises(ValueError):
+        adb_client.parse_clipboard_reply("Result: Parcel(ffffffec 00000000   '........')")
+    with pytest.raises(ValueError):
+        adb_client.parse_clipboard_reply("service: Service clipboard does not exist")
+
+
+def test_clipboard_text_asks_for_the_users_own_clipboard(monkeypatch):
+    calls = []
+    client = adb_client.AdbClient(binary="adb")
+    monkeypatch.setattr(client, "shell", lambda serial, *command, **kwargs: calls.append(command) or _clip_reply("hi"))
+    assert client.clipboard_text("PHONE", 12) == "hi"
+    assert calls == [("service", "call", "clipboard", "4", "s16", "com.android.shell", "i32", "-1", "i32", "12", "i32", "0")]
+
+
+def test_foreground_clipboard_gives_the_user_on_screen_and_its_text():
+    assert adb_client.parse_foreground_clipboard("user=12\n" + _clip_reply("hello")) == (12, "hello")
+    assert adb_client.parse_foreground_clipboard("user=12\nResult: Parcel(00000000 00000000   '........')") == (12, None)
+    assert adb_client.parse_foreground_clipboard("rooted\n") is None
+    with pytest.raises(ValueError):
+        adb_client.parse_foreground_clipboard(_clip_reply("hello"))
+    assert 'service call clipboard 4 s16 com.android.shell i32 -1 i32 "$u" i32 0' in adb_client.FOREGROUND_CLIPBOARD_COMMAND

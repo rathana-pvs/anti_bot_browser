@@ -157,3 +157,20 @@ def test_library_routes_are_refused_through_the_web_gateway(hybrid):
 
 def test_an_unknown_phone_is_not_found(hybrid):
     assert client().get("/api/phone-manager/phones/NOPE123/identities").status_code == 404
+
+
+def test_each_phone_user_shows_the_pages_its_identity_is_an_admin_of(hybrid, tmp_path, monkeypatch):
+    from backend.modules.page_manager import library as page_library
+    monkeypatch.setattr(page_library, "LIBRARY_DIR", tmp_path / "page_manager")
+    page_library.create_page("61500000000111", "Trending Feed")
+    page_library.create_page("61500000000222", "Gone Page")
+    # The fixture's identities have short test UIDs, which the Pages page would refuse: written directly.
+    db = page_library._connect()
+    with db:
+        db.execute("INSERT INTO page_admins (page_id, uid, source, first_seen) VALUES ('61500000000111', '1002', 'manual', 1)")
+        db.execute("INSERT INTO page_admins (page_id, uid, source, first_seen, removed_at) "
+                   "VALUES ('61500000000222', '1002', 'manual', 1, 2)")  # removed admins are not shown
+    db.close()
+    users = {row["user_id"]: row for row in client().get(f"/api/phone-manager/phones/{WIFI}/identities").json()["users"]}
+    assert users[10]["pages"] == [{"page_id": "61500000000111", "name": "Trending Feed"}]
+    assert users[0]["pages"] == []

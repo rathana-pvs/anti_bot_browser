@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Archive, ArchiveRestore, ExternalLink, Flag, OctagonAlert, Pencil, Plus, RefreshCw, RotateCcw, ScanSearch, Search, Smartphone, Monitor, Trash2, UserMinus, UserPlus, Users } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Archive, Link2Off, ArchiveRestore, Download, ExternalLink, Eye, Flag, OctagonAlert, Pencil, Plus, RefreshCw, RotateCcw, ScanSearch, Search, Smartphone, Monitor, Trash2, Upload, UserMinus, UserPlus, Users } from 'lucide-react';
 import {
   AccountChoice, AdminCandidate, AdminState, CandidateKind, FacebookPage, FollowerReading, NewPage, PageAdmin, PageHealth, RestoreOptions, PageSuggestion, PagesOverview,
   addPageAdmin, createPage, deletePage, fetchAdminCandidates, fetchFollowerHistory, fetchPageAccounts, fetchPages, removePageAdmin,
-  fetchRestoreOptions, readPcIdentities, restorePageAdmin, setWorkingPage, updatePage,
+  exportPages, importPages, fetchRestoreOptions, isLocalPage, readPcIdentities, restorePageAdmin, setWorkingPage, updatePage,
 } from '../../services/pageManager';
 import { FollowersChart } from './FollowersChart';
+import { CredentialsDialog } from '../phone-manager/CredentialsDialog';
+import { CopyUid } from '../../components/CopyUid';
 import { Alert } from '../../components/ui/Alert';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -18,6 +20,7 @@ import { Select } from '../../components/ui/Select';
 import { Spinner } from '../../components/ui/Spinner';
 import { useAppDialog } from '../../components/ui/AppDialogProvider';
 import { cn } from '../../components/ui/cn';
+import { pickFolder } from '../../services/pageInfo';
 
 const STATE: Record<AdminState, { label: string; variant: 'success' | 'warning' | 'danger' | 'info' | 'neutral'; hint: string }> = {
   live: { label: 'Live', variant: 'success', hint: 'An active account is this identity.' },
@@ -38,7 +41,11 @@ const seenText = (seconds: number) => {
 const formatFollowers = (value: number | null) => value == null ? '—' : new Intl.NumberFormat(undefined, { notation: 'compact' }).format(value);
 
 /** Page Manager: Facebook Pages, the identities that are their admins, and the accounts working as each. */
-export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAccount: (profileId: string) => void }) {
+export function PagesPage({ active, focus, onOpenAccount }: {
+  active: boolean; onOpenAccount: (profileId: string) => void;
+  /** Page to select when another page links here; a new object re-selects it. */
+  focus?: { pageId: string } | null;
+}) {
   const [overview, setOverview] = useState<PagesOverview | null>(null);
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -47,8 +54,12 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
   const [status, setStatus] = useState<'active' | 'archived' | 'all'>('active');
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const { showAlert, showToast } = useAppDialog();
+  const { showAlert, showConfirm, showToast } = useAppDialog();
+  const [transferring, setTransferring] = useState<'export' | 'import' | null>(null);
+  const importInput = useRef<HTMLInputElement>(null);
   const [creating, setCreating] = useState<Partial<NewPage> | null>(null);
+  // The dialog to open on the Page selected next: an unlinked Page just saved to add an admin to.
+  const [openAdding, setOpenAdding] = useState<'account' | 'admin' | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -70,6 +81,23 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
     return () => window.clearInterval(timer);
   }, [active, restoring, load]);
 
+  // Select the Page another page linked to, clearing filters that could hide it.
+  useEffect(() => {
+    if (!focus) return;
+    setSelected(focus.pageId);
+    setSearch('');
+    setAttentionOnly(false);
+  }, [focus]);
+  // Once the linked Page is loaded, show it even if the status filter would hide it (once per link).
+  const focusShown = useRef<{ pageId: string } | null>(null);
+  useEffect(() => {
+    if (!focus || focusShown.current === focus) return;
+    const page = overview?.pages.find(item => item.page_id === focus.pageId);
+    if (!page) return;
+    focusShown.current = focus;
+    if (status !== 'all' && page.status !== status) setStatus('all');
+  }, [focus, overview, status]);
+
   const visible = useMemo(() => (overview?.pages ?? []).filter(page => {
     const text = search.trim().toLowerCase();
     if (text && ![page.name, page.page_id, page.username ?? '', ...page.tags, ...page.admins.map(admin => `${admin.name ?? ''} ${admin.uid ?? ''}`)]
@@ -78,7 +106,25 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
     return !attentionOnly || page.health.level !== 'ok';
   }), [overview, search, status, attentionOnly]);
 
+  const unlinked = useMemo(() => (overview?.suggestions ?? []).filter(suggestion => {
+    const text = search.trim().toLowerCase();
+    if (text && ![suggestion.name, ...suggestion.accounts.map(account => `${account.name} ${account.uid ?? ''}`)]
+      .some(value => value.toLowerCase().includes(text))) return false;
+    return status !== 'archived' && !attentionOnly;
+  }), [overview, search, status, attentionOnly]);
+  // One list, by name: Pages, and Pages whose ID is not known yet (selected as `noid:<name>`).
+  const rows = useMemo(() => [
+    ...visible.map(page => ({ key: page.page_id, name: page.name, page, unlinked: null,
+      live: page.live_admins, admins: page.admin_count, level: page.health.level === 'danger' ? 'danger' : page.at_risk ? 'warning' : 'success' })),
+    ...unlinked.map(suggestion => {
+      const live = suggestion.accounts.filter(account => account.state === 'live').length;
+      return { key: `noid:${suggestion.name}`, name: suggestion.name, page: null, unlinked: suggestion, live, admins: suggestion.accounts.length,
+        level: live === 0 ? 'danger' : live < (overview?.min_live_admins ?? 2) ? 'warning' : 'success' };
+    }),
+  ].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })), [visible, unlinked, overview]);
+
   const current = overview?.pages.find(page => page.page_id === selected) ?? null;
+  const currentUnlinked = overview?.suggestions.find(suggestion => `noid:${suggestion.name}` === selected) ?? null;
   const pageNames = useMemo(() => Object.fromEntries((overview?.pages ?? []).map(page => [page.page_id, page.name])), [overview]);
   const danger = (overview?.pages ?? []).filter(page => page.health.level === 'danger').length;
   const warning = (overview?.pages ?? []).filter(page => page.health.level === 'warning').length;
@@ -106,15 +152,78 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
     }
   };
 
+  const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+  // Exports the Pages the list shows now (its search and filters apply), with all their admins.
+  const exportShown = async () => {
+    if (!visible.length) return;
+    const folder = await pickFolder(`Export ${plural(visible.length, 'Page')} to…`);
+    if (!folder) return;  // cancelled, or not in the desktop app
+    setTransferring('export');
+    try {
+      const all = visible.length === overview?.pages.length;
+      const result = await exportPages(folder, all ? undefined : visible.map(page => page.page_id));
+      await showAlert(`${plural(result.pages, 'Page')} with ${plural(result.admins, 'admin')} saved to ${result.path}\n\n`
+        + 'One row per Page and admin, with each admin\'s UID, account, device, proxy and backups. Import reads this same file. '
+        + 'It holds no logins or cookies.',
+        { title: 'Pages exported', variant: 'success' });
+    } catch (error) {
+      await showAlert(errorText(error, 'Could not export the Pages'), { title: 'Not exported', variant: 'warning' });
+    } finally {
+      setTransferring(null);
+    }
+  };
+
+  const importFile = async (file: File) => {
+    const text = await file.text();
+    const ok = await showConfirm(`Import the Pages in ${file.name}? New Pages are added. Known Pages take the file's details `
+      + 'where it has them, and get any admins (by UID) and follower readings they lack. Nothing here is removed or blanked. '
+      + 'An account on this computer that the file shows working as a Page gets that Page if it has none.',
+      { title: 'Import Pages?', confirmLabel: 'Import' });
+    if (!ok) return;
+    setTransferring('import');
+    try {
+      const result = await importPages(text);
+      const parts = [`${result.created} added`, `${result.updated} updated`, `${result.unchanged} unchanged`];
+      if (result.admins_added) parts.push(`${plural(result.admins_added, 'admin')} added`);
+      if (result.followers_added) parts.push(`${plural(result.followers_added, 'follower reading')} added`);
+      if (result.accounts_linked) parts.push(`${plural(result.accounts_linked, 'account')} given its Page`);
+      if (result.skipped.length) {
+        await showAlert(`${parts.join(', ')}.\n\nSkipped:\n` + result.skipped.slice(0, 20)
+          .map(item => `• ${item.name ?? item.page_id ?? 'A Page'} (line ${item.line}): ${item.error}`).join('\n')
+          + (result.skipped.length > 20 ? `\n…and ${result.skipped.length - 20} more` : ''),
+          { title: 'Some Pages were not imported', variant: 'warning' });
+      } else {
+        showToast(`${parts.join(', ')}.`, 'success');
+      }
+    } catch (error) {
+      await showAlert(errorText(error, 'Could not import the Pages'), { title: 'Not imported', variant: 'warning' });
+    } finally {
+      setTransferring(null);
+      void load();
+    }
+  };
+
   return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
     <header className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3">
       <h1 className="text-sm font-semibold text-zinc-100">Pages</h1>
-      {overview && <span className="text-xs text-zinc-500">{overview.pages.length} Pages{danger > 0 && <> · <span className="text-red-400">{danger} with no live admin</span></>}{warning > 0 && <> · <span className="text-amber-400">{warning} need attention</span></>}</span>}
+      {overview && <span className="text-xs text-zinc-500">{overview.pages.length} Pages{overview.suggestions.length > 0 && <> · {overview.suggestions.length} without an ID yet</>}{danger > 0 && <> · <span className="text-red-400">{danger} with no live admin</span></>}{warning > 0 && <> · <span className="text-amber-400">{warning} need attention</span></>}</span>}
       <div className="flex-1" />
       <Button size="sm" variant="outline" onClick={() => void scanPc()} loading={scanning}
         title="Read each PC account's Facebook UID, and the Page it is switched into, from its browser on this computer. Nothing is uploaded.">
         <ScanSearch className="mr-1.5 h-3.5 w-3.5" />Read PC identities
       </Button>
+      <Button size="sm" variant="outline" onClick={() => void exportShown()} loading={transferring === 'export'}
+        disabled={!visible.length || transferring !== null}
+        title="Save the Pages the list shows as a .csv: a row per Page and admin, with the admin's UID, account, device, proxy and backups">
+        <Download className="mr-1.5 h-3.5 w-3.5" />Export{overview && visible.length !== overview.pages.length ? ` ${visible.length} shown` : ''}
+      </Button>
+      <Button size="sm" variant="outline" onClick={() => importInput.current?.click()} loading={transferring === 'import'}
+        disabled={transferring !== null} title="Add or fill Pages from an exported .csv file">
+        <Upload className="mr-1.5 h-3.5 w-3.5" />Import
+      </Button>
+      <input ref={importInput} type="file" accept=".csv,text/csv" className="hidden" aria-label="Page export file"
+        onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void importFile(file); }} />
       <Button size="sm" variant="outline" onClick={() => void load()} loading={loading}>
         <RefreshCw className="mr-1.5 h-3.5 w-3.5" />Refresh
       </Button>
@@ -136,26 +245,31 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
           </label>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
-          {overview.suggestions.length > 0 && <Suggestions suggestions={overview.suggestions} pages={overview.pages}
-            onCreate={suggestion => setCreating({ name: suggestion.name, followers: suggestion.followers, profile_ids: suggestion.accounts.map(a => a.profile_id) })}
-            onChanged={load} />}
-          {visible.length === 0 && <p className="px-2 py-6 text-center text-xs text-zinc-500">
-            {overview.pages.length === 0 ? 'No Pages yet. Add one, or create one from a suggestion above.' : 'No Page matches these filters.'}
+          {rows.length === 0 && <p className="px-2 py-6 text-center text-xs text-zinc-500">
+            {overview.pages.length + overview.suggestions.length === 0 ? 'No Pages yet. Add one with its link.' : 'No Page matches these filters.'}
           </p>}
-          {visible.map(page => <button key={page.page_id} type="button" onClick={() => setSelected(page.page_id)}
+          {rows.map(row => <button key={row.key} type="button" onClick={() => setSelected(row.key)}
             className={cn('mb-1 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors',
-              page.page_id === selected ? 'bg-zinc-800' : 'hover:bg-zinc-900')}>
-            <HealthIcon health={page.health} />
+              row.key === selected ? 'bg-zinc-800' : 'hover:bg-zinc-900')}>
+            {row.page ? <HealthIcon health={row.page.health} />
+              : <Link2Off className="h-4 w-4 shrink-0 text-zinc-500" aria-label="Page ID not known yet" role="img" />}
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-medium text-zinc-100">{page.name}</span>
-              <span className="block truncate text-[11px] text-zinc-500">{formatFollowers(page.followers)} followers</span>
+              <span className="block truncate text-xs font-medium text-zinc-100">{row.name}</span>
+              <span className="block truncate text-[11px] text-zinc-500">
+                {formatFollowers(row.page?.followers ?? row.unlinked?.followers ?? null)} followers
+                {(row.unlinked || isLocalPage(row.page?.page_id)) && <span title="Facebook's ID for this Page is not known yet: add its link to track it fully"> · no link yet</span>}
+              </span>
             </span>
-            <Badge variant={page.health.level === 'danger' ? 'danger' : page.at_risk ? 'warning' : 'success'} title="Live admins out of all admins">{page.live_admins}/{page.admin_count}</Badge>
+            <Badge variant={row.level as 'danger' | 'warning' | 'success'} title="Live admins out of all admins">{row.live}/{row.admins}</Badge>
           </button>)}
         </div>
       </aside>
       <section className="min-h-0 flex-1 overflow-y-auto p-5">
-        {current ? <PageDetail page={current} pageNames={pageNames} notSeenDays={overview.not_seen_days} onChanged={load} onOpenAccount={onOpenAccount}
+        {currentUnlinked ? <UnlinkedPageDetail key={currentUnlinked.name} suggestion={currentUnlinked} pages={overview.pages} onChanged={load} onOpenAccount={onOpenAccount}
+          onAddLink={() => setCreating({ name: currentUnlinked.name, followers: currentUnlinked.followers, profile_ids: currentUnlinked.accounts.map(account => account.profile_id) })}
+          onSaved={(page, adding) => { setOpenAdding(adding); setSelected(page.page_id); void load(); }} />
+          : current ? <PageDetail key={current.page_id} page={current} pageNames={pageNames} notSeenDays={overview.not_seen_days} onChanged={load} onOpenAccount={onOpenAccount}
+          initialAdding={openAdding} onAddingOpened={() => setOpenAdding(null)}
           onDeleted={() => { setSelected(null); void load(); }} onMoved={pageId => { setSelected(pageId); void load(); }} />
           : <EmptyState icon={<Flag className="h-6 w-6" />} title="Choose a Page"
             description="Each Page lists its admins by Facebook UID, and where each one is: a live account, on hold, or only in a backup." />}
@@ -166,12 +280,30 @@ export function PagesPage({ active, onOpenAccount }: { active: boolean; onOpenAc
   </div>;
 }
 
-/** Accounts whose visits read a Page name but have no working Page yet. Names are not IDs: the person decides. */
-function Suggestions({ suggestions, pages, onCreate, onChanged }: {
-  suggestions: PageSuggestion[]; pages: FacebookPage[]; onCreate: (suggestion: PageSuggestion) => void; onChanged: () => void;
+/** A Page its accounts show, whose Facebook ID is not known yet (a phone shows no address, or the
+ * PC browser was not switched into it). Shown like a Page with its accounts as admins; adding its link
+ * makes it a full Page and links the accounts. Names are not IDs: nothing is linked by name alone. */
+function UnlinkedPageDetail({ suggestion, pages, onChanged, onAddLink, onOpenAccount, onSaved }: {
+  suggestion: PageSuggestion; pages: FacebookPage[]; onChanged: () => void; onAddLink: () => void; onOpenAccount: (profileId: string) => void;
+  onSaved: (page: FacebookPage, adding: 'account' | 'admin') => void;
 }) {
   const { showConfirm, showAlert, showToast } = useAppDialog();
-  const addTo = async (suggestion: PageSuggestion, page: FacebookPage) => {
+  const [saving, setSaving] = useState<'account' | 'admin' | null>(null);
+  // Admins are kept per Page, so the Page is saved first, without its link: it gets that later.
+  const saveThenAdd = async (adding: 'account' | 'admin') => {
+    setSaving(adding);
+    try {
+      const page = await createPage({ name: suggestion.name, followers: suggestion.followers,
+        profile_ids: suggestion.accounts.map(account => account.profile_id) });
+      onSaved(page, adding);
+    } catch (error) {
+      await showAlert(errorText(error, 'Could not save the Page'), { title: 'Not saved', variant: 'warning' });
+      setSaving(null);
+    }
+  };
+  const matches = pages.filter(page => suggestion.matching_pages.includes(page.page_id));
+  const live = suggestion.accounts.filter(account => account.state === 'live').length;
+  const addTo = async (page: FacebookPage) => {
     const names = suggestion.accounts.map(account => account.name).join(', ');
     if (!await showConfirm(`Set ${page.name} (${page.page_id}) as the working Page of ${names}? Only do this if these accounts really are switched into that Page.`,
       { title: 'Add accounts to this Page?', confirmLabel: 'Add' })) return;
@@ -183,29 +315,71 @@ function Suggestions({ suggestions, pages, onCreate, onChanged }: {
     }
     onChanged();
   };
-  return <div className="mb-3 space-y-2 rounded-lg border border-blue-900/60 bg-blue-950/20 p-2">
-    <p className="px-1 text-[11px] font-medium text-blue-200">Accounts not on a Page yet, by the Page name they show</p>
-    {suggestions.map(suggestion => {
-      const matches = pages.filter(page => suggestion.matching_pages.includes(page.page_id));
-      return <div key={suggestion.name} className="rounded-md bg-zinc-950/60 px-2 py-1.5">
-        <p className="truncate text-xs text-zinc-100">{suggestion.name}</p>
-        <p className="truncate text-[11px] text-zinc-500">{suggestion.accounts.map(account => account.name).join(', ')}</p>
-        <div className="mt-1 flex flex-wrap gap-1">
-          {matches.map(page => <Button key={page.page_id} size="sm" variant="outline" onClick={() => void addTo(suggestion, page)}>Add to {page.name}</Button>)}
-          <Button size="sm" variant="ghost" onClick={() => onCreate(suggestion)}>Create Page</Button>
-        </div>
-      </div>;
-    })}
+  return <div className="mx-auto max-w-5xl space-y-5">
+    <div className="flex flex-wrap items-start gap-3">
+      <div className="min-w-0 flex-1">
+        <h2 className="flex items-center gap-2 text-lg font-semibold text-zinc-100">
+          <span className="truncate">{suggestion.name}</span>
+          <Badge className="whitespace-nowrap" variant="neutral">No link yet</Badge>
+        </h2>
+        <p className="mt-1 text-xs text-zinc-500">{formatFollowers(suggestion.followers)} followers · read by a warming visit</p>
+      </div>
+      {matches.map(page => <Button key={page.page_id} size="sm" variant="outline" onClick={() => void addTo(page)}>Add to {page.name}</Button>)}
+      <Button size="sm" onClick={onAddLink}><Pencil className="mr-1.5 h-3.5 w-3.5" />Add the Page link</Button>
+    </div>
+    <Alert variant="info">
+      Facebook's ID for this Page is not known yet, so it has no follower history or health checks. Add its link
+      (facebook.com/profile.php?id=…) when you have it. A PC account switched into the Page fills it in on its next visit.
+    </Alert>
+    <div>
+      <div className="mb-2 flex items-center gap-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-400">Admins</h3>
+        <span className="text-xs text-zinc-500">{live} live of {suggestion.accounts.length}</span>
+        <div className="flex-1" />
+        <Button size="sm" variant="outline" loading={saving === 'account'} disabled={saving !== null} onClick={() => void saveThenAdd('account')}>
+          <Users className="mr-1.5 h-3.5 w-3.5" />Add account</Button>
+        <Button size="sm" variant="outline" loading={saving === 'admin'} disabled={saving !== null} onClick={() => void saveThenAdd('admin')}>
+          <UserPlus className="mr-1.5 h-3.5 w-3.5" />Add admin by UID</Button>
+      </div>
+      <div className="overflow-hidden rounded-lg border border-border">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-surface text-[11px] text-zinc-500">
+            <tr><th className="px-3 py-2 font-medium">Admin</th><th className="px-3 py-2 font-medium">Where</th>
+              <th className="px-3 py-2 font-medium">State</th><th className="px-3 py-2" /></tr>
+          </thead>
+          <tbody>
+            {suggestion.accounts.map(account => <tr key={account.profile_id} className="border-t border-border align-middle">
+              <td className="px-3 py-2">
+                <span className="block text-zinc-100">{account.name}</span>
+                {account.uid ? <CopyUid uid={account.uid} className="flex text-zinc-500" /> : <span className="block text-[11px] text-zinc-500">UID not known yet</span>}
+              </td>
+              <td className="px-3 py-2 text-zinc-300">{account.where.label}</td>
+              <td className="px-3 py-2">
+                {STATE[account.state] && <Badge className="whitespace-nowrap" variant={STATE[account.state].variant} title={account.hold_note ?? STATE[account.state].hint}>{STATE[account.state].label}</Badge>}
+              </td>
+              <td className="px-3 py-2 text-right">
+                <Button size="sm" variant="ghost" onClick={() => onOpenAccount(account.profile_id)}
+                  title="Open this account’s screen in its own window"><ExternalLink className="mr-1.5 h-3.5 w-3.5" />Open account</Button>
+              </td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>
+    </div>
   </div>;
 }
 
-function PageDetail({ page, pageNames, notSeenDays, onChanged, onMoved, onDeleted, onOpenAccount }: {
+function PageDetail({ page, pageNames, notSeenDays, onChanged, onMoved, onDeleted, onOpenAccount, initialAdding, onAddingOpened }: {
   page: FacebookPage; pageNames: Record<string, string>; notSeenDays: number; onChanged: () => void; onMoved: (pageId: string) => void; onDeleted: () => void; onOpenAccount: (profileId: string) => void;
+  initialAdding: 'account' | 'admin' | null; onAddingOpened: () => void;
 }) {
   const { showConfirm, showAlert, showToast } = useAppDialog();
   const [editing, setEditing] = useState(false);
-  const [adding, setAdding] = useState<'account' | 'admin' | null>(null);
+  const [adding, setAdding] = useState<'account' | 'admin' | null>(initialAdding);
+  useEffect(() => { if (initialAdding) onAddingOpened(); }, [initialAdding, onAddingOpened]);
+  const unlinked = isLocalPage(page.page_id);
   const [restoringAdmin, setRestoringAdmin] = useState<PageAdmin | null>(null);
+  const [revealingAdmin, setRevealingAdmin] = useState<{ uid: string; name: string | null } | null>(null);
   const admins = page.admins.filter(admin => !admin.removed_at);
   const [history, setHistory] = useState<FollowerReading[]>([]);
   useEffect(() => {
@@ -258,25 +432,34 @@ function PageDetail({ page, pageNames, notSeenDays, onChanged, onMoved, onDelete
       <div className="min-w-0 flex-1">
         <h2 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
           {page.name}
+          {unlinked && <Badge className="whitespace-nowrap" variant="neutral">No link yet</Badge>}
           {page.status === 'archived' && <Badge>Archived</Badge>}
           {page.source === 'seen' && <Badge className="whitespace-nowrap" variant="info" title="A warming visit saw an account switched into this Page and added it.">Found by warming</Badge>}
         </h2>
         <p className="mt-1 text-xs text-zinc-500">
-          Page ID {page.page_id}{page.username ? ` · @${page.username}` : ''}
+          {unlinked ? 'Page ID not known yet' : `Page ID ${page.page_id}`}{page.username ? ` · @${page.username}` : ''}
           {' · '}{formatFollowers(page.followers)} followers
           {trend && <span className={trend.change < 0 ? 'text-amber-400' : 'text-emerald-400'} title={`From ${trend.from.toLocaleString()} to ${trend.to.toLocaleString()} over ${trend.days} days of warming readings`}>
             {' '}({trend.change >= 0 ? '+' : ''}{formatFollowers(trend.change)} in {trend.days} days)</span>}
         </p>
       </div>
-      <Button size="sm" variant="outline" onClick={() => window.open(`https://www.facebook.com/profile.php?id=${page.page_id}`, '_blank', 'noopener')}>
-        <ExternalLink className="mr-1.5 h-3.5 w-3.5" />Open on Facebook
-      </Button>
-      <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Edit</Button>
+      {unlinked ? <Button size="sm" onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Add the Page link</Button>
+        : <>
+          <Button size="sm" variant="outline" onClick={() => window.open(`https://www.facebook.com/profile.php?id=${page.page_id}`, '_blank', 'noopener')}>
+            <ExternalLink className="mr-1.5 h-3.5 w-3.5" />Open on Facebook
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Edit</Button>
+        </>}
       <Button size="sm" variant="outline" onClick={() => void toggleArchive()}>
         {page.status === 'active' ? <><Archive className="mr-1.5 h-3.5 w-3.5" />Archive</> : <><ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore</>}
       </Button>
       <Button size="sm" variant="ghost" aria-label="Delete Page" onClick={() => void confirmDeletePage()}><Trash2 className="h-3.5 w-3.5" /></Button>
     </div>
+
+    {unlinked && <Alert variant="info">
+      Facebook's ID for this Page is not known yet, so it has no follower history. Add its link (facebook.com/profile.php?id=…)
+      when you have it: the Page, its admins and its accounts move to that ID. A PC account working as this Page fills it in on its next visit.
+    </Alert>}
 
     {page.health.issues.length > 0 && <div className="space-y-2">
       {page.health.issues.map(issue => <Alert key={issue.code} variant={issue.level === 'danger' ? 'danger' : 'warning'}>{issue.text}</Alert>)}
@@ -306,7 +489,7 @@ function PageDetail({ page, pageNames, notSeenDays, onChanged, onMoved, onDelete
               {admins.map(admin => <tr key={admin.uid ?? admin.account?.profile_id} className="border-t border-border align-middle">
                 <td className="px-3 py-2">
                   <span className="block text-zinc-100">{admin.name ?? 'Unnamed identity'}</span>
-                  <span className="block text-[11px] text-zinc-500">{admin.uid ? `UID ${admin.uid}` : 'UID not known yet'}</span>
+                  {admin.uid ? <CopyUid uid={admin.uid} className="flex text-zinc-500" /> : <span className="block text-[11px] text-zinc-500">UID not known yet</span>}
                 </td>
                 <td className="px-3 py-2 text-zinc-300">
                   {admin.account ? <>
@@ -328,7 +511,11 @@ function PageDetail({ page, pageNames, notSeenDays, onChanged, onMoved, onDelete
                   {admin.backups.count > 0 ? `${admin.backups.count} · latest ${fromUnix(admin.backups.latest)}` : '—'}
                 </td>
                 <td className="px-3 py-2 text-right whitespace-nowrap">
-                  {admin.account && <Button size="sm" variant="ghost" onClick={() => onOpenAccount(admin.account!.profile_id)}>Open account</Button>}
+                  {admin.uid && admin.saved_login && <Button size="sm" variant="ghost" onClick={() => setRevealingAdmin({ uid: admin.uid!, name: admin.name })}
+                    title={`Show the ${[admin.saved_login.password && 'password', admin.saved_login.two_factor && '2FA secret'].filter(Boolean).join(' and ')} Phone Manager saved for this identity`}>
+                    <Eye className="mr-1.5 h-3.5 w-3.5" />Login</Button>}
+                  {admin.account && <Button size="sm" variant="ghost" onClick={() => onOpenAccount(admin.account!.profile_id)}
+                    title="Open this account’s screen in its own window"><ExternalLink className="mr-1.5 h-3.5 w-3.5" />Open account</Button>}
                   {!admin.account && admin.uid && admin.backups.count > 0 && admin.restore?.state !== 'running'
                     && <Button size="sm" variant="outline" onClick={() => setRestoringAdmin(admin)}
                       title="Restore this identity from its backup into a free Android user, then add it as an account working as this Page">
@@ -345,6 +532,7 @@ function PageDetail({ page, pageNames, notSeenDays, onChanged, onMoved, onDelete
     {editing && <PageDialog page={page} onClose={() => setEditing(false)}
       onSaved={saved => { setEditing(false); if (saved.page_id !== page.page_id) onMoved(saved.page_id); else onChanged(); }} />}
     {adding === 'account' && <AddAccountDialog page={page} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
+    {revealingAdmin && <CredentialsDialog identity={revealingAdmin} onClose={() => setRevealingAdmin(null)} />}
     {restoringAdmin && <RestoreAdminDialog page={page} admin={restoringAdmin} onClose={() => setRestoringAdmin(null)}
       onStarted={() => { setRestoringAdmin(null); onChanged(); }} />}
     {adding === 'admin' && <AddAdminDialog page={page} pageNames={pageNames} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); onChanged(); }} />}
@@ -374,7 +562,9 @@ function followerTrend(history: FollowerReading[]) {
 function PageDialog({ page, initial, onClose, onSaved }: {
   page?: FacebookPage; initial?: Partial<NewPage>; onClose: () => void; onSaved: (page: FacebookPage) => void;
 }) {
-  const startLink = page ? `https://www.facebook.com/profile.php?id=${page.page_id}` : initial?.page_id ?? '';
+  const startLink = page ? (isLocalPage(page.page_id) ? '' : `https://www.facebook.com/profile.php?id=${page.page_id}`) : initial?.page_id ?? '';
+  // A new Page, or one whose link is not known yet, may be saved without a link.
+  const linkOptional = !page || isLocalPage(page.page_id);
   const [link, setLink] = useState(startLink);
   const [name, setName] = useState(page?.name ?? initial?.name ?? '');
   const [nameTouched, setNameTouched] = useState(!!(page?.name ?? initial?.name));
@@ -394,7 +584,7 @@ function PageDialog({ page, initial, onClose, onSaved }: {
     setError('');
     try {
       onSaved(page ? await updatePage(page.page_id, link.trim() !== startLink ? { name, link: link.trim() } : { name })
-        : await createPage({ name, page_id: link, followers: initial?.followers ?? null, profile_ids: initial?.profile_ids ?? [] }));
+        : await createPage({ name, page_id: link.trim(), followers: initial?.followers ?? null, profile_ids: initial?.profile_ids ?? [] }));
     } catch (reason) {
       setError(errorText(reason, 'Could not save the Page'));
     } finally {
@@ -405,12 +595,13 @@ function PageDialog({ page, initial, onClose, onSaved }: {
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title={page ? 'Edit Page' : 'Add Page'} className="max-w-lg"
     description={page ? undefined : accounts ? `${accounts} account(s) will work as this Page.` : undefined}
     footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button>
-      <Button onClick={() => void save()} loading={saving} disabled={!name.trim() || !link.trim()}>{page ? 'Save' : 'Add Page'}</Button></>}>
+      <Button onClick={() => void save()} loading={saving} disabled={!name.trim() || (!linkOptional && !link.trim())}>{page ? 'Save' : 'Add Page'}</Button></>}>
     <div className="space-y-3">
       {error && <Alert variant="warning">{error}</Alert>}
-      <Field label="Page link" htmlFor="page-link" description={page
+      <Field label={linkOptional ? 'Page link (optional)' : 'Page link'} htmlFor="page-link" description={page && !isLocalPage(page.page_id)
         ? 'A link with another Page ID moves this Page to it, with its admins, follower history and the accounts working as it.'
-        : "Copy it from the Page's address bar, such as facebook.com/profile.php?id=… The Page ID alone works too."}>
+        : "Copy it from the Page's address bar, such as facebook.com/profile.php?id=… The Page ID alone works too. "
+          + 'Without it the Page still keeps admins and accounts; add the link when you have it.'}>
         <Input id="page-link" value={link} onChange={event => changeLink(event.target.value)} autoFocus={!page} />
       </Field>
       <Field label="Page name" htmlFor="page-name">
@@ -612,6 +803,7 @@ function AddAdminDialog({ page, pageNames, onClose, onSaved }: {
   const [kind, setKind] = useState<'all' | CandidateKind>('all');
   const [phone, setPhone] = useState(ALL_PHONES);
   const [chosen, setChosen] = useState<string | null>(null);
+  const [chosenRow, setChosenRow] = useState<AdminCandidate | null>(null);
   const [active, setActive] = useState(0);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -640,10 +832,13 @@ function AddAdminDialog({ page, pageNames, onClose, onSaved }: {
     [filter.value, filter.value === 'all' ? byPhone.length : byPhone.filter(row => row.kind === filter.value).length]));
   const matches = byPhone.filter(row => kind === 'all' || row.kind === kind);
   const typedUid = /^[0-9]{5,30}$/.test(query.trim()) && !available.some(row => row.uid === query.trim()) ? query.trim() : null;
-  const choices = [...(typedUid ? [typedUid] : []), ...matches.map(row => row.uid)];
-  const picked = chosen ? available.find(row => row.uid === chosen) ?? null : null;
+  // One UID can be both a PC and a phone account, so rows are keyed by account, not UID.
+  const choices: { key: string; uid: string; row: AdminCandidate | null }[] = [
+    ...(typedUid ? [{ key: `typed:${typedUid}`, uid: typedUid, row: null }] : []),
+    ...matches.map(row => ({ key: `${row.kind}:${row.profile_id ?? row.uid}`, uid: row.uid, row }))];
+  const picked = chosen ? chosenRow : null;
 
-  const pick = (uid: string) => { setChosen(uid); setError(''); };
+  const pick = (choice: { uid: string; row: AdminCandidate | null }) => { setChosen(choice.uid); setChosenRow(choice.row); setError(''); };
   const onKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -707,11 +902,11 @@ function AddAdminDialog({ page, pageNames, onClose, onSaved }: {
           {!candidates && !error && <div className="p-3"><Spinner label="Loading identities" /></div>}
           {candidates && choices.length === 0 && <p className="px-3 py-8 text-center text-xs text-zinc-500">
             {text ? 'Nothing matches. Type a full UID (digits only) to add it.' : 'No identities here.'}</p>}
-          {choices.map((uid, index) => {
-            const row = available.find(candidate => candidate.uid === uid);
-            return <div key={uid} id={`admin-choice-${index}`} role="option" aria-selected={index === active}
+          {choices.map((choice, index) => {
+            const { uid, row } = choice;
+            return <div key={choice.key} id={`admin-choice-${index}`} role="option" aria-selected={index === active}
               className={cn('cursor-pointer rounded-md px-2 py-2', index === active ? 'bg-zinc-800' : 'hover:bg-zinc-900')}
-              onMouseEnter={() => setActive(index)} onMouseDown={event => { event.preventDefault(); pick(uid); }}>
+              onMouseEnter={() => setActive(index)} onMouseDown={event => { event.preventDefault(); pick(choice); }}>
               {row ? <CandidateRow row={row} pageNames={pageNames} />
                 : <div className="flex items-center gap-3"><KindIcon kind="backup" />
                   <div><p className="text-sm font-medium text-zinc-100">Use UID {uid}</p>

@@ -9,16 +9,21 @@ export const profileIdOfLabel = (label: string): string | null =>
   label.startsWith(LIVE_WINDOW_PREFIX) && label.length > LIVE_WINDOW_PREFIX.length ? label.slice(LIVE_WINDOW_PREFIX.length) : null;
 
 /** What a window needs to open an account's live view. */
-export interface LiveTarget { id: string; name: string; phone: boolean }
+/** `device` is a phone account's phone: it has one live window at a time. */
+export interface LiveTarget { id: string; name: string; phone: boolean; device?: string | null }
 
 export const liveTargetOf = (profile: Profile): LiveTarget => ({
   id: profile.id, name: profile.name, phone: profile.runtime?.kind === 'android_user',
+  device: profile.runtime?.kind === 'android_user' ? profile.runtime.device_serial : null,
 });
 
-/** Opens (or brings forward) the account's live window. Any window of the app can call it. */
+/**
+ * Opens (or brings forward) the account's live window. Any window of the app can call it. A
+ * phone's older live window (another account of that phone) closes.
+ */
 export async function openLiveWindow(target: LiveTarget): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('open_live_window', { profileId: target.id, title: target.name, phone: target.phone });
+  await invoke('open_live_window', { profileId: target.id, title: target.name, phone: target.phone, device: target.device ?? null });
 }
 
 /**

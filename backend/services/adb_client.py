@@ -232,6 +232,74 @@ def parse_switch_flag(output: str) -> bool | None:
     return {"1": True, "0": False}.get(output.strip())
 
 
+# Root manager apps by package, with the name shown for each.
+ROOT_APPS = {"com.topjohnwu.magisk": "Magisk", "me.weishu.kernelsu": "KernelSU", "me.bmax.apatch": "APatch",
+             "eu.chainfire.supersu": "SuperSU"}
+# One read-only shell call: an `su` binary on the PATH, which root manager apps are installed, whether
+# the "Rooted debugging" setting is on (asked of the adbroot service of ROMs such as LineageOS:
+# transaction 3 is getEnabled, which the shell may call), and whether the build is debuggable. The
+# adbroot service runs whether the setting is on or off, so its init state says nothing.
+ADB_ROOT_ENABLED = "echo adbroot=$(service call adbroot_service 3 2>/dev/null)"
+# Magisk keeps su in its own /debug_ramdisk (on recent Android it is not on the shell's PATH), so
+# that is looked at too.
+FIND_SU = "command -v su || { [ -e /debug_ramdisk/su ] && echo /debug_ramdisk/su; }"
+ROOT_SIGNS_COMMAND = ("echo su=$(" + FIND_SU + "); echo apps=$(pm list packages | grep -E '" + "|".join(
+    package.replace(".", "\\.") for package in ROOT_APPS) + "'); " + ADB_ROOT_ENABLED
+    + "; echo debuggable=$(getprop ro.debuggable)")
+
+
+ADB_ROOT_POSSIBLE_COMMAND = "echo id=$(id -u); echo debuggable=$(getprop ro.debuggable); " + ADB_ROOT_ENABLED
+ROOT_AVAILABLE_COMMAND = ADB_ROOT_POSSIBLE_COMMAND + "; echo su=$(" + FIND_SU + ")"
+SU_PATH_RE = re.compile(r"/[\w./-]+/su|su")
+
+
+def _values(output: str) -> dict[str, str]:
+    return {key: value.strip() for key, value in
+            (line.split("=", 1) for line in output.splitlines() if "=" in line)}
+
+
+def parse_adb_root_enabled(reply: str | None) -> bool:
+    """The "Rooted debugging" setting from `service call adbroot_service 3`: a reply parcel of
+    status 0 and the boolean. Anything else (no such service, refused) counts as off."""
+    found = re.search(r"Parcel\(\s*([0-9a-fA-F]{8})\s+([0-9a-fA-F]{8})", reply or "")
+    return bool(found) and int(found.group(1), 16) == 0 and int(found.group(2), 16) == 1
+
+
+def parse_adb_root_possible(output: str) -> bool:
+    """Whether `adb root` can work: ADB already runs as root, the build is debuggable, or Rooted
+    debugging is turned on."""
+    values = _values(output)
+    return (values.get("id") == "0" or values.get("debuggable") == "1"
+            or parse_adb_root_enabled(values.get("adbroot")))
+
+
+def parse_root_available(output: str) -> bool:
+    """Whether Phone Manager can get root on the phone: through ADB (`parse_adb_root_possible`), or
+    through an `su` (Magisk), which it then asks for each command."""
+    return parse_adb_root_possible(output) or bool(_values(output).get("su"))
+
+
+def parse_root_signs(output: str) -> dict | None:
+    """Whether the phone is rooted, from `ROOT_SIGNS_COMMAND`; None when the output is not that.
+    Rooted means root is on: an `su` binary, or root through ADB (the "Rooted debugging" setting
+    turned on, or a debuggable build, where `adb root` is built in). A root manager app alone
+    (Magisk installed to patch a boot image, say) is not root and is not reported; when root is on,
+    the manager app found is named beside it. An unlocked bootloader alone is not root either.
+    `reasons` names what was found."""
+    values = _values(output)
+    if not {"su", "apps"} <= values.keys():
+        return None
+    reasons = []
+    if values["su"]:
+        reasons.append("su")
+    if parse_adb_root_enabled(values.get("adbroot")) or values.get("debuggable") == "1":
+        reasons.append("rooted debugging")
+    if reasons:
+        installed = set(re.findall(r"package:([\w.]+)", values["apps"]))
+        reasons = [name for package, name in ROOT_APPS.items() if package in installed] + reasons
+    return {"rooted": bool(reasons), "reasons": reasons}
+
+
 def parse_screen_awake(dumpsys_power: str) -> bool | None:
     """Screen state from `dumpsys power`; None when the format is not recognised.
 
@@ -293,6 +361,90 @@ def parse_permission_state(dumpsys_package: str, user_id: int, permission: str) 
 def parse_int(output: str) -> int | None:
     match = re.search(r"(-?\d+)", output)
     return int(match.group(1)) if match else None
+
+
+CLIPBOARD_SHELL_PACKAGE = "com.android.shell"
+# IClipboard.getPrimaryClip(pkg, attributionTag, userId, deviceId) is transaction 4 from Android 13
+# to 17. The shell may read any user's clipboard; scrcpy's own clipboard only reads user 0's.
+GET_PRIMARY_CLIP = 4
+_PARCEL_WORD_RE = re.compile(r"0x[0-9a-fA-F]+:((?:\s+[0-9a-fA-F]{8})+)")
+
+
+def parse_service_call_parcel(output: str) -> bytes | None:
+    """The reply bytes of a `service call`, from its hex dump; None when it printed no parcel."""
+    if "Parcel(" not in output:
+        return None
+    words = [word for line in _PARCEL_WORD_RE.findall(output) for word in line.split()]
+    if not words:  # a short reply fits on the Parcel( line itself, without an offset
+        words = re.findall(r"\b[0-9a-fA-F]{8}\b", output.split("Parcel(", 1)[1].split("'", 1)[0])
+    return b"".join(int(word, 16).to_bytes(4, "little") for word in words)
+
+
+def _int32(data: bytes, offset: int) -> int | None:
+    return int.from_bytes(data[offset:offset + 4], "little", signed=True) if offset + 4 <= len(data) else None
+
+
+def _char_sequence(data: bytes, offset: int) -> tuple[str, int] | None:
+    """A plain `TextUtils.writeToParcel` CharSequence at `offset` (kind 1, then a UTF-8 string with
+    its length, a NUL and padding to four bytes): its text and the offset after it."""
+    kind, length = _int32(data, offset), _int32(data, offset + 4)
+    if kind not in (0, 1) or length is None or length <= 0 or offset + 8 + length >= len(data):
+        return None
+    raw = data[offset + 8:offset + 8 + length]
+    if data[offset + 8 + length] != 0 or b"\0" in raw:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    # Counts and flags beside a string can look like a one-byte string of a control character.
+    if any(ord(char) < 32 and char not in "\t\n\r" for char in text):
+        return None
+    return text, offset + 8 + ((length + 4) & ~3)
+
+
+def parse_clipboard_reply(output: str) -> str | None:
+    """The text of the first clip item from `service call clipboard GET_PRIMARY_CLIP`; None when
+    the clipboard is empty or holds no text.
+
+    The reply is status 0, a non-null marker and ClipData: its description (label first, then the
+    MIME types as UTF-16, extras and timestamps), then the items, whose text is a UTF-8
+    CharSequence. The label is skipped, then the first UTF-8 CharSequence is the item's text."""
+    data = parse_service_call_parcel(output)
+    if data is None or _int32(data, 0) is None:
+        raise ValueError("The phone gave no clipboard reply")
+    if _int32(data, 0) != 0:
+        raise ValueError("The phone refused to read its clipboard")
+    if _int32(data, 4) != 1:
+        return None
+    offset = 8
+    label = _char_sequence(data, offset)
+    if label:
+        offset = label[1]
+    elif _int32(data, offset) == 1 and _int32(data, offset + 4) == -1:
+        offset += 8  # no label
+    for start in range(offset + 4, len(data) - 8, 4):
+        count = _int32(data, start - 4)  # the item count comes right before the first item's text
+        found = count is not None and 0 < count <= 1000 and _char_sequence(data, start)
+        if found:
+            return found[0]
+    return None
+
+
+# Checks root first: while ADB runs as root, no user's clipboard is read.
+FOREGROUND_CLIPBOARD_COMMAND = (
+    'if [ "$(id -u)" = 0 ]; then echo rooted; else u=$(am get-current-user); echo "user=$u"; '
+    f'service call clipboard {GET_PRIMARY_CLIP} s16 {CLIPBOARD_SHELL_PACKAGE} i32 -1 i32 "$u" i32 0; fi')
+
+
+def parse_foreground_clipboard(output: str) -> tuple[int, str | None] | None:
+    """`FOREGROUND_CLIPBOARD_COMMAND`'s user on screen and clipboard text; None when ADB runs as root."""
+    if re.search(r"^rooted\s*$", output, re.MULTILINE):
+        return None
+    user = re.search(r"^user=(\d+)\s*$", output, re.MULTILINE)
+    if not user:
+        raise ValueError("Couldn’t tell which user is on the phone’s screen")
+    return int(user.group(1)), parse_clipboard_reply(output)
 
 
 def wifi_endpoint_serial(endpoint: str) -> str | None:
@@ -428,6 +580,17 @@ class AdbClient:
     def current_user(self, serial: str) -> int | None:
         return parse_int(self.shell(serial, "am", "get-current-user"))
 
+    def clipboard_text(self, serial: str, user_id: int) -> str | None:
+        """The text on one Android user's clipboard, or None when it holds none."""
+        return parse_clipboard_reply(self.shell(
+            serial, "service", "call", "clipboard", str(GET_PRIMARY_CLIP), "s16", CLIPBOARD_SHELL_PACKAGE,
+            "i32", "-1", "i32", str(int(user_id)), "i32", "0"))
+
+    def foreground_clipboard(self, serial: str) -> tuple[int, str | None] | None:
+        """The Android user on the screen and the text on its clipboard, in one shell call; None while
+        ADB runs as root, when no user's clipboard may be read."""
+        return parse_foreground_clipboard(self.shell(serial, FOREGROUND_CLIPBOARD_COMMAND))
+
     def max_users(self, serial: str) -> int | None:
         return parse_int(self.shell(serial, "pm", "get-max-users"))
 
@@ -498,6 +661,26 @@ class AdbClient:
             one("app_locales", f"cmd locale get-app-locales {package} --user {user}"),
         ])
         return parse_privacy_state(self.shell(serial, script), language)
+
+    def root_available(self, serial: str) -> bool:
+        """Whether Phone Manager can get root here: `adb root` can work (ADB already root, a
+        debuggable build, or a ROM's rooted-debugging service, as on LineageOS), or an `su` is there
+        (a phone rooted with Magisk, whose stock build refuses `adb root`). Read-only."""
+        return parse_root_available(self.shell(serial, ROOT_AVAILABLE_COMMAND))
+
+    def adb_root_possible(self, serial: str) -> bool:
+        """Whether `adb root` itself can work on this phone (see `root_available`). Read-only."""
+        return parse_adb_root_possible(self.shell(serial, ADB_ROOT_POSSIBLE_COMMAND))
+
+    def su_path(self, serial: str) -> str | None:
+        """The phone's `su`, if it has one (Magisk's may be only in /debug_ramdisk). Read-only."""
+        found = self.shell(serial, f"sh -c {shlex.quote(FIND_SU + ' || true')}").strip().splitlines()
+        path = found[0].strip() if found else ""
+        return path if SU_PATH_RE.fullmatch(path) else None
+
+    def root_signs(self, serial: str) -> dict | None:
+        """Whether the phone itself is rooted (see `parse_root_signs`). Read-only."""
+        return parse_root_signs(self.shell(serial, ROOT_SIGNS_COMMAND))
 
     def user_switcher_enabled(self, serial: str) -> bool | None:
         """Whether the phone shows its own user switcher (Quick Settings, lock screen)."""
@@ -656,9 +839,39 @@ class AdbClient:
     def reboot(self, serial: str) -> None:
         self._run(["-s", validate_serial(serial), "reboot"])
 
+    def reboot_bootloader(self, serial: str) -> None:
+        """Restarts the phone into its bootloader (fastboot). It leaves ADB until it starts Android again."""
+        self._run(["-s", validate_serial(serial), "reboot", "bootloader"], timeout=30)
+
     def wake_screen(self, serial: str) -> None:
         self.shell(serial, "input", "keyevent", "KEYCODE_WAKEUP")
 
     def dismiss_lock_screen(self, serial: str) -> None:
         """Dismiss a swipe/none lock screen. A secure lock stays up; we never enter PINs."""
         self.shell(serial, "wm", "dismiss-keyguard")
+
+
+class SuClient:
+    """An AdbClient whose shell commands run as root through the phone's `su` (Magisk), for a phone
+    whose stock build refuses `adb root`. ADB itself stays the shell user: files it pushes or pulls
+    must be readable or writable by the shell user (uid 2000). Everything else is the wrapped
+    client's: its own methods (users, start_user, pull, push…) run as the shell user, as before."""
+
+    SHELL_UID = 2000
+
+    def __init__(self, client: AdbClient, su: str):
+        if not SU_PATH_RE.fullmatch(su):
+            raise ValueError("Not an su path")
+        self.client = client
+        self.su = su
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    def shell(self, serial: str, *command: str, timeout: float | None = None) -> str:
+        # `adb shell` would join the arguments with spaces for the phone's shell; su -c gets that
+        # same line as one argument, so the phone's root shell splits it the same way.
+        return self.client.shell(serial, f"{self.su} -c {shlex.quote(' '.join(command))}", timeout=timeout)
+
+    def is_root(self, serial: str) -> bool:
+        return "uid=0(root)" in self.shell(serial, "id", timeout=40)

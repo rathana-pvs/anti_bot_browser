@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 import numpy as np
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(1, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
@@ -1656,6 +1656,27 @@ class GetReadyTests(unittest.TestCase):
         run(Flows(device, lambda **e: None).open_gallery())
         self.assertIn(("tap", (100.0, 700.0)), device.actions)
 
+    def test_picker_with_selected_media_only_is_not_taken_for_the_consent(self):
+        # "or allow access to all photos & videos." under the selected-media bar is an offer, not the consent.
+        grid = lines(("New post", 90), ("Gallery", 200), ("Select multiple", 200),
+                     ("You've allowed access to select media. You can add more", 300), ("Manage", 300),
+                     ("or allow access to all photos & videos.", 340), ("View all", 541), ("media", 565))
+        device = FakeDevice([lines(("What's on your mind?", 300)), lines(("Photo/video", 700)), grid])
+        run(Flows(device, lambda **e: None).open_gallery())
+        self.assertEqual([a for a in device.actions if a[0] == "tap"], [("tap", (100.0, 300.0)), ("tap", (100.0, 700.0))])
+
+    def test_reel_picker_with_selected_media_only_is_open(self):
+        grid = lines(("Create reel", 90), ("Gallery", 274), ("You've allowed access to select media.", 340),
+                     ("or allow access to all photos & videos.", 380), ("View all", 541), ("media", 565))
+        flows = Flows(FakeDevice([grid]), lambda **e: None)
+        with patch.object(flows, "_reel_from_create_menu", AsyncMock(return_value=True)):
+            self.assertTrue(run(flows.open_reel_picker()))
+
+    def test_camera_roll_consent_is_still_seen(self):
+        self.assertTrue(flows_module.asks_camera_roll(lines(("Allow access to your camera roll", 600), ("Allow access", 680))))
+        self.assertTrue(flows_module.asks_camera_roll(lines(("Allow Facebook to access your photos?", 600))))
+        self.assertFalse(flows_module.asks_camera_roll(lines(("or allow access to all photos & videos.", 340))))
+
     def test_composer_with_only_icons_opens_the_picker(self):
         device = FakeDevice([lines(("What's on your mind?", 300)),
                              lines(("New post", 90), ("What's on your mind?", 360), ("GIF", 1190), ("Next", 1190)),
@@ -1915,6 +1936,12 @@ class PageHeaderTests(unittest.TestCase):
         header = [Line("Express Desk", (300.0, 520.0)), Line("The", (120.0, 522.0)),
                   Line("3,456 followers", (150.0, 560.0))]
         self.assertEqual(screen.page_header(header, 576)["name"], "The Express Desk")
+
+    def test_a_category_line_between_the_name_and_the_count_is_skipped(self):
+        header = lines(("Metro News", 480), ("News & media website", 520), ("10 followers · 2 following", 557))
+        self.assertEqual(screen.page_header(header, 576), {"kind": "page", "name": "Metro News", "followers": 10})
+        header = lines(("Ridge Times", 480), ("Page · Newspaper", 520), ("57 followers", 557))
+        self.assertEqual(screen.page_header(header, 576)["name"], "Ridge Times")
 
     def test_no_count_line_or_a_personal_profile_gives_nothing(self):
         self.assertIsNone(screen.page_header(lines(("DailyScope USA", 520), ("Followers", 560)), 576))

@@ -4,7 +4,7 @@ import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/d
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
 import { ProxyItem, proxyAddressLabel } from '../../types/proxy';
-import { adoptDeviceUser, fetchDevices, forgetDevice, makeDevicePrimary, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
+import { adoptDeviceUser, fetchDevices, setUpPhoneAccount, startAccountSetup, forgetDevice, makeDevicePrimary, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
 import { PhoneLiveView, SendFilesButton } from './PhoneLiveView';
 import { PhoneDrop, PhoneFilesDialog } from '../accounts/PhoneFilesDialog';
 import { Dialog } from '../ui/Dialog';
@@ -12,8 +12,10 @@ import { Checkbox } from '../ui/Checkbox';
 import { Select } from '../ui/Select';
 import { formatUtcOffset, phoneTimeReport } from './phoneTime';
 import { Readiness, facebookReadiness } from './phoneReadiness';
+import { SetupStatusLine } from './SetupStatusLine';
 import { API_BASE, fetchAutoWarming, updateAutoWarming } from '../../services/api';
 import { writeHostClipboardText } from '../../services/clipboard';
+import { CopyUid } from '../CopyUid';
 import { Alert } from '../ui/Alert';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
@@ -23,6 +25,8 @@ import { useAppDialog } from '../ui/AppDialogProvider';
 import { cn } from '../ui/cn';
 import { STATUS_LABEL, STATUS_TONE, isAndroid } from '../accounts/accountModel';
 import { setVisibleInterval } from '../../services/visibleInterval';
+import { isDesktopApp } from '../../services/desktopEnvironment';
+import { liveTargetOf, openLiveWindow } from '../live/liveWindows';
 
 const HOT_C = 40;
 /** List keys for the two entries that are not phones. ADB serials never take these values. */
@@ -66,11 +70,13 @@ function roleBadge(device: AndroidDevice) {
 const PIN_RE = /^\d{4}$/;
 
 /** The hardware accounts live on: This PC (browser accounts) and physical Android phones. */
-export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpenAccount, onAccountsChanged, onViewAccounts, focus, rescan }: {
+export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpenAccount, onOpenPage, onAccountsChanged, onViewAccounts, focus, rescan }: {
   active: boolean; profiles: Profile[]; proxies: ProxyItem[]; stats: SystemStats;
   /** Opens New account for this Android user. */
   onImport: (device: AndroidDevice, user: AndroidUserRow) => void;
   onOpenAccount: (profileId: string) => void;
+  /** Opens a Facebook Page in Page Manager. */
+  onOpenPage?: (pageId: string) => void;
   /** Reloads accounts after this page added or changed some. */
   onAccountsChanged?: () => Promise<void> | void;
   /** Device to select when another page links here (null is This PC); a new object re-selects it. */
@@ -194,6 +200,14 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
     };
   }, [active, device?.serial, device?.state, pollInterval, viewingUser, takingSelected, switching, scan]);
 
+  // In the desktop app an account's screen opens in its own live window; a user with no account
+  // yet (nothing to name the window after) is shown here instead.
+  const viewScreen = (user: AndroidUserRow) => {
+    const profile = user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined;
+    if (!profile || !isDesktopApp()) { setViewingUser(user); return; }
+    openLiveWindow(liveTargetOf(profile)).catch(() => setViewingUser(user));
+  };
+
   const switchTo = async (serial: string, user: AndroidUserRow) => {
     setSwitching({ serial, userId: user.user_id });
     setSwitchError(null);
@@ -290,6 +304,24 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
       await load();
     } catch (error) {
       await showAlert(error instanceof Error ? error.message : 'Could not add the account', { title: 'Account not added', variant: 'danger' });
+    }
+  };
+
+  // A user holding a restored (or read) login gets its account from that login: no sign-in.
+  const [settingUp, setSettingUp] = useState<string | null>(null);
+  const setUp = async (target: AndroidDevice, user: AndroidUserRow) => {
+    setSettingUp(`${target.serial}:${user.user_id}`);
+    try {
+      const { profile } = await setUpPhoneAccount(target.serial, user.user_id);
+      // Setup runs in the background; the account's row shows its progress.
+      await startAccountSetup(profile.id).catch(() => undefined);
+      showToast(`${profile.name} added to Accounts`, 'success');
+      await Promise.all([scan(target.serial), onAccountsChanged?.()]);
+      await load();
+    } catch (error) {
+      await showAlert(error instanceof Error ? error.message : 'Could not set up the account', { title: 'Account not set up', variant: 'danger' });
+    } finally {
+      setSettingUp(null);
     }
   };
 
@@ -473,10 +505,12 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
               onClose={() => setSendingFiles(null)} />}
           </Dialog>}
           </div>
-          <UsersTable device={device} profiles={profiles} proxies={proxies} onView={setViewingUser} onSwitch={(user) => void switchTo(device.serial, user)}
+          <UsersTable device={device} profiles={profiles} proxies={proxies} onView={viewScreen} onSwitch={(user) => void switchTo(device.serial, user)}
             switchingUserId={switching?.serial === device.serial ? switching.userId : null}
             switchError={switchError?.serial === device.serial ? switchError : null} onImport={(user) => onImport(device, user)}
-            onAdopt={(user) => void adopt(device, user)} onOpenAccount={onOpenAccount} />
+            onAdopt={(user) => void adopt(device, user)}
+            onSetUp={(user) => void setUp(device, user)} settingUpUserId={settingUp?.startsWith(`${device.serial}:`) ? Number(settingUp.slice(device.serial.length + 1)) : null}
+            onOpenAccount={onOpenAccount} onOpenPage={onOpenPage} onAccountsChanged={onAccountsChanged} />
         </section>}
         </div>
       </div>
@@ -719,7 +753,7 @@ function DeviceWarnings({ device, profiles, proxies, onSetTimezone }: {
   </div>;
 }
 
-function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUserId, switchError, onImport, onAdopt, onOpenAccount }: {
+function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUserId, switchError, onImport, onAdopt, onSetUp, settingUpUserId, onOpenAccount, onOpenPage, onAccountsChanged }: {
   device: AndroidDevice;
   /** To show a central proxy by its name (NY-2) instead of the relay address every one shares. */
   proxies: ProxyItem[];
@@ -732,6 +766,10 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   switchingUserId: number | null;
   switchError: { userId: number; message: string } | null;
   onImport: (user: AndroidUserRow) => void; onAdopt: (user: AndroidUserRow) => void; onOpenAccount: (profileId: string) => void;
+  /** Makes the account from the login the phone showed on the user (after a restore): no sign-in. */
+  onSetUp: (user: AndroidUserRow) => void; settingUpUserId: number | null;
+  onOpenPage?: (pageId: string) => void;
+  onAccountsChanged?: () => Promise<void> | void;
 }) {
   const scan = device.last_scan;
   if (!scan) {
@@ -762,22 +800,30 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
                     : <>
                       <FacebookCell profile={user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined} />
                       {user.facebook_identity && <span className="block text-[11px] text-zinc-500"
-                        title={`Phone Manager read this user on ${new Date(user.facebook_identity.at * 1000).toLocaleString()}`}>No account logged in</span>}
+                        title={`${user.facebook_identity.how === 'cleaned' ? 'Cleaned' : 'Phone Manager read this user'} on ${new Date(user.facebook_identity.at * 1000).toLocaleString()}`}>
+                        {user.facebook_identity.how === 'cleaned' ? 'Cleaned · no account' : 'No account logged in'}</span>}
                     </>
                     : <span className="text-amber-300">Not installed</span>}
             </td>
-            <td className="px-3 py-2.5"><PagesCell pages={user.control_user ? [] : user.facebook_pages ?? []} /></td>
+            <td className="px-3 py-2.5"><PagesCell pages={user.control_user ? [] : user.facebook_pages ?? []} onOpen={onOpenPage} /></td>
             <td className="px-3 py-2.5">
               {user.control_user ? <span className="text-zinc-500">Control user</span> : <AgentCell user={user} proxies={proxies} />}
               {user.agent_note && <p className="mt-1 max-w-72 text-[11px] text-amber-300">{user.agent_note}</p>}
             </td>
             <td className="px-3 py-2.5">
               {user.control_user ? <span className="text-zinc-500">Not used for accounts</span>
-                : user.profile_id ? <button type="button" title="Open this account" className="inline-flex max-w-full items-center gap-1.5 text-blue-300 underline-offset-2 hover:underline" onClick={() => onOpenAccount(user.profile_id!)}>
-                  <UserRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{user.profile_name}</span></button>
+                : user.profile_id ? <>
+                  <button type="button" title="Open this account" className="inline-flex max-w-full items-center gap-1.5 text-blue-300 underline-offset-2 hover:underline" onClick={() => onOpenAccount(user.profile_id!)}>
+                    <UserRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{user.profile_name}</span></button>
+                  {(() => { const profile = profiles.find(p => p.id === user.profile_id); return profile && <SetupStatusLine profile={profile} onChanged={onAccountsChanged} />; })()}
+                </>
                   : user.agent?.account?.profile_id
                     ? <Button size="sm" variant="outline" onClick={() => onAdopt(user)}>Add {user.agent.account.name || 'account'}</Button>
-                    : <Button size="sm" variant="outline" onClick={() => onImport(user)}>Create account</Button>}
+                    : user.facebook_identity?.uid
+                      ? <Button size="sm" variant="outline" loading={settingUpUserId === user.user_id} disabled={settingUpUserId !== null}
+                          title={`Create the account of ${user.facebook_identity.name ?? 'this login'} from the phone, on a free proxy: no sign-in`}
+                          onClick={() => onSetUp(user)}>Set up account</Button>
+                      : <Button size="sm" variant="outline" onClick={() => onImport(user)}>Create account</Button>}
             </td>
             <td className="px-3 py-2.5 text-right">
               <div className="flex items-center justify-end gap-2">
@@ -809,16 +855,29 @@ const READINESS_TONE: Record<Readiness['tone'], { text: string; dot: string }> =
   muted: { text: 'text-zinc-400', dot: 'bg-zinc-500' },
 };
 
-/** The Pages this user's Facebook account belongs to, from Page Manager. */
-function PagesCell({ pages }: { pages: { page_id: string; name: string | null; working: boolean }[] }) {
+type PageOfUser = NonNullable<AndroidUserRow['facebook_pages']>[number];
+
+/** The Pages this user's Facebook account belongs to, from Page Manager, each with its live/all admins. */
+function PagesCell({ pages, onOpen }: { pages: PageOfUser[]; onOpen?: (pageId: string) => void }) {
   if (pages.length === 0) return <span className="text-zinc-500">—</span>;
   const working = pages.find(page => page.working);
   const others = pages.filter(page => !page.working);
-  const label = (page: { page_id: string; name: string | null }) => page.name ?? `Page ${page.page_id}`;
-  return <span className="block min-w-0 max-w-56" title={pages.map(page => `${label(page)} (${page.page_id})${page.working ? ': works as it' : ': admin'}`).join('\n')}>
+  const label = (page: PageOfUser) => page.name ?? `Page ${page.page_id}`;
+  const counted = (page: PageOfUser) => page.admin_count != null && page.live_admins != null;
+  const link = (page: PageOfUser) => {
+    const name = <>{label(page)}{counted(page) && <span className={cn('ml-1 tabular-nums', page.live_admins! < 2 ? 'text-amber-300' : 'text-zinc-500')}
+      >({page.live_admins}/{page.admin_count})</span>}</>;
+    return onOpen
+      ? <button type="button" title={`Open ${label(page)} in Page Manager`} onClick={() => onOpen(page.page_id)}
+          className="min-w-0 truncate text-left underline-offset-2 hover:text-blue-300 hover:underline">{name}</button>
+      : <span className="min-w-0 truncate">{name}</span>;
+  };
+  return <span className="block min-w-0 max-w-64" title={pages.map(page => `${label(page)} (${page.page_id})${page.working ? ': works as it' : ': admin'}`
+    + (counted(page) ? `, ${page.live_admins} of ${page.admin_count} admins live` : '')).join('\n')}>
     {working && <span className="flex items-center gap-1.5 text-zinc-100"><Flag className="h-3 w-3 shrink-0 text-blue-300" aria-hidden="true" />
-      <span className="truncate">{label(working)}</span></span>}
-    {others.length > 0 && <span className="block truncate text-zinc-300">{others.map(label).join(', ')}</span>}
+      {link(working)}</span>}
+    {others.length > 0 && <span className="flex min-w-0 flex-wrap gap-x-1 text-zinc-300">
+      {others.map((page, index) => <span key={page.page_id} className="flex min-w-0 max-w-full">{link(page)}{index < others.length - 1 && ','}</span>)}</span>}
   </span>;
 }
 
@@ -828,7 +887,7 @@ function FacebookIdentity({ identity }: { identity: { uid: string | null; name: 
     <span className="inline-flex max-w-56 items-center gap-1.5 text-zinc-100">
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
       <span className="truncate">{identity.name ?? 'Logged in'}</span></span>
-    <span className="block font-mono text-[11px] text-zinc-400">UID {identity.uid}</span>
+    {identity.uid && <CopyUid uid={identity.uid} className="flex" />}
   </span>;
 }
 

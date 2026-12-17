@@ -35,6 +35,8 @@ SWITCH_READY_TIMEOUT_S = 15.0
 SWITCH_POLL_S = 0.5
 _store_lock = threading.Lock()
 _switch_locks: dict[str, threading.Lock] = {}
+# The step the phone's running switch has reached, so a second viewer can show it instead of an error.
+_switch_steps: dict[str, str] = {}
 
 
 class DeviceNotFound(LookupError):
@@ -113,6 +115,34 @@ def identity_owner(uid: str, except_profile: str | None = None) -> dict | None:
     return None
 
 
+class IdentityTaken(ValueError):
+    """The Android user's Facebook identity is already another account. On another device it may
+    become a second account, but only on that account's proxy, after the person confirms."""
+
+    def __init__(self, message: str, owner: dict, proxy: dict | None, can_share: bool):
+        super().__init__(message)
+        self.owner, self.proxy, self.can_share = owner, proxy, can_share
+
+    def detail(self) -> dict:
+        return {"error": str(self), "code": "identity_taken", "owner": self.owner, "proxy": self.proxy,
+                "can_share": self.can_share}
+
+
+def _owner_device(owner_id: str) -> str | None:
+    """The phone an account lives on, or None for a PC account."""
+    try:
+        config = json.loads((PROFILES_DIR / owner_id / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    runtime = config.get("runtime") or {}
+    return canonical_serial(runtime.get("device_serial")) if runtime.get("kind") == ANDROID_RUNTIME else None
+
+
+def _owner_proxy(owner_id: str) -> dict | None:
+    proxy = next((p for p in proxy_service.load_proxy_pool() if owner_id in proxy_service.holders(p)), None)
+    return {"id": proxy["id"], "label": f"{proxy.get('host')}:{proxy.get('port')}"} if proxy and proxy.get("id") else None
+
+
 def matches_user(runtime: dict, phone: str, user_id: int, user_serial: int | None) -> bool:
     return (user_serial is not None and runtime.get("android_user_serial") == user_serial
             and runtime.get("android_user_id") == user_id
@@ -142,6 +172,24 @@ def set_facebook_uid(profile_id: str, uid: str, *, binding: tuple[str, int, int]
             return False
         account["facebook_uid"] = uid
     return _update_account(profile_id, change, binding=binding)
+
+
+def fill_facebook_name(profile_id: str, name: str | None, *, binding: tuple[str, int, int] | None = None) -> bool:
+    """Gives an account still named by a stand-in its Facebook name. A name someone chose is kept.
+    The phone takes the new name the next time the account opens."""
+    from backend.services.android_ownership import DETAILS_PENDING  # imports this module
+    name = _facebook_name(name)
+
+    def change(config):
+        account = config.get("account") or {}
+        if not name or not account.get(NAME_FROM_FACEBOOK):
+            return False
+        account.pop(NAME_FROM_FACEBOOK, None)
+        config["account"] = account
+        config["name"] = name
+        config[DETAILS_PENDING] = True
+        config["updated_at"] = utc_now()
+    return bool(name) and _update_account(profile_id, change, binding=binding)
 
 
 def hold_account(profile_id: str, note: str, *, binding: tuple[str, int, int] | None = None) -> bool:
@@ -242,7 +290,11 @@ def _health(client: AdbClient, serial: str) -> dict:
              ("current_user", client.current_user), ("max_users", client.max_users),
              ("facebook_version", client.package_version), ("ownership", _ownership_reader(client)),
              # ADB as root: none of the phone's users may be used meanwhile (`ensure_not_rooted`).
-             ("adb_root", lambda serial: "uid=0(root)" in client.shell(serial, "id")))
+             ("adb_root", lambda serial: "uid=0(root)" in client.shell(serial, "id")),
+             # The phone itself rooted (su or Magisk): Facebook can see it, so it is pointed out.
+             ("root", client.root_signs),
+             # Whether `adb root` can work: Phone Manager's read, backup and restore need it.
+             ("root_available", client.root_available))
 
     def read_one(read) -> Any:
         try:
@@ -341,8 +393,21 @@ def list_devices() -> dict:
         entry.setdefault("primary_name", saved.get("primary_name"))
         entry.pop("pin", None)
         entry["pin_set"] = bool(saved.get("pin"))
+        entry["job"] = _job_summary(serial, links)
         devices.append(with_facebook_identities(entry))
     return {"adb_available": adb_error is None, "adb_error": adb_error, "devices": devices}
+
+
+def _job_summary(serial: str, links: list[dict]) -> dict | None:
+    """What holds the phone now, for its status: {activity, profile_id, account_name}; None when idle."""
+    record = phone_reservations.holder(serial)
+    if not record:
+        return None
+    holder = str(record.get("holder") or "")
+    profile_id = record.get("profile_id")
+    name = next((link["name"] for link in links if link["profile_id"] == profile_id), None) if profile_id else None
+    return {"activity": JOB_ACTIVITY.get(holder.split(":", 1)[0], "running a job"), "profile_id": profile_id,
+            "account_name": name}
 
 
 def scan_device(serial: str, full: bool = False) -> dict:
@@ -497,6 +562,7 @@ def with_facebook_identities(device: dict) -> dict:
         if key not in found or (held.get("at") or 0) > (found[key].get("at") or 0):
             found[key] = held
     admin_of, page_names = _page_admins()
+    admin_counts = _page_admin_counts() if page_names else {}
     users = []
     for user in scan["users"]:
         held = found.get((user.get("user_id"), user.get("user_serial")))
@@ -510,10 +576,48 @@ def with_facebook_identities(device: dict) -> dict:
         uids = {uid for uid in ((identity or {}).get("uid"), account.get("facebook_uid")) if isinstance(uid, str)}
         page_ids = ([working] if working else []) + sorted(
             {page_id for uid in uids for page_id in admin_of.get(uid, ())} - {working}, key=lambda page_id: page_names.get(page_id, page_id))
-        users.append({**user, "facebook_identity": identity,
-                      "facebook_pages": [{"page_id": page_id, "name": page_names.get(page_id), "working": page_id == working}
-                                         for page_id in page_ids]})
+        row = {**user, "facebook_identity": identity,
+               "facebook_pages": [{"page_id": page_id, "name": page_names.get(page_id), "working": page_id == working,
+                                   "live_admins": (admin_counts.get(page_id) or {}).get("live"),
+                                   "admin_count": (admin_counts.get(page_id) or {}).get("total")}
+                                  for page_id in page_ids]}
+        stale = None if user.get("profile_id") else _stale_agent_label(serial, user, identity)
+        if stale:
+            # The companion app still names an account this user no longer holds: offering to add it
+            # would make an account under the wrong name, so the user is offered as a new one instead.
+            agent = row["agent"]
+            row["agent"] = {**agent, "account": {**agent["account"], "profile_id": None}}
+            row["agent_note"] = row.get("agent_note") or stale
+        users.append(row)
     return {**device, "last_scan": {**scan, "users": users}}
+
+
+def _stale_agent_label(serial: str, user: dict, identity: dict | None) -> str | None:
+    """Why the account the companion app names for this user is no longer on it, or None. It is when
+    a restore unlinked that account from this very user, or when this PC knows that account's
+    Facebook UID and Phone Manager last saw another one logged in on the user."""
+    agent = user.get("agent")
+    label = (agent.get("account") or {}) if isinstance(agent, dict) else {}
+    profile_id = label.get("profile_id")
+    if not isinstance(profile_id, str) or not profile_id or "/" in profile_id or "\\" in profile_id or profile_id.startswith("."):
+        return None
+    try:
+        config = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None  # set up by another PC: nothing here says it is stale
+    if not isinstance(config, dict):
+        return None
+    name = config.get("name") or label.get("name") or profile_id
+    detached = ((config.get("runtime") or {}).get("detached") or {})
+    if (detached and detached.get("android_user_id") == user.get("user_id")
+            and detached.get("android_user_serial") == user.get("user_serial")
+            and canonical_serial((config.get("runtime") or {}).get("device_serial") or "") == serial):
+        return f"{name} was unlinked from this user when another Facebook account was restored into it."
+    held_uid = (identity or {}).get("uid")
+    own_uid = (config.get("account") or {}).get("facebook_uid")
+    if isinstance(held_uid, str) and isinstance(own_uid, str) and held_uid != own_uid:
+        return f"This user no longer holds {name}'s Facebook account."
+    return None
 
 
 def _page_admins() -> tuple[dict[str, set[str]], dict[str, str]]:
@@ -531,6 +635,16 @@ def _page_admins() -> tuple[dict[str, set[str]], dict[str, str]]:
     except Exception as exc:
         print(f"[Android] Could not read Page Manager: {exc}")
         return {}, {}
+
+
+def _page_admin_counts() -> dict[str, dict[str, int]]:
+    """From Page Manager: per Page ID, its live admins and all its admins."""
+    try:
+        from backend.modules.page_manager import pages as page_overview
+        return page_overview.admin_counts()
+    except Exception as exc:
+        print(f"[Android] Could not count Page admins: {exc}")
+        return {}
 
 
 def _account_of(profile_id: str | None) -> dict:
@@ -686,6 +800,10 @@ class PhoneBusy(AdbError):
     """A queued job holds the phone, so it can't switch users or take input until the job ends."""
 
 
+class PhoneSwitching(AdbError):
+    """Someone else is switching this phone's users right now; it frees up when that switch ends."""
+
+
 class PhoneRooted(PhoneBusy):
     """ADB on the phone runs as root, so none of its Android users may be used until it is back to normal."""
 
@@ -701,6 +819,28 @@ def adb_root_active(serial: str, client: AdbClient | None = None) -> bool:
         return "uid=0(root)" in (client or _client()).shell(canonical_serial(serial), "id")
     except AdbError:
         return False
+
+
+_ROOT_CACHE_S = 10.0
+_root_cache: dict[str, tuple[float, bool]] = {}
+
+
+def phone_rooted(serial: str | None) -> bool:
+    """`adb_root_active`, remembered for a few seconds, for the scheduler and the queue's wait reasons,
+    which ask about every waiting item. Reserving the phone (`hold_for_job`) always asks the phone."""
+    serial = canonical_serial(serial or "")
+    if not serial:
+        return False
+    now = time.monotonic()
+    cached = _root_cache.get(serial)
+    if cached and now - cached[0] < _ROOT_CACHE_S:
+        return cached[1]
+    try:
+        rooted = adb_root_active(serial)
+    except Exception:  # no ADB here at all: nothing to wait for
+        rooted = False
+    _root_cache[serial] = (now, rooted)
+    return rooted
 
 
 def ensure_not_rooted(serial: str, client: AdbClient | None = None) -> None:
@@ -808,11 +948,27 @@ def phone_lock(serial: str, job: bool = False):
     if held:
         raise PhoneBusy(busy_message(serial))
     if switching:
-        raise AdbError("This phone is already switching users. Wait for it to finish.")
+        raise PhoneSwitching("This phone is already switching users. Wait for it to finish.")
+    _switch_steps[serial] = "Switching users…"
     try:
         yield
     finally:
+        _switch_steps.pop(serial, None)
         lock.release()
+
+
+def note_step(serial: str, message: str) -> None:
+    """Records the step the phone's running switch has reached (hold `phone_lock`)."""
+    serial = canonical_serial(serial)
+    if serial in _switch_steps:
+        _switch_steps[serial] = message
+
+
+def switch_step(serial: str) -> str | None:
+    """The step the phone's running switch has reached, or None once nobody is switching it."""
+    serial = canonical_serial(serial)
+    with _store_lock:
+        return _switch_steps.get(serial) if _switching(serial) else None
 
 
 def switch_and_wait(client: AdbClient, serial: str, user_id: int,
@@ -821,7 +977,10 @@ def switch_and_wait(client: AdbClient, serial: str, user_id: int,
     is then stopped (not the main user). Hold `phone_lock`.
 
     `progress` hears each step, so a viewer can say what the phone is waiting for."""
-    report = progress or (lambda _message: None)
+    def report(message: str) -> None:
+        note_step(serial, message)
+        if progress:
+            progress(message)
     left = client.current_user(serial)
     if left != user_id:  # switching to the user on screen would only replay the switch
         report("Switching the phone to this user…")
@@ -837,7 +996,7 @@ def switch_and_wait(client: AdbClient, serial: str, user_id: int,
                 complete_android_user_setup(client, serial, user_id)
             if left not in (None, CONTROL_USER_ID, user_id):
                 # Every switch stops the user it left: to the main user and from one account to another.
-                state = {**state, **_stop_left_user(client, serial, left, progress)}
+                state = {**state, **_stop_left_user(client, serial, left, report)}
             return state
         if time.monotonic() >= deadline:
             return state
@@ -910,6 +1069,45 @@ def show_if_on_screen(serial: str, user_id: int) -> bool:
         elif client.lock_screen_showing(serial):
             client.dismiss_lock_screen(serial)
         return True
+
+
+def running_users(serial: str) -> dict:
+    """Which Android users run right now, read live from the phone (the scan's list can be old), and
+    which one is on screen. Only reads, so it works while a job holds the phone."""
+    validate_serial(serial)
+    serial = canonical_serial(serial)
+    client = _client()
+    return {"current_user": client.current_user(serial),
+            "running": sorted(user.user_id for user in client.users(serial) if user.running)}
+
+
+def stop_all_users(serial: str) -> dict:
+    """Stops every Android user but the main one, so no account runs in the background. Android can't
+    stop the user on screen, so the phone first switches to the main user (which holds no account).
+    Refused while a queued job, a maintenance job or a user switch holds the phone, or ADB runs as root."""
+    validate_serial(serial)
+    serial = canonical_serial(serial)
+    client = _client()
+    with phone_lock(serial):
+        switched = False
+        if client.current_user(serial) != CONTROL_USER_ID:
+            client.switch_user(serial, CONTROL_USER_ID)
+            switched = True
+            deadline = time.monotonic() + SWITCH_READY_TIMEOUT_S
+            while client.current_user(serial) != CONTROL_USER_ID:
+                if time.monotonic() >= deadline:
+                    raise AdbError("The phone didn't switch to its main user, so its other users were left running.")
+                time.sleep(SWITCH_POLL_S)
+        stopped, failed = [], []
+        for user in client.users(serial):
+            if not user.running or user.user_id == CONTROL_USER_ID:
+                continue
+            try:
+                client.stop_user(serial, user.user_id)
+                stopped.append(user.user_id)
+            except AdbError as exc:
+                failed.append({"user_id": user.user_id, "error": str(exc)[:300]})
+    return {"switched_to_main": switched, "stopped": stopped, "failed": failed}
 
 
 def restart_phone(serial: str) -> None:
@@ -1042,6 +1240,15 @@ def _android_profile(profile_id: str, name: str, group: str, serial: str, user: 
     }
 
 
+def set_reserved_proxy(profile_id: str, proxy: dict | None) -> bool:
+    """Records which pool proxy a phone account has reserved (None: none). The pool's own holder
+    list is changed by `proxy_service`; this keeps the account's config in step with it."""
+    def change(config):
+        config["network"] = _reserved_network(proxy)
+        config["updated_at"] = utc_now()
+    return _update_account(profile_id, change)
+
+
 def complete_android_user_setup(client: AdbClient, serial: str, user_id: int) -> None:
     """Skip a secondary user's welcome wizard, including one already on screen."""
     if user_id == CONTROL_USER_ID:
@@ -1088,13 +1295,30 @@ def create_android_user(serial: str, name: str) -> dict:
     return user
 
 
-def import_user(serial: str, user_id: int, name: str, group: str = "", proxy_id: str | None = None,
-                profile_id: str | None = None) -> dict:
+# Set in `account` while the account's name is only a stand-in: the Facebook name replaces it once
+# the phone shows who is logged in. Renaming the account clears it.
+NAME_FROM_FACEBOOK = "name_from_facebook"
+
+
+def _facebook_name(value: str | None) -> str | None:
+    value = (value or "").strip()
+    return value if value and len(value) <= 120 and not any(ord(char) < 32 for char in value) else None
+
+
+def import_user(serial: str, user_id: int, name: str = "", group: str = "", proxy_id: str | None = None,
+                profile_id: str | None = None, *, auto_proxy: bool = False, share_identity: bool = False) -> dict:
+    """Makes an account of an Android user. An empty `name` takes the Facebook name when it is
+    known, else the Android user's name until the phone shows who is logged in. `auto_proxy`
+    reserves the best free phone proxy when no `proxy_id` is given.
+
+    When the user's identity is already an account on another device, `share_identity` (the person
+    confirmed) makes a second account for it, but only on that account's proxy, which it then shares
+    whatever the per-proxy limit. On the same phone it is always refused."""
     validate_serial(serial)
     serial = canonical_serial(serial)
     name = name.strip()
-    if not name or len(name) > 120:
-        raise ValueError("Account name must be 1-120 characters")
+    if len(name) > 120:
+        raise ValueError("Account name must be at most 120 characters")
     if user_id == CONTROL_USER_ID:
         raise ValueError("The phone owner (user 0) is the control user and cannot hold an account.")
     store = load_store()
@@ -1109,21 +1333,41 @@ def import_user(serial: str, user_id: int, name: str, group: str = "", proxy_id:
             raise ValueError("This Android user is already linked to an account.")
         # One Facebook identity is one account: a user known to hold an identity that another
         # account already is can't become a second account.
-        uid = _identity_source(serial, user_id, user.get("user_serial")) if _identity_source else None
+        seen = _identity_source(serial, user_id, user.get("user_serial")) if _identity_source else None
+        uid, facebook_name = (seen.get("uid"), _facebook_name(seen.get("name"))) if isinstance(seen, dict) else (seen, None)
         owner = uid and identity_owner(uid)
+        shared_with = None
         if owner:
-            raise ValueError(f"This user's Facebook identity is already the account \"{owner['name']}\". "
-                             "One identity is one account; retire that account first to move it.")
+            same_phone = _owner_device(owner["profile_id"]) == serial
+            owner_proxy = None if same_phone else _owner_proxy(owner["profile_id"])
+            if same_phone:
+                raise IdentityTaken(f"This user's Facebook identity is already the account \"{owner['name']}\" on this "
+                                    "phone. A phone holds each Facebook account once.", owner, None, False)
+            if not owner_proxy:
+                raise IdentityTaken(f"This user's Facebook identity is already the account \"{owner['name']}\", which has "
+                                    "no proxy from the pool to share. Give it one, or retire it first.", owner, None, False)
+            if not share_identity or proxy_id != owner_proxy["id"]:
+                raise IdentityTaken(f"This user's Facebook identity is already the account \"{owner['name']}\". A second "
+                                    f"account for it may only use the same proxy ({owner_proxy['label']}).",
+                                    owner, owner_proxy, True)
+            shared_with = owner["profile_id"]
         # An account read from the phone keeps its ID, so it is the same account on every PC.
         if not profile_id or (PROFILES_DIR / profile_id).exists():
             profile_id, _, _ = allocate_profile_identity(PROFILES_DIR)
         profile_dir = PROFILES_DIR / profile_id
         # The pool refuses a proxy already serving as many accounts as the per-proxy limit allows.
-        proxy = proxy_service.assign_proxy_by_id(profile_id, proxy_id, surface="phone") if proxy_id else None
+        proxy = (proxy_service.assign_proxy_by_id(profile_id, proxy_id, surface="phone", beside=shared_with) if proxy_id
+                 else proxy_service.assign_proxy(profile_id, surface="phone") if auto_proxy else None)
         try:
-            profile = _android_profile(profile_id, name, group.strip(), serial, user, proxy)
+            stand_in = not name and not facebook_name
+            profile = _android_profile(profile_id, name or facebook_name or user.get("name") or f"User {user_id}",
+                                       group.strip(), serial, user, proxy)
             if uid:
                 profile.setdefault("account", {})["facebook_uid"] = uid
+            if shared_with:
+                profile.setdefault("account", {})["shares_identity_with"] = shared_with
+            if stand_in:
+                profile.setdefault("account", {})[NAME_FROM_FACEBOOK] = True
             profile_dir.mkdir(parents=True, exist_ok=False)
             atomic_write_json(profile_dir / "config.json", profile)
         except Exception:

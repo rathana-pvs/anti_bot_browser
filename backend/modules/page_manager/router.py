@@ -1,17 +1,19 @@
 """Page Manager routes. Desktop-only: the module registry refuses them through the web gateway."""
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend.modules.page_manager import library, pages, restore
+from backend.modules.page_manager import library, pages, restore, transfer
 from backend.modules.page_manager.library import PageError
 
 router = APIRouter(prefix="/api/page-manager", tags=["page-manager"])
 
 
 class NewPage(BaseModel):
-    page_id: str
+    # The Page's link or ID; empty when it is not known yet (the Page gets a local ID until it is).
+    page_id: str = ""
     name: str
     username: Optional[str] = None
     category: Optional[str] = None
@@ -32,6 +34,12 @@ class PageChanges(BaseModel):
     notes: Optional[str] = None
     tags: Optional[list[str]] = None
     status: Optional[str] = None
+
+
+class PageExport(BaseModel):
+    folder: str
+    # The Pages to export, in no particular order; None exports every Page.
+    page_ids: Optional[list[str]] = None
 
 
 class NewAdmin(BaseModel):
@@ -56,6 +64,29 @@ def list_pages() -> dict:
 def page_names() -> list[dict]:
     """Each Page's ID, name and status only: cheap, for labelling accounts with their working Page."""
     return [{"page_id": page["page_id"], "name": page["name"], "status": page["status"]} for page in library.pages()]
+
+
+@router.post("/pages/export")
+def export_pages(body: PageExport) -> dict:
+    """Writes the Pages, one row per Page and admin with where each admin is, into a CSV file in the
+    chosen folder. Import reads the same file."""
+    try:
+        return transfer.export_to_folder(Path(body.folder), body.page_ids)
+    except PageError as error:
+        raise _refused(error) from error
+
+
+class PageImport(BaseModel):
+    csv: str
+
+
+@router.post("/pages/import")
+def import_pages(body: PageImport) -> dict:
+    """Adds and fills Pages from a Page export's CSV. Never removes anything."""
+    try:
+        return transfer.import_csv(body.csv)
+    except PageError as error:
+        raise _refused(error) from error
 
 
 @router.post("/pages")

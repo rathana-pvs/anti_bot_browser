@@ -268,9 +268,10 @@ def assign_proxy(profile_id: str, surface: str | None = None, source_id: str | N
         save_proxy_pool(pool)
         return proxy
 
-def assign_proxy_by_id(profile_id: str, proxy_id: str, surface: str | None = None) -> dict:
+def assign_proxy_by_id(profile_id: str, proxy_id: str, surface: str | None = None, beside: str | None = None) -> dict:
     """Atomically reserve one explicit pool proxy for a profile, within the per-proxy limit.
-    `surface` ('pc' or 'phone') refuses a proxy whose source isn't allowed there."""
+    `surface` ('pc' or 'phone') refuses a proxy whose source isn't allowed there. `beside`, an
+    account already on this proxy that is the same Facebook identity, lets it join over the limit."""
     with _proxy_assignment_lock:
         pool = load_proxy_pool()
         selected = next((p for p in pool if p.get("id") == proxy_id), None)
@@ -288,7 +289,8 @@ def assign_proxy_by_id(profile_id: str, proxy_id: str, surface: str | None = Non
         if surface and profile_id not in holders(selected) and not proxy_sources.allowed_on(selected, surface):
             raise ValueError(proxy_sources.surface_message(selected, surface))
         limit = account_limit()
-        if not has_room(selected, profile_id, limit):
+        same_identity = bool(beside) and beside in holders(selected)
+        if not same_identity and not has_room(selected, profile_id, limit):
             raise ValueError(_full_message(selected, limit))
         _add_holder(pool, selected, profile_id)
         save_proxy_pool(pool)

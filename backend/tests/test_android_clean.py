@@ -84,6 +84,8 @@ def account(tmp_path, monkeypatch):
     monkeypatch.setattr(android_clean, "_progress", {})
     forgotten = []
     monkeypatch.setattr(android_devices, "forget_saved_agent", lambda serial, user_id: forgotten.append((serial, user_id)))
+    from backend.modules.phone_manager import library
+    library.reset_for_tests(tmp_path / "phone_manager")
     return SimpleNamespace(root=root, released=released, scanned=scanned, forgotten=forgotten)
 
 
@@ -178,3 +180,11 @@ def test_a_job_on_the_phone_or_a_running_setup_blocks_it(account, monkeypatch):
     with pytest.raises(android_devices.PhoneBusy):
         clean(FakePhone())
     assert (account.root / "profile_020").exists()
+
+
+def test_a_cleaned_user_is_recorded_as_holding_no_identity(account):
+    from backend.modules.phone_manager import library
+    library.observe("PIXEL", 11, 13, "61587278788660", "Aratuaman Matulessi", "read")
+    clean(FakePhone())
+    [held] = library.current_holders("PIXEL")
+    assert (held["user_id"], held["user_serial"], held["uid"], held["how"]) == (11, 13, None, "cleaned")

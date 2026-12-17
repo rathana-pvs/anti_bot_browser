@@ -8,10 +8,10 @@ data on the phone is never written, but the phone is disturbed while this runs:
 - Every running secondary user is stopped, so the target user's Facebook can be stopped and
   copied consistently; their accounts go offline meanwhile.
 
-Afterwards the phone is put back: the users that were running are started again and the user that
-was on screen is switched back to. Anything that could not be put back is reported as a warning.
-No user is started again while ADB is still root (the rule in `android_devices.ensure_not_rooted`):
-the target user is started only to copy its data, with Facebook stopped.
+Afterwards the phone is left on the main user (owner) with every other user stopped, the backed-up
+user included; users that were running are not started again. Anything that could not be done is
+reported as a warning. The target user is started only to copy its data (a stopped user's files stay
+encrypted), with Facebook stopped, and stopped again straight after.
 
 Runs in its own worker process (see `run_worker`), holding the phone's maintenance reservation.
 """
@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from backend.services.adb_client import FACEBOOK_PACKAGE, AdbClient, AdbError
+from backend.services.adb_client import FACEBOOK_PACKAGE, AdbClient, AdbError, SuClient
 
 PACKAGE = FACEBOOK_PACKAGE
 TOPS = ("app_gatekeepers", "app_light_prefs", "databases", "files", "shared_prefs")
@@ -76,21 +76,42 @@ def _wait_root(client: AdbClient, serial: str, wanted: bool) -> bool:
     return False
 
 
+NO_ROOT_MESSAGE = ("Root is required. On LineageOS, turn on Developer options → Rooted debugging; on a phone "
+                   "rooted with Magisk, allow Shell when Magisk asks. Then try again.")
+
+
 @contextmanager
 def rooted(client: AdbClient, serial: str, warnings: list[str]):
-    """ADB as root for the duration, then back as it was."""
+    """Root for the duration; yields the client to run root commands with.
+    - ADB already root: that client.
+    - `adb root` possible (LineageOS Rooted debugging, a debuggable build): ADB is restarted as root
+      and back afterwards; yields the same client.
+    - Otherwise, a phone rooted with Magisk: yields a client whose shell commands go through su.
+      ADB itself stays the shell user, so nothing needs switching back."""
     if _is_root(client, serial):
-        yield
+        yield client
+        return
+    if not client.adb_root_possible(serial):
+        su = client.su_path(serial)
+        if not su:
+            raise CaptureFailed(NO_ROOT_MESSAGE)
+        root = SuClient(client, su)
+        try:
+            granted = root.is_root(serial)
+        except AdbError as exc:
+            raise CaptureFailed(f"Magisk did not give root to ADB: allow Shell in Magisk → Superuser, then try again. ({exc})") from exc
+        if not granted:
+            raise CaptureFailed("Magisk did not give root to ADB: allow Shell in Magisk → Superuser, then try again.")
+        yield root
         return
     try:
         client.set_adb_root(serial, True)
     except AdbError as exc:
-        raise CaptureFailed("ADB root is required. On LineageOS, turn on Developer options → Rooted debugging, "
-                            f"then try again. ({exc})") from exc
+        raise CaptureFailed(f"{NO_ROOT_MESSAGE} ({exc})") from exc
     if not _wait_root(client, serial, True):
-        raise CaptureFailed("ADB root is required. On LineageOS, turn on Developer options → Rooted debugging, then try again.")
+        raise CaptureFailed(NO_ROOT_MESSAGE)
     try:
-        yield
+        yield client
     finally:
         try:
             client.set_adb_root(serial, False)
@@ -128,6 +149,16 @@ def _phone_free_bytes(client: AdbClient, serial: str) -> int | None:
     return None
 
 
+def _folders_size(client: AdbClient, serial: str, paths: list[str]) -> int:
+    """Bytes the given folders take on the phone: `du -sk` prints one line per folder."""
+    total = 0
+    for line in client.shell(serial, "du", "-sk", *paths).splitlines():
+        parts = line.split()
+        if parts and parts[0].isdigit():
+            total += int(parts[0]) * 1024
+    return total
+
+
 def _repackage(source: Path, destination: Path) -> None:
     """Hybrid's archive format: one gzip tar with entries under data/data/<package>/. A unique gzip
     name keeps every capture a separate version, even when nothing changed."""
@@ -160,14 +191,6 @@ def copy_out(client: AdbClient, serial: str, user_id: int, work: Path, archive: 
     returns False instead of failing; otherwise True once the archive is written."""
     data_dir = f"/data/user/{user_id}/{PACKAGE}"
     remote = f"/data/local/tmp/pm-copy-{secrets.token_hex(16)}"
-    size = int(client.shell(serial, "du", "-sk", data_dir).split()[0]) * 1024
-    if size > MAX_BYTES:
-        raise CaptureFailed("Facebook's data for this user is larger than 512 MiB.")
-    if shutil.disk_usage(work).free < size * 2 + 512 * 1024 ** 2:
-        raise CaptureFailed("Not enough free disk space on this PC for the backup.")
-    free = _phone_free_bytes(client, serial)
-    if free is None or free < size + 64 * 1024 ** 2:
-        raise CaptureFailed("Not enough free space on the phone to stage the backup.")
     client.shell(serial, "am", "force-stop", "--user", str(user_id), PACKAGE)
     client.shell(serial, "sync")
     # One quoted argument: `adb shell` joins its arguments with spaces (see identities.phone_reader).
@@ -177,9 +200,21 @@ def copy_out(client: AdbClient, serial: str, user_id: int, work: Path, archive: 
         if allow_empty:
             return False
         raise CaptureFailed("No Facebook app data was found for this user.")
+    # Only the folders that are copied count: caches, downloaded code (lib-compressed) and JS
+    # bundles are left out of the backup, and Facebook rebuilds them after a restore.
+    size = _folders_size(client, serial, [f"{data_dir}/{name}" for name in present])
+    if size > MAX_BYTES:
+        raise CaptureFailed(f"Facebook's account data for this user ({size // 1024 ** 2} MiB) is larger than 512 MiB.")
+    if shutil.disk_usage(work).free < size * 2 + 512 * 1024 ** 2:
+        raise CaptureFailed("Not enough free disk space on this PC for the backup.")
+    free = _phone_free_bytes(client, serial)
+    if free is None or free < size + 64 * 1024 ** 2:
+        raise CaptureFailed("Not enough free space on the phone to stage the backup.")
     client.shell(serial, "mkdir", "-m", "700", remote)
     try:
         client.shell(serial, "tar", "-cf", f"{remote}/app.tar", "-C", data_dir, *present, timeout=180)
+        # The pull runs as ADB's own user, which is the shell user when root comes through su.
+        client.shell(serial, "chown", "-R", f"{SuClient.SHELL_UID}:{SuClient.SHELL_UID}", remote)
         local = work / f"app-{secrets.token_hex(4)}.tar"
         progress("transferring", "Copying the data to this PC")
         client.pull(serial, f"{remote}/app.tar", str(local))
@@ -218,9 +253,11 @@ def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progres
     was_running = _running_users(client, serial)
     warnings: list[str] = []
     archive = out_dir / ARCHIVE_NAME
+    touched = False
 
     try:
-        with rooted(client, serial, warnings), tempfile.TemporaryDirectory(prefix="pm-capture-", dir=out_dir) as work:
+        with rooted(client, serial, warnings) as root, tempfile.TemporaryDirectory(prefix="pm-capture-", dir=out_dir) as work:
+            touched = True
             try:
                 progress("switching", "Switching the phone to the main user")
                 _switch_to(client, serial, 0)
@@ -235,19 +272,19 @@ def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progres
                 if not _unlocked(client, serial, user_id):
                     raise CaptureFailed("Unlock this user on the phone, then try again.")
                 progress("copying", "Stopping Facebook and copying its data")
-                copy_out(client, serial, user_id, Path(work), archive, progress)
+                copy_out(root, serial, user_id, Path(work), archive, progress)
             finally:
-                if user_id not in was_running:
-                    try:
-                        client.stop_user(serial, user_id)
-                    except AdbError as exc:
-                        warnings.append(f"User {user_id} could not be stopped again: {exc}")
+                try:
+                    client.stop_user(serial, user_id)
+                except AdbError as exc:
+                    warnings.append(f"User {user_id} could not be stopped again: {exc}")
     except Exception as exc:
         archive.unlink(missing_ok=True)
         failure: Exception | None = exc
     else:
         failure = None
-    warnings += leave_phone(client, serial, was_running, was_current, progress)
+    if touched:  # without root nothing was changed, so the phone is left as it was
+        warnings += leave_on_owner(client, serial, progress)
     if failure is not None:
         if warnings and isinstance(failure, (CaptureFailed, AdbError)):
             raise CaptureFailed(f"{failure} Afterwards: {'; '.join(warnings)}") from failure
@@ -255,6 +292,33 @@ def capture(client: AdbClient, serial: str, user_id: int, out_dir: Path, progres
 
     return {"user_id": user_id, "user_name": users[user_id].name, "user_serial": user_serial,
             "size": archive.stat().st_size, "warnings": warnings}
+
+
+def leave_on_owner(client: AdbClient, serial: str, progress: Progress) -> list[str]:
+    """After a backup: the main user (owner) on screen and every other user stopped. Users that were
+    running before are not started again; queued jobs start the users they need."""
+    progress("finishing", "Leaving the phone on the main user with the other users stopped")
+    warnings = []
+    try:
+        still_root = _is_root(client, serial)
+    except AdbError:
+        still_root = False
+    if still_root:
+        warnings.append("ADB is still running as root. Turn off Rooted debugging or reconnect the phone; "
+                        "until then its users stay stopped and queued jobs wait.")
+    try:
+        _switch_to(client, serial, 0)
+    except (AdbError, CaptureFailed) as exc:
+        warnings.append(f"The phone could not switch to the main user: {exc}")
+    try:
+        for other in sorted(_running_users(client, serial)):
+            try:
+                client.stop_user(serial, other)
+            except AdbError as exc:
+                warnings.append(f"User {other} could not be stopped: {exc}")
+    except AdbError as exc:
+        warnings.append(f"The phone's users could not be listed: {exc}")
+    return warnings
 
 
 def leave_phone(client: AdbClient, serial: str, was_running: set[int], was_current: int | None,

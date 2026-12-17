@@ -6,12 +6,17 @@ import { useProxySourceFilter } from '../ProxySourceFilter';
 import { centralAutoCity, isCentralAuto, useCentralAuto } from '../centralAuto';
 import { SavedProxyCheck } from '../SavedProxyCheck';
 import { formatUtcOffset, phoneZone, sameTime } from './phoneTime';
-import { scanDevice } from '../../services/devices';
+import { IdentityTakenError, scanDevice } from '../../services/devices';
+import { useAppDialog } from '../ui/AppDialogProvider';
 import { ProfileGroupField } from '../ProfileGroupField';
 import { Select } from '../ui/Select';
 import { useProxyLocationFilter } from '../ProxyLocationFilter';
 
-export interface PhoneAccountRequest { name: string; group: string; proxyId: string | null }
+export interface PhoneAccountRequest {
+  name: string; group: string; proxyId: string | null;
+  /** Confirmed: the identity is already an account on another device, and this one shares its proxy. */
+  shareIdentity?: boolean;
+}
 const OWN_NETWORK = 'phone-network';
 const NEW_USER = 'new';
 
@@ -20,13 +25,14 @@ const NEW_USER = 'new';
 export function PhoneAccountForm({ devices, preset, proxies, groups, existingNames = [], onCreate, onCancel, onProxiesChanged }: {
   devices: AndroidDevice[]; preset?: { serial: string; userId: number } | null;
   proxies: ProxyItem[]; groups: string[];
-  /** Names of every existing account, used to block duplicates. */
+  /** Names of every existing account, used to warn about a name already in use. */
   existingNames?: string[];
   /** userId null creates a new Android user. */
   onCreate: (serial: string, userId: number | null, request: PhoneAccountRequest) => Promise<void>;
   onCancel: () => void;
   onProxiesChanged: () => Promise<void> | void;
 }) {
+  const { showConfirm } = useAppDialog();
   const [phones, setPhones] = useState(devices);
   useEffect(() => setPhones(devices), [devices]);
   const [serial, setSerial] = useState(preset?.serial ?? devices.find(d => d.state === 'device')?.serial ?? devices[0]?.serial ?? '');
@@ -36,8 +42,9 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
   const [userId, setUserId] = useState<number | null>(preset?.userId ?? null);
   const [newUser, setNewUser] = useState(false);
   const user = freeUsers.find(row => row.user_id === userId);
+  // Optional on an existing user: left empty, the account takes its Facebook name once the phone shows who
+  // is logged in. A new Android user is named after it, so there it is needed.
   const [name, setName] = useState('');
-  const [nameTouched, setNameTouched] = useState(false);
   const [group, setGroup] = useState('');
   // The phone has one time zone for all its accounts, so proxies on the phone's time come first.
   const zone = phoneZone(phone);
@@ -58,12 +65,11 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Keep the chosen user valid for the chosen phone, and name the account after it until the user types.
+  // Keep the chosen user valid for the chosen phone.
   useEffect(() => {
     if (!freeUsers.some(row => row.user_id === userId)) setUserId(freeUsers[0]?.user_id ?? null);
   }, [freeUsers, userId]);
   useEffect(() => { if (freeUsers.length === 0) setNewUser(true); }, [freeUsers]);
-  useEffect(() => { if (!nameTouched) setName(newUser ? '' : user?.name ?? ''); }, [user, newUser, nameTouched]);
 
   const scan = async () => {
     if (!phone) return;
@@ -83,8 +89,7 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
     event.preventDefault();
     if (saving) return;
     if (!phone || (!newUser && userId === null)) { setError('Choose a phone and an Android user'); return; }
-    if (!name.trim()) { setError('Enter an account name'); return; }
-    if (nameExists) { setError(`An account named “${name.trim()}” already exists. Choose a different name.`); return; }
+    if (newUser && !name.trim()) { setError('Enter a name for the new Android user’s account'); return; }
     setSaving(true);
     setError(null);
     try {
@@ -95,7 +100,22 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
         setProxyChoice(proxyId);
         await onProxiesChanged();
       }
-      await onCreate(phone.serial, newUser ? null : userId, { name: name.trim(), group: group.trim(), proxyId });
+      const request = { name: name.trim(), group: group.trim(), proxyId };
+      try {
+        await onCreate(phone.serial, newUser ? null : userId, request);
+      } catch (reason) {
+        // The identity is already an account on another device: a second account for it is allowed,
+        // but only on that account's proxy, so Facebook sees it on one connection.
+        if (!(reason instanceof IdentityTakenError) || !reason.canShare || !reason.proxy) throw reason;
+        const ok = await showConfirm(
+          `This user's Facebook identity is already the account "${reason.owner.name}". You can still make a second ` +
+          `account for it, but only on the same proxy (${reason.proxy.label}), so both use one connection.\n\n` +
+          'Both accounts then post and log in as the same Facebook account. Don’t run them at the same time, or ' +
+          'Facebook may log one out or flag the account.',
+          { title: 'Same Facebook account twice?', confirmLabel: 'Create on the same proxy', variant: 'warning' });
+        if (!ok) { setError(reason.message); setSaving(false); return; }
+        await onCreate(phone.serial, userId, { ...request, proxyId: reason.proxy.id, shareIdentity: true });
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not create the account');
       setSaving(false);
@@ -103,7 +123,7 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
   };
 
   const selectedProxy = available.find(proxy => proxy.id === proxyChoice);
-  // Names are matched case-insensitively and trimmed, so "Account 1" and " account 1 " collide.
+  // Names are only labels (the Facebook UID tells accounts apart), so a repeat is allowed but pointed out.
   const nameExists = name.trim() !== '' && new Set(existingNames.map((value) => value.trim().toLowerCase())).has(name.trim().toLowerCase());
   return <form onSubmit={submit} aria-busy={saving} className="flex min-h-0 flex-1 flex-col">
     <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
@@ -129,10 +149,14 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
         {!newUser && user?.facebook_installed === false && <p className="rounded border border-amber-900/50 bg-amber-950/20 p-2 text-amber-300">Facebook is not installed for this Android user yet. Setup installs it once the network is checked.</p>}
 
         <label className="block text-zinc-400">
-          <span className="mb-1.5 block font-medium">Account name</span>
-          <input required value={name} onChange={(e) => { setName(e.target.value); setNameTouched(true); }} maxLength={120} aria-invalid={nameExists}
-            className={`w-full rounded-md border bg-zinc-950 px-3 py-2 text-zinc-100 focus:outline-none ${nameExists ? 'border-red-800 focus:border-red-600' : 'border-zinc-800 focus:border-zinc-600'}`} />
-          {nameExists && <span className="mt-1.5 block text-[11px] text-red-300">This name is already used by another account. Pick a unique name.</span>}
+          <span className="mb-1.5 block font-medium">Account name{!newUser && <span className="font-normal text-zinc-500"> · optional</span>}</span>
+          <input required={newUser} value={name} onChange={(e) => setName(e.target.value)} maxLength={120}
+            placeholder={newUser ? 'Also names the new Android user' : 'Facebook name, once logged in'}
+            className={`w-full rounded-md border bg-zinc-950 px-3 py-2 text-zinc-100 placeholder:text-zinc-600 focus:outline-none ${nameExists ? 'border-amber-800 focus:border-amber-600' : 'border-zinc-800 focus:border-zinc-600'}`} />
+          {nameExists
+            ? <span className="mt-1.5 block text-[11px] text-amber-300">Another account already has this name. That’s allowed (names are only labels), but a different one is easier to tell apart.</span>
+            : !newUser && !name.trim() && <span className="mt-1.5 block text-[11px] text-zinc-500">
+              Left empty, it’s called {user ? `“${user.name}”` : 'after its Android user'} until the phone shows who is logged in, then takes that Facebook name. You can rename it any time.</span>}
         </label>
         <ProfileGroupField value={group} onChange={setGroup} groups={groups} />
 
@@ -170,7 +194,7 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
     </div>
     <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
       <button type="button" disabled={saving} onClick={onCancel} className="rounded border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-zinc-300 disabled:opacity-40">Cancel</button>
-      <button disabled={saving || nameExists || !phone || (!newUser && userId === null)} type="submit" className="flex items-center gap-2 rounded bg-white px-4 py-1.5 font-semibold text-zinc-950 disabled:opacity-50">
+      <button disabled={saving || !phone || (!newUser && userId === null)} type="submit" className="flex items-center gap-2 rounded bg-white px-4 py-1.5 font-semibold text-zinc-950 disabled:opacity-50">
         {saving && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}{saving ? 'Creating…' : 'Create account'}
       </button>
     </div>

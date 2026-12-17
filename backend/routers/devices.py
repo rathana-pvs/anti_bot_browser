@@ -19,7 +19,14 @@ router = APIRouter(prefix="/api/devices", tags=["devices"])
 
 SCREEN_POLL_S = 2.0
 JOB_WATCH_INTERVAL_S = 1.0
+SWITCH_FOLLOW_INTERVAL_S = 0.5
 SCREEN_WAKE_GRACE_S = 10.0
+# Text copied from a phone to the PC; longer text is cut.
+CLIPBOARD_MAX_CHARS = 100_000
+# While a viewer is open, text copied on the phone reaches the PC within this time.
+CLIPBOARD_POLL_S = 1.5
+# Time for the app on screen to copy its selection after the Copy key.
+COPY_KEY_WAIT_S = 0.4
 
 
 class PhoneFilePathRequest(BaseModel):
@@ -34,9 +41,12 @@ class DeviceRenameRequest(BaseModel):
 
 class UserImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    name: str = Field(min_length=1, max_length=120)
+    # Empty: the account takes its Facebook name once the phone shows who is logged in.
+    name: str = Field(default="", max_length=120)
     group: str = Field(default="", max_length=80)
     proxy_id: str | None = Field(default=None, min_length=1, max_length=120)
+    # The person confirmed a second account for an identity that is already an account elsewhere.
+    share_identity: bool = False
 
 
 class TimezoneRequest(BaseModel):
@@ -83,6 +93,9 @@ def _call(action):
         return action()
     except android_devices.DeviceNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except android_devices.IdentityTaken as exc:
+        # Before ValueError: the form needs the owner and its proxy to offer a second account on it.
+        raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except android_ownership.WrongPin as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except AdbUnavailable as exc:
@@ -244,6 +257,16 @@ def restart_phone(serial: str):
     return {"success": True}
 
 
+@router.get("/{serial}/running-users")
+def running_users(serial: str):
+    return _call(lambda: android_devices.running_users(serial))
+
+
+@router.post("/{serial}/stop-users")
+def stop_all_users(serial: str):
+    return _call(lambda: android_devices.stop_all_users(serial))
+
+
 @router.post("/{serial}/timezone")
 def set_timezone(serial: str, request: TimezoneRequest):
     return _call(lambda: android_devices.set_timezone(serial, request.timezone))
@@ -251,7 +274,8 @@ def set_timezone(serial: str, request: TimezoneRequest):
 
 @router.post("/{serial}/users/{user_id}/import", status_code=201)
 def import_user(serial: str, user_id: int, request: UserImportRequest):
-    return _call(lambda: android_devices.import_user(serial, user_id, request.name, request.group, request.proxy_id))
+    return _call(lambda: android_devices.import_user(serial, user_id, request.name, request.group, request.proxy_id,
+                                                     share_identity=request.share_identity))
 
 
 @router.websocket("/{serial}/live")
@@ -266,12 +290,18 @@ async def live_view(websocket: WebSocket, serial: str, user_id: int | None = Non
         # No Android user is shown or controlled while ADB runs as root; the viewer retries until it isn't.
         await run_in_threadpool(android_devices.ensure_not_rooted, serial)
         # While a queued job holds the phone, the job's own account can be watched, never switched or touched.
-        watching = user_id is not None and await run_in_threadpool(android_devices.watch_job, serial, user_id)
-        if user_id is not None and not watching and not await run_in_threadpool(android_devices.show_if_on_screen, serial, user_id):
-            state = await _switch_with_progress(websocket, serial, user_id)
-            if not state["ready"]:
-                await websocket.send_json({"type": "error", "message": state["reason"]})
-                return
+        while True:
+            try:
+                watching = user_id is not None and await run_in_threadpool(android_devices.watch_job, serial, user_id)
+                if user_id is not None and not watching and not await run_in_threadpool(android_devices.show_if_on_screen, serial, user_id):
+                    state = await _switch_with_progress(websocket, serial, user_id)
+                    if not state["ready"]:
+                        await websocket.send_json({"type": "error", "message": state["reason"]})
+                        return
+                break
+            except android_devices.PhoneSwitching:
+                # Another viewer or an opening is switching the phone: show its steps, then try again.
+                await _follow_other_switch(websocket, serial)
         await websocket.send_json({"type": "status", "message": "Starting the screen stream…"})
         session = await android_live.open_session(serial)
         await websocket.send_json({"type": "meta", "device_name": session.device_name, **(session.size or {})})
@@ -290,6 +320,19 @@ async def live_view(websocket: WebSocket, serial: str, user_id: int | None = Non
             await websocket.close()
         except (RuntimeError, WebSocketDisconnect):
             pass
+
+
+async def _follow_other_switch(websocket: WebSocket, serial: str) -> None:
+    """Relays the steps of a switch someone else started until it ends."""
+    last = None
+    while True:
+        step = await run_in_threadpool(android_devices.switch_step, serial)
+        if step is None:
+            return
+        if step != last:
+            last = step
+            await websocket.send_json({"type": "status", "message": step})
+        await asyncio.sleep(SWITCH_FOLLOW_INTERVAL_S)
 
 
 async def _switch_with_progress(websocket: WebSocket, serial: str, user_id: int) -> dict:
@@ -318,14 +361,22 @@ async def _bridge(websocket: WebSocket, session: android_live.LiveSession) -> No
         while True:
             try:
                 message = json.loads(await websocket.receive_text())
-                if _input_allowed(session.serial, message):
+                if message.get("type") in ("get_clipboard", "copy"):
+                    if message["type"] == "copy" and _input_allowed(session.serial, {"type": "key"}):
+                        # Ctrl+C on the screen: the app on the phone copies its selection first.
+                        await session.send({"type": "key", "keycode": android_live.KEY_COPY})
+                        await asyncio.sleep(COPY_KEY_WAIT_S)
+                    await websocket.send_json(await _phone_clipboard(session, clipboard))
+                elif _input_allowed(session.serial, message):
                     await session.send(message)
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue  # Ignore malformed input instead of dropping the view.
 
+    clipboard: dict = {}  # the last clipboard seen, so each copy on the phone reaches the PC once
     tasks = [asyncio.create_task(video()), asyncio.create_task(control()),
              asyncio.create_task(session.drain_device_messages()), asyncio.create_task(_watch_screen(websocket, session)),
-             asyncio.create_task(_watch_job(websocket, session.serial))]
+             asyncio.create_task(_watch_job(websocket, session.serial)),
+             asyncio.create_task(_watch_clipboard(websocket, session, clipboard))]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -337,6 +388,40 @@ async def _bridge(websocket: WebSocket, session: android_live.LiveSession) -> No
     finally:
         for task in tasks:
             task.cancel()
+
+
+async def _phone_clipboard(session: android_live.LiveSession, seen: dict | None = None) -> dict:
+    """The clipboard of the Android user on the phone's screen, for copying to the PC. Only reads,
+    so it works while a queued job drives the phone, but never while ADB runs as root."""
+    try:
+        found = await asyncio.to_thread(session.client.foreground_clipboard, session.serial)
+    except (AdbError, ValueError) as exc:
+        return {"type": "clipboard", "text": None, "message": str(exc) or "Couldn’t read the phone’s clipboard."}
+    if found is None:
+        return {"type": "clipboard", "text": None, "message": android_devices.ROOT_MESSAGE}
+    if seen is not None:
+        seen["last"] = found
+    if not found[1]:
+        return {"type": "clipboard", "text": None, "message": "The phone’s clipboard has no text. Copy some on the phone first."}
+    return {"type": "clipboard", "text": found[1][:CLIPBOARD_MAX_CHARS]}
+
+
+async def _watch_clipboard(websocket: WebSocket, session: android_live.LiveSession, seen: dict) -> None:
+    """Sends text copied on the phone to the viewer, which puts it on the PC's clipboard.
+
+    The clipboard found when the viewer opens, or when another user comes on screen, is only
+    remembered: just a new copy on the phone replaces what is on the PC's clipboard."""
+    while True:
+        await asyncio.sleep(CLIPBOARD_POLL_S)
+        try:
+            found = await asyncio.to_thread(session.client.foreground_clipboard, session.serial)
+        except (AdbError, ValueError):
+            continue  # a slow or odd reply is no reason to drop the view
+        last = seen.get("last")
+        seen["last"] = found
+        if found is None or last is None or found[0] != last[0] or not found[1] or found[1] == last[1]:
+            continue
+        await websocket.send_json({"type": "clipboard", "text": found[1][:CLIPBOARD_MAX_CHARS], "auto": True})
 
 
 def _input_allowed(serial: str, message: dict) -> bool:

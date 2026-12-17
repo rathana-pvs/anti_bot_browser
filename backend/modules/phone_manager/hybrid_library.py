@@ -166,6 +166,15 @@ def identities_for_phone(serials: set[str]) -> dict[int, dict[str, Any]]:
     return _read(query)
 
 
+def uids_with_backups(uids: set[str]) -> set[str]:
+    """The UIDs among `uids` that have at least one backup in Hybrid's library."""
+    if not uids:
+        return set()
+    marks = ", ".join("?" * len(uids))
+    return _read(lambda db: {row[0] for row in db.execute(
+        f"SELECT DISTINCT account_uid FROM backups WHERE account_uid IN ({marks})", tuple(uids))})
+
+
 def backup_file(backup_id: str) -> tuple[Path, dict[str, Any]]:
     """A Hybrid backup's archive and what Hybrid knows about it, for a restore. The archive is only
     read (copied by the caller); its checksum must still match Hybrid's record."""

@@ -351,6 +351,7 @@ def start(profile_id: str) -> dict:
 
 def _run(ctx: _Context) -> None:
     key = STEPS[0][0]
+    get_ready = False
     try:
         with android_devices.phone_lock(ctx.serial):
             for key, _ in STEPS[:LOGIN_INDEX]:
@@ -358,9 +359,13 @@ def _run(ctx: _Context) -> None:
                 ctx.reload()
                 note = ACTIONS[key](ctx)
                 _set_step(ctx.profile_id, key, "passed", note if isinstance(note, str) else None)
-        _update(ctx.profile_id, lambda setup: (
-            setup.update(state="done" if (setup["steps"].get("login") or {}).get("status") == "passed" else "waiting_login"),
-            setup["steps"].setdefault("login", {"status": "pending", "reason": None, "at": utc_now()})))
+        # The operator logs in on the phone screen during setup; the login is then taken as done and
+        # "Get Facebook ready" checks it: a Facebook still logged out fails there and shows Retry.
+        setup = _update(ctx.profile_id, lambda setup: setup.update(state="done"))
+        login = setup["steps"].get("login") or {}
+        if login.get("status") != "passed":
+            _set_step(ctx.profile_id, "login", "passed")
+        get_ready = (setup["steps"].get("facebook_ready") or {}).get("status") != "passed"
     except Exception as exc:  # Every failure ends the run with its reason on the step.
         reason = str(exc) if isinstance(exc, (StepFailed, AdbError, ValueError, DeviceNotFound)) else (
             f"Unexpected error: {exc.__class__.__name__}")
@@ -369,16 +374,18 @@ def _run(ctx: _Context) -> None:
     finally:
         with _running_lock:
             _running.discard(ctx.profile_id)
+    if get_ready:
+        start_get_ready(ctx.profile_id)
 
 
-def confirm_login(profile_id: str) -> dict:
-    """The operator logged in to Facebook on the live screen. Setup is then done; Facebook's first
-    screens are answered in the background, and a failure there is only reported, since jobs can
-    still answer them themselves."""
+def confirm_login(profile_id: str, note: str | None = None) -> dict:
+    """The operator logged in to Facebook on the live screen (kept for accounts set up before setup
+    went on by itself). Setup is then done; Facebook's first screens are answered in the background,
+    and a failure there is only reported, since jobs can still answer them themselves."""
     current = progress(profile_id)
     if any(step["status"] != "passed" for step in current["steps"][:LOGIN_INDEX]):
         raise ValueError("Finish the other setup steps before confirming the login.")
-    _set_step(profile_id, "login", "passed")
+    _set_step(profile_id, "login", "passed", note)
     _update(profile_id, lambda setup: setup.update(state="done"))
     start_get_ready(profile_id)
     return progress(profile_id)

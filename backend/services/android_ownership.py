@@ -276,8 +276,17 @@ def import_from_phone(serial: str, user_id: int) -> dict:
     scan = (android_devices.load_store()["devices"].get(android_devices.canonical_serial(serial)) or {}).get("last_scan") or {}
     if not any(row.get("user_id") == user_id for row in scan.get("users", [])):
         android_devices.scan_device(serial)
-    profile = android_devices.import_user(serial, user_id, account.get("name") or f"User {user_id}",
-                                          account.get("group") or "", profile_id=_free_profile_id(account.get("profile_id")))
+    label = account.get("name") or f"User {user_id}"
+    try:
+        profile = android_devices.import_user(serial, user_id, label, account.get("group") or "",
+                                              profile_id=_free_profile_id(account.get("profile_id")))
+    except android_devices.IdentityTaken as exc:
+        # Adding takes the phone's label as it is and offers no second account on a shared proxy,
+        # so say what the user holds now rather than how the account form would go on.
+        raise ValueError(
+            f"User {user_id} is labelled \"{label}\" on the phone, but the Facebook account logged in on it is "
+            f"already the account \"{exc.owner['name']}\". It was probably restored or logged in over. Restore "
+            f"{label}'s backup into this user, or use Create account to decide what it becomes.") from exc
     proxy = info.get("proxy")
     if proxy:
         match = proxy_service.find_proxy(proxy["host"], proxy["port"], proxy["username"])

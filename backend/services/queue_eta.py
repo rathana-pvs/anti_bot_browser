@@ -28,7 +28,7 @@ def explain(queue: dict | None, now_ms: float, busy: bool = False) -> dict:
 
     `busy` says whether the scheduler has no free slot, so an item that is due waits for one.
     Reasons: scheduled, planned, replanning, active_hours, active_hours_limit, travelling, on_hold, waiting_for_visit,
-    previous_post, rest_between_posts, network_recovery, waiting_for_slot, starting, prepared, paused.
+    previous_post, rest_between_posts, network_recovery, waiting_for_slot, starting, prepared, paused, phone_rooted.
     """
     configs: dict = {}
     loaded: list = []
@@ -56,6 +56,14 @@ def explain(queue: dict | None, now_ms: float, busy: bool = False) -> dict:
     return result
 
 
+def _phone_rooted(config: dict | None) -> bool:
+    runtime = (config or {}).get("runtime") or {}
+    if runtime.get("kind") != "android_user" or not runtime.get("device_serial"):
+        return False
+    from backend.services import android_devices
+    return android_devices.phone_rooted(runtime["device_serial"])
+
+
 def _one(batch, post, execution, config, now_ms, busy, batch_start_ms, ranks, gap_ms, history, queue=None) -> dict:
     if batch.get("paused"):
         return {"expected_start_at": None, "wait_reason": "paused"}
@@ -72,6 +80,9 @@ def _one(batch, post, execution, config, now_ms, busy, batch_start_ms, ranks, ga
     # An account on hold waits for a person; one travelling waits until it arrives.
     if account_hold.on_hold(config):
         return {"expected_start_at": None, "wait_reason": "on_hold"}
+    # No Android user is used while its phone's ADB runs as root: posts and warming wait for it.
+    if due_ms <= now_ms and _phone_rooted(config):
+        return {"expected_start_at": None, "wait_reason": "phone_rooted"}
     now = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)
     until = account_hold.travelling_until(config, now)
     if until and until.timestamp() * 1000 > at:

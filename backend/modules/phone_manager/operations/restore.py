@@ -15,8 +15,9 @@ Ported from Hybrid's `FacebookRestore.restore_work`. It overwrites the user's Fa
 
 As for a capture, the phone's other users are stopped while it runs, ADB runs as root, and the
 phone is put back afterwards; no user is started again while ADB is still root. Facebook is never
-opened and nothing logs in. Facebook must already be installed for the user, and the user must
-already be set up; restore does neither.
+opened and nothing logs in. A user that never finished Android's setup is marked set up, and a user
+without Facebook gets it from the copy already on the phone (`pm install-existing`), before the
+restore writes anything; a phone with no Facebook at all is refused.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sys
 import tarfile
 import tempfile
@@ -40,7 +42,7 @@ from backend.modules.phone_manager.operations.capture import (
     MAX_BYTES, MAX_ENTRIES, PACKAGE, TOPS, CaptureFailed, Progress, _running_users, _sha256, _switch_to,
     _unlocked, leave_phone, read_result, rooted, write_result,
 )
-from backend.services.adb_client import AdbClient, AdbError
+from backend.services.adb_client import SuClient, AdbClient, AdbError
 
 SOURCE_NAME = "source.tar.gz"
 SNAPSHOT_NAME = "snapshot.tar.gz"
@@ -200,7 +202,9 @@ def _package_uid(client: AdbClient, serial: str, user_id: int) -> int:
 
 def _storage_checked(client: AdbClient, serial: str, data_dir: str, uid: int) -> str:
     """The data folder's SELinux label, after checking the folder belongs to the app."""
-    if client.shell(serial, "stat", "-c", "%u %g", data_dir).split() != [str(uid), str(uid)]:
+    # `adb shell` joins its arguments and the phone's shell splits them again: no spaces or bare
+    # brackets in an argument unless it is quoted.
+    if client.shell(serial, "stat", "-c", "%u:%g", data_dir).strip().split(":") != [str(uid), str(uid)]:
         raise RestoreFailed("Facebook's data folder is not owned by the app; nothing was changed.")
     context = (client.shell(serial, "ls", "-Zd", data_dir).split() or [""])[0]
     if not CONTEXT_RE.fullmatch(context):
@@ -236,21 +240,44 @@ def _write_data(client: AdbClient, serial: str, user_id: int, uid: int, context:
     names = sorted(expected)
     for offset in range(0, len(names), VERIFY_BATCH):
         batch = names[offset:offset + VERIFY_BATCH]
-        rows = client.shell(serial, "sha256sum", *(f"{data_dir}/{name}" for name in batch)).splitlines()
+        rows = client.shell(serial, "sha256sum", *(shlex.quote(f"{data_dir}/{name}") for name in batch)).splitlines()
         found = {}
         for row in rows:
             digest, _, path = row.partition(" ")
             found[path.strip().lstrip("*")] = digest
-        if any(found.get(f"{data_dir}/{name}") != expected[name] for name in batch):
-            raise RestoreFailed("A restored file did not match the backup.")
+        wrong = [name for name in batch if found.get(f"{data_dir}/{name}") != expected[name]]
+        if wrong:
+            # Named, so a retry can tell a copy error from Facebook writing to its files meanwhile.
+            missing = [name for name in wrong if f"{data_dir}/{name}" not in found]
+            raise RestoreFailed(f"A restored file did not match the backup: {', '.join(wrong[:3])}"
+                                f"{f' (and {len(wrong) - 3} more)' if len(wrong) > 3 else ''}"
+                                f"{'; not found on the phone' if missing == wrong else ''}.")
     for top in sorted(tops):
         path = f"{data_dir}/{top}"
-        wrong_owner = client.shell(serial, "find", path, "(", "!", "-user", str(uid), "-o", "!", "-group", str(uid), ")", "-print")
+        wrong_owner = client.shell(serial, "find", path, "\\(", "!", "-user", str(uid), "-o", "!", "-group", str(uid), "\\)", "-print")
         labels = client.shell(serial, "find", path, "-exec", "ls", "-Zd", "{}", "+").splitlines()
         if wrong_owner.strip() or any(row.split()[0] != context for row in labels if row.strip()):
             raise RestoreFailed("Restored files have the wrong owner or security label.")
     client.shell(serial, "sync")
     return len(expected)
+
+
+def _prepare_user(client: AdbClient, serial: str, user_id: int, needs_facebook: bool, progress: Progress,
+                  warnings: list[str]) -> None:
+    """Readies a user for its first restore: Android's setup marked done, and Facebook added from the
+    copy on the phone. Nothing here touches Facebook's data, so a failure leaves the user as it was."""
+    from backend.services import android_devices
+    if client.setting(serial, "secure", "user_setup_complete", user_id) != "1":
+        progress("setting_up", f"Finishing Android's setup for user {user_id}")
+        try:
+            android_devices.complete_android_user_setup(client, serial, user_id)
+        except AdbError as exc:
+            warnings.append(f"Android's setup could not be marked done for this user: {exc}")
+    if needs_facebook:
+        progress("installing", f"Installing Facebook for user {user_id}")
+        client.install_existing(serial, user_id, PACKAGE)
+        if not client.package_installed(serial, user_id, PACKAGE):
+            raise RestoreFailed("Facebook did not install for this user; nothing was restored.")
 
 
 def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir: Path, progress: Progress,
@@ -269,8 +296,10 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
     if expected_user_serial is not None and user_serial != expected_user_serial:
         raise RestoreFailed(f"User {user_id} was removed and created again since the phone was scanned. "
                             "Scan the phone, then choose the user again.")
-    if not client.package_installed(serial, user_id, PACKAGE):
-        raise RestoreFailed("Facebook is not installed for this user. Install it first; restore does not install apps.")
+    needs_facebook = not client.package_installed(serial, user_id, PACKAGE)
+    if needs_facebook and not client.package_on_phone(serial, PACKAGE):
+        raise RestoreFailed("Facebook is not on this phone at all. Install it for the phone's main user first; "
+                            "restore then adds it to each user.")
     was_current = client.current_user(serial)
     was_running = _running_users(client, serial)
     warnings: list[str] = []
@@ -281,7 +310,7 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
     had_data = False
 
     try:
-        with rooted(client, serial, warnings), tempfile.TemporaryDirectory(prefix="pm-restore-", dir=out_dir) as work:
+        with rooted(client, serial, warnings) as root, tempfile.TemporaryDirectory(prefix="pm-restore-", dir=out_dir) as work:
             try:
                 progress("switching", "Switching the phone to the main user")
                 _switch_to(client, serial, 0)
@@ -295,13 +324,14 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
                 client.start_user(serial, user_id)
                 if not _unlocked(client, serial, user_id):
                     raise RestoreFailed("Unlock this user on the phone once, then try again.")
+                _prepare_user(client, serial, user_id, needs_facebook, progress, warnings)
                 client.shell(serial, "am", "force-stop", "--user", str(user_id), PACKAGE)
-                uid = _package_uid(client, serial, user_id)
-                context = _storage_checked(client, serial, data_dir, uid)
+                uid = _package_uid(root, serial, user_id)
+                context = _storage_checked(root, serial, data_dir, uid)
 
                 progress("snapshot", "Saving this user's current Facebook data first")
                 snapshot = out_dir / SNAPSHOT_NAME
-                had_data = capture_op.copy_out(client, serial, user_id, Path(work), snapshot, progress, allow_empty=True)
+                had_data = capture_op.copy_out(root, serial, user_id, Path(work), snapshot, progress, allow_empty=True)
                 _write_json(out_dir / SNAPSHOT_META, {
                     "had_data": had_data, "user_id": user_id, "user_serial": user_serial,
                     "sha256": _sha256(snapshot) if had_data else None,
@@ -310,7 +340,9 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
                     save_snapshot()
                 _stage(out_dir, "snapshot-saved")
 
-                client.shell(serial, "mkdir", "-m", "700", remote)
+                root.shell(serial, "mkdir", "-m", "700", remote)
+                # The push runs as ADB's own user, which is the shell user when root comes through su.
+                root.shell(serial, "chown", f"{SuClient.SHELL_UID}:{SuClient.SHELL_UID}", remote)
                 changed = False
 
                 def about_to_change():
@@ -322,14 +354,14 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
 
                 progress("restoring", "Writing the backup into this user")
                 try:
-                    restored = _write_data(client, serial, user_id, uid, context, source, Path(work), remote, about_to_change)
+                    restored = _write_data(root, serial, user_id, uid, context, source, Path(work), remote, about_to_change)
                 except Exception as exc:
                     if not changed:
                         _stage(out_dir, "failed-before-change", data_changed=False)
                         raise
                     progress("rolling-back", "The restore failed; putting the previous data back")
                     try:
-                        _write_data(client, serial, user_id, uid, context, snapshot if had_data else None,
+                        _write_data(root, serial, user_id, uid, context, snapshot if had_data else None,
                                     Path(work), remote, lambda: None)
                     except Exception as rollback:  # noqa: BLE001
                         _stage(out_dir, "rollback-failed", data_changed=True)
@@ -343,7 +375,7 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
             finally:
                 for command in (("rm", "-rf", remote), ("am", "force-stop", "--user", str(user_id), PACKAGE)):
                     try:
-                        client.shell(serial, *command)
+                        root.shell(serial, *command)
                     except AdbError as exc:
                         warnings.append(f"Cleanup on the phone did not finish ({command[0]}): {exc}")
                 if user_id not in was_running:

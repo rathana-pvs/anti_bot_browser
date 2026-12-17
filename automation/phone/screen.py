@@ -343,6 +343,20 @@ _FRIENDS_LINE = re.compile(r"\d[\d.,]*\s*[km]?\s+friends\b", re.IGNORECASE)
 # Lines that can sit right above the count line but are never the Page's name.
 _NOT_A_NAME = {"facebook", "posts", "all", "about", "photos", "reels", "createreel", "editprofile",
                "managepage", "professionaldashboard", "seeyouraboutinfo"}
+# Facebook's own Page categories: the header can show one between the name and the count line
+# ("News & media website"), or after "Page ·". Matched whole, so a name like "Metro News" is kept.
+PAGE_CATEGORIES = {squash(category) for category in (
+    "News & media website", "Media/news company", "Media", "News personality", "Newspaper", "Magazine",
+    "Broadcasting & media production company", "TV channel", "Radio station", "Journalist", "Website",
+    "Entertainment website", "Personal blog", "Blogger", "Digital creator", "Video creator", "Public figure",
+    "Community", "Interest", "Just for fun", "Product/service", "Education", "Politician", "Political organization",
+    "Government organization", "Nonprofit organization", "Sports", "Arts & entertainment")}
+_PAGE_PREFIX = re.compile(r"^\s*page\s*[·•.\-]", re.IGNORECASE)
+
+
+def _not_a_name(text: str) -> bool:
+    key = squash(text)
+    return key in _NOT_A_NAME or key in PAGE_CATEGORIES or bool(_PAGE_PREFIX.match(text))
 NAME_ABOVE_MAX = 170  # 1080-wide px: the name's centre sits this close above its count line's centre
 SAME_ROW = 22  # 1080-wide px: OCR pieces of one line ("The" + "Express Desk") are this close in height
 MAX_PAGE_NAME = 80
@@ -360,7 +374,7 @@ def page_header(lines: list[Line], width: float) -> dict | None:
         above = [line for line in lines if line is not count
                  and 0 < count.point[1] - line.point[1] <= NAME_ABOVE_MAX * scale
                  and 2 <= len(line.text.strip()) <= 60 and re.search(r"[^\W\d_]", line.text)
-                 and not _COUNT_LINE.search(line.text) and squash(line.text) not in _NOT_A_NAME]
+                 and not _COUNT_LINE.search(line.text) and not _not_a_name(line.text)]
         snapshot: dict = {"kind": "page"}
         if above:
             title = max(above, key=lambda line: line.point[1])

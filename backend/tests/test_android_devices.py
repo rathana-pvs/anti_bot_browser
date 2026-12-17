@@ -210,6 +210,12 @@ class FakeAdb:
 
     switcher = True
 
+    def root_signs(self, serial):
+        return {"rooted": False, "reasons": []}
+
+    def root_available(self, serial):
+        return True
+
     def user_switcher_enabled(self, serial):
         return self.switcher
 
@@ -1004,6 +1010,44 @@ def test_owner_live_view_switches_to_user_zero(phone, monkeypatch):
     assert phone.settings == {}
 
 
+def test_live_view_follows_a_switch_already_running_instead_of_failing(phone, monkeypatch):
+    import threading
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.services import android_live
+    monkeypatch.setenv('MANAGER_API_TOKEN', 'follow-token')
+    monkeypatch.setattr(devices, 'SWITCH_FOLLOW_INTERVAL_S', 0.01)
+
+    async def no_screen(serial):
+        raise android_live.LiveViewError('test screen connection')
+
+    monkeypatch.setattr(android_live, 'open_session', no_screen)
+    stepped, finish = threading.Event(), threading.Event()
+
+    def other_switch():
+        with android_devices.phone_lock('R58M12345ABC'):
+            android_devices.note_step('R58M12345ABC', 'Starting the Android user…')
+            stepped.set()
+            finish.wait(5)
+
+    worker = threading.Thread(target=other_switch)
+    worker.start()
+    stepped.wait(5)
+    app = FastAPI()
+    app.include_router(devices.router)
+    with TestClient(app).websocket_connect(
+        '/api/devices/R58M12345ABC/live?user_id=0&access_token=follow-token'
+    ) as ws:
+        assert ws.receive_json() == {'type': 'status', 'message': 'Starting the Android user…'}
+        finish.set()
+        worker.join(5)
+        message = ws.receive_json()
+        while message['type'] == 'status':
+            message = ws.receive_json()
+        assert message == {'type': 'error', 'message': 'test screen connection'}
+    assert android_devices.switch_step('R58M12345ABC') is None
+
+
 def test_auto_warming_starts_per_phone_from_the_old_global_switch_and_new_phones_start_off(phone, monkeypatch):
     from backend.services.resource_service import settings_manager
     android_devices.scan_device("R58M12345ABC")
@@ -1056,6 +1100,7 @@ def test_scanned_users_carry_the_pages_their_facebook_account_belongs_to(monkeyp
         {"phone": "R3CM40PLZ4F", "user_id": 11, "user_serial": 111, "uid": "61500000001", "name": "Ann", "how": "read", "at": 5.0}])
     monkeypatch.setattr(android_devices, "_page_admins", lambda: (
         {"61500000001": {"200", "100"}, "61500000002": {"300"}}, {"100": "Daily", "200": "Sports", "300": "Music"}))
+    monkeypatch.setattr(android_devices, "_page_admin_counts", lambda: {"100": {"live": 1, "total": 2}})
     monkeypatch.setattr(android_devices, "PROFILES_DIR", tmp_path)
     (tmp_path / "bob").mkdir()
     (tmp_path / "bob" / "config.json").write_text(json.dumps({"account": {"facebook_uid": "61500000002", "page_id": "100"}}))
@@ -1066,3 +1111,171 @@ def test_scanned_users_carry_the_pages_their_facebook_account_belongs_to(monkeyp
     assert [(p["name"], p["working"]) for p in users[0]["facebook_pages"]] == [("Daily", False), ("Sports", False)]
     assert [(p["name"], p["working"]) for p in users[1]["facebook_pages"]] == [("Daily", True), ("Music", False)]
     assert users[2]["facebook_pages"] == []
+    daily = users[1]["facebook_pages"][0]
+    assert (daily["live_admins"], daily["admin_count"]) == (1, 2)
+    assert users[1]["facebook_pages"][1]["admin_count"] is None
+
+
+def test_only_su_or_a_root_manager_app_counts_as_rooted():
+    off = "adbroot=Result: Parcel(\t00000000 00000000   '........')"
+    on = "adbroot=Result: Parcel(\t00000000 00000001   '........')"
+    assert adb_client.parse_root_signs("su=\napps=\nadbroot=\ndebuggable=0\n") == {"rooted": False, "reasons": []}
+    # LineageOS userdebug with Rooted debugging turned off: its adbroot service still runs, but it is not root.
+    assert adb_client.parse_root_signs(f"su=\napps=\n{off}\ndebuggable=0") == {"rooted": False, "reasons": []}
+    # Rooted debugging on: root only through ADB, no su for apps.
+    lineage = adb_client.parse_root_signs(f"su=\napps=\n{on}\ndebuggable=0")
+    assert lineage == {"rooted": True, "reasons": ["rooted debugging"]}
+    assert adb_client.parse_root_signs("su=\napps=\nadbroot=\ndebuggable=1")["reasons"] == ["rooted debugging"]
+    found = adb_client.parse_root_signs("su=/system/bin/su\napps=package:com.topjohnwu.magisk package:me.weishu.kernelsu")
+    assert found == {"rooted": True, "reasons": ["Magisk", "KernelSU", "su"]}
+    # A root manager app alone (installed to patch a boot image) is not root and is not reported.
+    assert adb_client.parse_root_signs("su=\napps=package:com.topjohnwu.magisk\nadbroot=\ndebuggable=0") == \
+        {"rooted": False, "reasons": []}
+    assert adb_client.parse_root_signs("error: device offline") is None
+
+
+def test_adb_root_is_available_only_when_it_can_work():
+    off = "adbroot=Result: Parcel(\t00000000 00000000   '........')"
+    on = "adbroot=Result: Parcel(\t00000000 00000001   '........')"
+    assert adb_client.parse_root_available(f"id=2000\ndebuggable=0\n{off}") is False
+    assert adb_client.parse_root_available(f"id=2000\ndebuggable=0\n{on}") is True
+    assert adb_client.parse_root_available("id=2000\ndebuggable=1\nadbroot=") is True
+    assert adb_client.parse_root_available("id=0\ndebuggable=0\nadbroot=") is True
+    # No adbroot service (a stock build): the reply is an error, not a parcel.
+    assert adb_client.parse_root_available("id=2000\ndebuggable=0\nadbroot=service: Service adbroot_service does not exist") is False
+
+
+def test_an_account_without_a_name_takes_its_facebook_name_once_known(phone, tmp_path):
+    android_devices.scan_device("R58M12345ABC")
+    user = next(row for row in android_devices.load_store()["devices"]["R58M12345ABC"]["last_scan"]["users"]
+                if row["user_id"] == 10)
+    profile = android_devices.import_user("R58M12345ABC", 10, "  ")
+    # A stand-in until the phone shows who is logged in.
+    assert profile["name"] == user["name"] and profile["account"][android_devices.NAME_FROM_FACEBOOK] is True
+    assert android_devices.fill_facebook_name(profile["id"], "Sok Dara")
+    config = json.loads((tmp_path / "profiles" / profile["id"] / "config.json").read_text())
+    assert config["name"] == "Sok Dara" and android_devices.NAME_FROM_FACEBOOK not in config["account"]
+    # Only once, and never over a name someone chose.
+    assert not android_devices.fill_facebook_name(profile["id"], "Someone else")
+    chosen = android_devices.import_user("R58M12345ABC", 11, "News page")
+    assert android_devices.NAME_FROM_FACEBOOK not in chosen["account"]
+    assert not android_devices.fill_facebook_name(chosen["id"], "Someone else")
+
+
+def test_running_users_are_read_live_from_the_phone(phone):
+    assert android_devices.running_users('R58M12345ABC') == {"current_user": 10, "running": [0, 10]}
+
+
+def test_stop_all_users_switches_to_the_main_user_then_stops_the_rest(phone):
+    phone.users_list = [AndroidUser(u.user_id, u.name, u.flags, True) for u in phone.users_list]
+    result = android_devices.stop_all_users('R58M12345ABC')
+    assert phone.switched == [0]
+    assert result == {"switched_to_main": True, "stopped": [10, 11], "failed": []}
+    assert android_devices.running_users('R58M12345ABC')["running"] == [0]
+
+
+def test_stop_all_users_reports_a_user_android_kept(phone):
+    phone.current = 0
+
+    def refuse(serial, user_id):
+        raise AdbError("Can't stop user")
+    phone.stop_user = refuse
+    result = android_devices.stop_all_users('R58M12345ABC')
+    assert phone.switched == []
+    assert result["stopped"] == [] and result["failed"] == [{"user_id": 10, "error": "Can't stop user"}]
+
+
+def test_stop_all_users_is_refused_while_a_job_holds_the_phone(phone):
+    assert android_devices.hold_for_job('R58M12345ABC', 'post:1')
+    try:
+        with pytest.raises(AdbError, match='is posting'):
+            android_devices.stop_all_users('R58M12345ABC')
+    finally:
+        android_devices.release_job('R58M12345ABC')
+    assert phone.switched == [] and phone.stopped == ()
+
+
+def _identity_elsewhere(phone, tmp_path, monkeypatch, owner_runtime=None):
+    """User 10 holds an identity that a PC account (or one on `owner_runtime`'s phone) already is, on proxy p1."""
+    pool = tmp_path / "proxy_pool.json"
+    pool.write_text(json.dumps([
+        {"id": "p1", "host": "10.0.0.1", "port": 1080, "type": "socks5", "assigned": True,
+         "profile_id": "pc1", "profile_ids": ["pc1"]},
+        {"id": "p2", "host": "10.0.0.2", "port": 1080, "type": "socks5", "assigned": False, "profile_id": None}]))
+    monkeypatch.setattr(proxy_service, "PROXY_POOL_FILE", pool)
+    owner = android_devices.PROFILES_DIR / "pc1"
+    owner.mkdir()
+    (owner / "config.json").write_text(json.dumps({"id": "pc1", "name": "Iconic Frontline", "runtime": owner_runtime or {},
+                                                   "account": {"facebook_uid": "61500000000001"}}))
+    monkeypatch.setattr(android_devices, "_identity_source", lambda *_args: {"uid": "61500000000001", "name": "Iconic"})
+    android_devices.scan_device("R58M12345ABC")
+    return pool
+
+
+def test_an_identity_already_an_account_elsewhere_asks_for_the_same_proxy(phone, tmp_path, monkeypatch):
+    pool = _identity_elsewhere(phone, tmp_path, monkeypatch)
+    for kwargs in ({"proxy_id": "p2"}, {"proxy_id": "p2", "share_identity": True}, {"proxy_id": "p1"}):
+        with pytest.raises(android_devices.IdentityTaken) as error:
+            android_devices.import_user("R58M12345ABC", 10, **kwargs)
+        assert error.value.can_share and error.value.proxy == {"id": "p1", "label": "10.0.0.1:1080"}
+    assert android_devices.linked_profiles() == []
+
+    # Confirmed, on the owner's proxy: it joins that proxy even though the limit per proxy is 1.
+    profile = android_devices.import_user("R58M12345ABC", 10, proxy_id="p1", share_identity=True)
+    assert profile["account"]["facebook_uid"] == "61500000000001"
+    assert profile["account"]["shares_identity_with"] == "pc1"
+    assert json.loads(pool.read_text())[0]["profile_ids"] == ["pc1", profile["id"]]
+
+
+def test_an_identity_already_an_account_on_the_same_phone_is_never_shared(phone, tmp_path, monkeypatch):
+    _identity_elsewhere(phone, tmp_path, monkeypatch,
+                        {"kind": android_devices.ANDROID_RUNTIME, "device_serial": "R58M12345ABC", "android_user_id": 11})
+    with pytest.raises(android_devices.IdentityTaken, match="on this phone") as error:
+        android_devices.import_user("R58M12345ABC", 10, proxy_id="p1", share_identity=True)
+    assert error.value.can_share is False
+
+
+def test_the_import_route_answers_an_identity_taken_with_its_proxy(phone, tmp_path, monkeypatch):
+    from backend.routers import devices as devices_router
+    _identity_elsewhere(phone, tmp_path, monkeypatch)
+    with pytest.raises(HTTPException) as error:
+        devices_router.import_user("R58M12345ABC", 10, devices_router.UserImportRequest(proxy_id="p1"))
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == "identity_taken" and error.value.detail["can_share"] is True
+    assert error.value.detail["proxy"] == {"id": "p1", "label": "10.0.0.1:1080"}
+
+
+def test_a_companion_label_for_an_account_no_longer_on_the_user_is_not_offered_to_add(monkeypatch, tmp_path):
+    from backend.modules.phone_manager import library as phone_library
+    monkeypatch.setattr(phone_library, "current_holders", lambda phone=None: [
+        {"phone": "R3CM40PLZ4F", "user_id": 23, "user_serial": 23, "uid": "615EMPIRE", "name": "Natan", "how": "restored", "at": 5.0},
+        {"phone": "R3CM40PLZ4F", "user_id": 24, "user_serial": 24, "uid": "615OTHER", "name": "X", "how": "read", "at": 5.0}])
+    monkeypatch.setattr(android_devices, "_page_admins", lambda: ({}, {}))
+    monkeypatch.setattr(android_devices, "PROFILES_DIR", tmp_path)
+    for folder, config in {
+        # A restore unlinked Widodo from user 23.
+        "widodo": {"name": "Widodo Zein", "account": {"facebook_uid": "615WIDODO"}, "runtime": {
+            "kind": "android", "device_serial": "R3CM40PLZ4F", "android_user_id": None,
+            "detached": {"android_user_id": 23, "android_user_serial": 23}}},
+        # Linked elsewhere, but user 24 holds another UID.
+        "cara": {"name": "Cara", "account": {"facebook_uid": "615CARA"}},
+        "dan": {"name": "Dan", "account": {"facebook_uid": "615DAN"}},
+    }.items():
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "config.json").write_text(json.dumps(config))
+
+    def agent(profile_id):
+        return {"readable": True, "account": {"profile_id": profile_id, "name": profile_id.title()}}
+    device = {"serial": "R3CM40PLZ4F", "last_scan": {"users": [
+        {"user_id": 23, "user_serial": 23, "agent": agent("widodo")},
+        {"user_id": 24, "user_serial": 24, "agent": agent("cara")},
+        {"user_id": 25, "user_serial": 25, "agent": agent("dan")},  # nothing seen: the label stands
+        {"user_id": 26, "user_serial": 26, "agent": agent("elsewhere")}]}}  # another PC's account
+    users = android_devices.with_facebook_identities(device)["last_scan"]["users"]
+    assert users[0]["agent"]["account"]["profile_id"] is None
+    assert "Widodo Zein was unlinked" in users[0]["agent_note"]
+    assert users[1]["agent"]["account"]["profile_id"] is None
+    assert "no longer holds Cara" in users[1]["agent_note"]
+    assert users[2]["agent"]["account"]["profile_id"] == "dan" and not users[2].get("agent_note")
+    assert users[3]["agent"]["account"]["profile_id"] == "elsewhere"
+    assert device["last_scan"]["users"][0]["agent"]["account"]["profile_id"] == "widodo"  # saved scan untouched

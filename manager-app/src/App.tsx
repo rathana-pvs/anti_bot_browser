@@ -211,6 +211,13 @@ export const App: React.FC = () => {
     setPage('devices');
   }, []);
 
+  /** Opens Page Manager on one Page; a new object re-selects it. */
+  const [pageFocus, setPageFocus] = useState<{ pageId: string } | null>(null);
+  const openPageManagerPage = useCallback((pageId: string) => {
+    setPageFocus({ pageId });
+    setPage('pages');
+  }, []);
+
   /** Opens the Accounts list showing only one device's accounts (This PC when `serial` is null). */
   const viewDeviceAccounts = useCallback((serial: string | null) => {
     setOpenAccount(null);
@@ -514,7 +521,7 @@ export const App: React.FC = () => {
   const handleCreatePhone = async (serial: string, userId: number | null, request: PhoneAccountRequest) => {
     // Android user names are short; the account keeps its full name.
     const user = userId ?? (await createDeviceUser(serial, request.name.slice(0, 40))).user_id;
-    const profile = await importDeviceUser(serial, user, request.name, request.group, request.proxyId);
+    const profile = await importDeviceUser(serial, user, request.name, request.group, request.proxyId, request.shareIdentity);
     // Setup runs in the background; the account page shows its progress. Without a proxy the account
     // uses the phone's own internet, so it is set up the same way, minus the proxy and kill switch.
     await startAccountSetup(profile.id).catch(() => undefined);
@@ -628,13 +635,17 @@ export const App: React.FC = () => {
             <DevicesPage active={page === 'devices'} profiles={profiles} proxies={proxies} stats={systemStats} focus={phoneFocus} rescan={phoneRescan}
               onImport={(device, user) => { setPhonePreset({ serial: device.serial, userId: user.user_id }); setIsCreateModalOpen(true); }}
               onAccountsChanged={loadData} onViewAccounts={viewDeviceAccounts}
-              onOpenAccount={(profileId) => openAccountPage(profileId, 'overview', 'devices')} />
+              onOpenAccount={(profileId) => openAccountPage(profileId, 'overview', 'devices')} onOpenPage={openPageManagerPage} />
           </RetainedPage>
         </main>
 
         <main className={`flex-1 flex min-w-0 overflow-hidden ${page === 'pages' ? '' : 'hidden'}`}>
           <RetainedPage active={page === 'pages'}>
-            <PagesPage active={page === 'pages'} onOpenAccount={profileId => openAccountPage(profileId)} />
+            <PagesPage active={page === 'pages'} focus={pageFocus} onOpenAccount={profileId => {
+              // Its own live window when the desktop app can open one, else the account page.
+              const profile = profiles.find(item => item.id === profileId);
+              if (profile && liveWindows.open) popOutLive(profile); else openAccountPage(profileId);
+            }} />
           </RetainedPage>
         </main>
         <main className={`flex-1 flex min-w-0 overflow-hidden ${page === 'phone-manager' ? '' : 'hidden'}`}>

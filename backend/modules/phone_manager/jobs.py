@@ -43,7 +43,7 @@ from backend.core.resources import phone_reservations
 from backend.modules.phone_manager import hybrid_library, identities, identity_import, library
 from backend.modules.phone_manager.operations import capture as capture_op
 from backend.modules.phone_manager.operations import restore as restore_op
-from backend.services import android_devices
+from backend.services import android_devices, proxy_service
 from backend.services.adb_client import AdbClient, AdbError
 
 MODULE = "phone_manager"
@@ -109,6 +109,15 @@ def _admit(serial: str, user_id: int, client: AdbClient, verb: str) -> tuple[str
         raise AdmissionRefused("Connect the phone and allow USB debugging, then try again.")
     if live.get("connection") != "usb":
         raise AdmissionRefused("Connect the phone by USB. This restarts ADB, which drops a Wi-Fi connection.")
+    try:
+        root = client.root_available(phone)
+    except AdbError as exc:
+        raise AdmissionRefused(f"The phone could not be checked for ADB root: {exc}") from exc
+    if not root:
+        raise AdmissionRefused("Phone Manager can't get root on this phone right now, which it needs to read, back "
+                               "up or restore a user. On LineageOS, turn on Developer options → Rooted debugging "
+                               "(and off again when the work is done); a stock Pixel needs rooting with Magisk "
+                               "first (Pixel images → Root). Nothing was changed.")
     try:
         android_ownership.ensure_primary(phone, client)
     except ValueError as exc:
@@ -344,19 +353,83 @@ def restore_preview(serial: str, user_id: int, source: str, backup_id: str) -> d
         raise AdmissionRefused(f"User {user_id} was not in the phone's last scan. Scan the phone first.")
     if scanned.get("user_serial") is None:
         raise AdmissionRefused(f"Scan the phone again to verify Android user {user_id} before continuing.")
+    account = linked_account(phone, user_id, scanned["user_serial"])
+    duplicate = holder_on_phone(phone, backup.get("account_uid"), user_id)
+    owner = backup.get("account_uid") and identities.active_account_with(
+        backup["account_uid"], except_profile=account["profile_id"] if account else None)
     return {"phone": phone, "phone_label": record.get("label") or phone, "user_id": user_id,
             "user_serial": scanned["user_serial"],
             "user_name": scanned.get("name"),
             "backup": {key: backup[key] for key in ("source", "backup_id", "filename", "size", "account_name",
                                                        "account_uid", "kind")},
-            **restore_effect(backup, linked_account(phone, user_id, scanned["user_serial"]))}
+            # The active account that already is the backup's identity: no new account can be made for it.
+            "identity_account": owner or None,
+            # Another user of this phone already holds this identity: the restore is refused.
+            "on_other_user": duplicate, "duplicate_refusal": duplicate and duplicate_refusal(duplicate, backup.get("account_name")),
+            **restore_effect(backup, account)}
+
+
+def holder_on_phone(phone: str, uid: str | None, user_id: int, *, skip: frozenset[int] = frozenset()) -> dict | None:
+    """Another Android user of this phone that holds the Facebook identity `uid`: one the phone last
+    showed it on, or one whose linked account is it. Users not in the phone's last scan, and those in
+    `skip` (about to be overwritten), don't count. One phone holds each identity at most once."""
+    if not uid:
+        return None
+    record = android_devices.load_store()["devices"].get(phone) or {}
+    scanned = {(row.get("user_id"), row.get("user_serial")): row
+               for row in (record.get("last_scan") or {}).get("users") or [] if row.get("user_serial") is not None}
+    found = [(held["user_id"], held["user_serial"]) for held in library.current_holders(phone) if held["uid"] == uid]
+    found += [(link["runtime"].get("android_user_id"), link["runtime"].get("android_user_serial"))
+              for link in android_devices.linked_profiles()
+              if android_devices.canonical_serial(link["runtime"].get("device_serial")) == phone
+              and identities.account_uid(link["profile_id"]) == uid]
+    for key in found:
+        if key[0] != user_id and key[0] not in skip and key in scanned:
+            return {"user_id": key[0], "user_name": scanned[key].get("name")}
+    return None
+
+
+def duplicate_refusal(holder: dict, name: str | None) -> str:
+    who = f"\"{name}\"" if name else "This Facebook identity"
+    where = holder.get("user_name") or f"User {holder['user_id']}"
+    return (f"{who} is already on {where} (user {holder['user_id']}) of this phone. A phone holds each Facebook "
+            "account once: restore it into that user, or clear that user first.")
+
+
+NEW_ACCOUNT_PROXIES = ("fresh", "keep", "none")
+
+
+def _new_account_plan(new_account: dict | None, backup: dict, account: dict | None, effect: dict) -> dict | None:
+    """Checks the account a restore is to create for the identity it writes: {name, proxy, group}."""
+    if not new_account or effect["same_identity"]:
+        # The same identity keeps its account linked: there is nothing to make.
+        return None
+    name = str(new_account.get("name") or "").strip()
+    if len(name) > 120 or any(ord(char) < 32 for char in name):
+        raise AdmissionRefused("The new account's name must be at most 120 characters.")
+    proxy = new_account.get("proxy") or "fresh"
+    if proxy not in NEW_ACCOUNT_PROXIES:
+        raise AdmissionRefused("Choose a fresh proxy, the replaced account's proxy, or none.")
+    if proxy == "keep" and not (account and effect["detaches_account"]):
+        raise AdmissionRefused("There is no replaced account whose proxy could be kept.")
+    refusal = identities.owner_refusal(backup.get("account_uid"),
+                                       except_profile=account["profile_id"] if account else None)
+    if refusal:
+        raise AdmissionRefused(f"{refusal} Restore without creating an account, or retire that account first.")
+    group = ""
+    if account:
+        group = (identities._config(account["profile_id"]) or {}).get("group") or ""
+    return {"name": name, "proxy": proxy, "group": group}
 
 
 def start_restore(serial: str, user_id: int, source: str, backup_id: str, *, replace_account: bool = False,
-                  expected_user_serial: int | None = None, client: AdbClient | None = None) -> dict[str, Any]:
+                  new_account: dict | None = None, expected_user_serial: int | None = None,
+                  client: AdbClient | None = None) -> dict[str, Any]:
     """Admits and starts restoring a backup into one Android user; returns the job. When the user is
     linked to an account and the backup is not that account's own, `replace_account` must be set:
-    the person confirmed that the account will be unlinked and put on hold."""
+    the person confirmed that the account will be unlinked and put on hold. `new_account`
+    ({name, proxy: fresh|keep|none}) makes an account of the restored identity on this user
+    afterwards; an empty name takes the Facebook name."""
     client = client or AdbClient()
     phone, record, scanned, account = _admit(serial, user_id, client, "restored")
     if expected_user_serial is not None and scanned["user_serial"] != expected_user_serial:
@@ -364,17 +437,22 @@ def start_restore(serial: str, user_id: int, source: str, backup_id: str, *, rep
     backup = resolve_source(source, backup_id)
     if backup["size"] > capture_op.MAX_COMPRESSED:
         raise AdmissionRefused("That backup is larger than 128 MiB.")
+    duplicate = holder_on_phone(phone, backup.get("account_uid"), user_id)
+    if duplicate:
+        raise AdmissionRefused(duplicate_refusal(duplicate, backup.get("account_name")))
     effect = restore_effect(backup, account)
     if effect["detaches_account"] and not replace_account:
         raise AdmissionRefused(f"User {user_id} holds the account \"{account['name']}\". Confirm that restoring "
                                "another identity unlinks that account and puts it on hold.")
+    plan = _new_account_plan(new_account, backup, account, effect)
     target = {"phone": phone, "phone_label": record.get("label") or phone, "user_id": user_id,
               "user_name": scanned.get("name"), "user_serial": scanned.get("user_serial"),
               "profile_id": account and account["profile_id"], "profile_name": account and account["name"],
               "source": source, "backup_id": backup_id, "backup_filename": backup["filename"],
               "account_uid": backup["account_uid"], "account_name": backup["account_name"],
               "same_identity": effect["same_identity"],
-              "detach_profile_id": account["profile_id"] if effect["detaches_account"] else None}
+              "detach_profile_id": account["profile_id"] if effect["detaches_account"] else None,
+              "new_account": plan}
 
     def prepare(staging):
         copy = staging / restore_op.SOURCE_NAME
@@ -401,7 +479,7 @@ def _learned(phone: str, target: dict, found: dict, how: str, job_id: str) -> di
     if not found.get("uid"):
         return None
     library.upsert_identity(found["uid"], found.get("name"), how)
-    return identities.apply_to_account(phone, target["user_id"], target.get("user_serial"), found["uid"])
+    return identities.apply_to_account(phone, target["user_id"], target.get("user_serial"), found["uid"], found.get("name"))
 
 
 def _matches_result(target: dict, reported: dict) -> bool:
@@ -530,6 +608,7 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
                 f"User {target['user_id']} on {target['phone_label']} was restored from {target.get('backup_filename')}",
                 binding=(phone, target["user_id"], target["user_serial"]))
         account_change = _learned(phone, target, written, library.RESTORED, job_id)
+        created, create_error = _create_restored_account(target, written, detached)
         library.record_restore({
             "job_id": job_id, "phone": phone, "user_id": target["user_id"], "user_serial": restored.get("user_serial"),
             "source": target["source"], "backup_id": target["backup_id"], "backup_filename": target.get("backup_filename"),
@@ -540,10 +619,40 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
             "files": restored.get("files"), "identity": written, "account_change": account_change,
             "detached_profile_id": target["detach_profile_id"] if detached else None,
             "detached_profile_name": target.get("profile_name") if detached else None,
-            "warnings": restored.get("warnings") or []})
+            "created_profile_id": created and created["id"], "created_profile_name": created and created["name"],
+            "create_error": create_error, "warnings": restored.get("warnings") or []})
     return finish(maintenance_jobs.FAILED, keep_held=bool(result.get("rollback_failed")),
                   error=result.get("error") or "The restore failed.",
                   result_fields={"data_changed": bool(result.get("data_changed"))})
+
+
+def _create_restored_account(target: dict, written: dict, detached: bool) -> tuple[dict | None, str | None]:
+    """Makes the account the person asked for when starting the restore: the restored identity on
+    the same user. Returns (account, None), or (None, why not). Never raises: the restore itself
+    succeeded and is recorded either way."""
+    plan = target.get("new_account")
+    phone, user_id = target["phone"], target["user_id"]
+    if not plan or target.get("user_serial") is None:
+        return None, None
+    if target.get("detach_profile_id") and not detached:
+        return None, "The replaced account could not be unlinked, so no new account was made."
+    if linked_account(phone, user_id, target["user_serial"]) is not None:
+        return None, "This user is already linked to an account, so no new account was made."
+    old = target.get("detach_profile_id")
+    kept = proxy_service.held_proxy_id(old) if plan["proxy"] == "keep" and old else None
+    if kept:
+        # The proxy goes with the user to the new identity; the old account keeps none.
+        proxy_service.release_proxy(old)
+        android_devices.set_reserved_proxy(old, None)
+    try:
+        created = android_devices.import_user(phone, user_id, plan["name"] or (written.get("name") or ""),
+                                              plan.get("group") or "", kept, auto_proxy=plan["proxy"] == "fresh")
+    except Exception as exc:  # noqa: BLE001 — reported with the restore's result
+        if kept:
+            proxy_service.restore_hold(old, kept)
+            android_devices.set_reserved_proxy(old, proxy_service.pool_by_id().get(kept))
+        return None, f"Restored, but the new account could not be made: {exc}"
+    return created, None
 
 
 def reconcile() -> list[str]:

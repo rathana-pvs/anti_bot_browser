@@ -16,6 +16,10 @@ export interface DeviceHealth {
   facebook_version: string | null;
   /** ADB runs as root: none of the phone's accounts can be used until it is back to normal. */
   adb_root?: boolean | null;
+  /** The phone is rooted: an `su` binary or rooted debugging (root through ADB), named in `reasons` with any root manager app beside it. A root manager app alone is not root. */
+  root?: { rooted: boolean; reasons: string[] } | null;
+  /** Whether `adb root` can work here; Phone Manager's read, backup and restore need it. */
+  root_available?: boolean | null;
 }
 
 export interface AndroidUserRow {
@@ -29,7 +33,8 @@ export interface AndroidUserRow {
   /** Who Phone Manager last found logged in to Facebook here (uid null: nobody); null when never read. */
   facebook_identity?: { uid: string | null; name: string | null; how: string; at: number } | null;
   /** Pages from Page Manager this user's Facebook account belongs to; `working` is the one it posts as. */
-  facebook_pages?: { page_id: string; name: string | null; working: boolean }[];
+  /** Admin counts are Page Manager's: live admins and all admins (null when it could not count). */
+  facebook_pages?: { page_id: string; name: string | null; working: boolean; live_admins?: number | null; admin_count?: number | null }[];
   profile_id: string | null;
   profile_name: string | null;
   /** The companion app in this user; null when it is not installed. */
@@ -96,6 +101,8 @@ export interface AndroidDevice {
   primary_name?: string | null;
   /** This PC keeps a PIN for the phone, needed by another PC to take it over. */
   pin_set?: boolean;
+  /** What holds the phone now (a queued job, setup, maintenance); null when it is idle. */
+  job?: { activity: string; profile_id: string | null; account_name: string | null } | null;
 }
 
 export type SetupStepStatus = 'pending' | 'running' | 'passed' | 'failed';

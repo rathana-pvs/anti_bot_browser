@@ -35,6 +35,24 @@ export async function restartDevice(serial: string): Promise<void> {
   if (!res.ok) throw await apiError(res, 'Failed to restart the phone');
 }
 
+export interface RunningUsers { current_user: number | null; running: number[] }
+
+/** Which Android users run right now, read live from the phone, and which one is on screen. */
+export async function fetchRunningUsers(serial: string): Promise<RunningUsers> {
+  const res = await fetch(`${devicePath(serial)}/running-users`);
+  if (!res.ok) throw await apiError(res, 'Failed to read which users are running');
+  return res.json();
+}
+
+export interface StopUsersResult { switched_to_main: boolean; stopped: number[]; failed: { user_id: number; error: string }[] }
+
+/** Stops every user but the main one; the phone first switches to the main user if another is on screen. */
+export async function stopAllUsers(serial: string): Promise<StopUsersResult> {
+  const res = await fetch(`${devicePath(serial)}/stop-users`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Failed to stop the users');
+  return res.json();
+}
+
 export async function setDeviceTimezone(serial: string, timezone: string): Promise<{ zone: string | null; auto: boolean | null }> {
   const res = await fetch(`${devicePath(serial)}/timezone`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ timezone }),
@@ -104,11 +122,35 @@ export async function switchDeviceUser(serial: string, userId: number): Promise<
   return res.json();
 }
 
-export async function importDeviceUser(serial: string, userId: number, name: string, group: string, proxyId: string | null = null): Promise<Profile> {
+/** The Android user's Facebook identity is already another account. `canShare`: it is on another device,
+ *  so a second account may be made for it, but only on that account's `proxy`. */
+export class IdentityTakenError extends Error {
+  constructor(message: string, readonly owner: { profile_id: string; name: string },
+    readonly proxy: { id: string; label: string } | null, readonly canShare: boolean) {
+    super(message);
+  }
+}
+
+export async function importDeviceUser(serial: string, userId: number, name: string, group: string, proxyId: string | null = null,
+  shareIdentity = false): Promise<Profile> {
   const res = await fetch(`${devicePath(serial)}/users/${userId}/import`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, group, proxy_id: proxyId }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, group, proxy_id: proxyId, share_identity: shareIdentity }),
   });
+  if (res.status === 409) {
+    const payload = await res.clone().json().catch(() => null);
+    const detail = payload?.detail;
+    if (detail?.code === 'identity_taken') throw new IdentityTakenError(detail.error, detail.owner, detail.proxy, !!detail.can_share);
+  }
   if (!res.ok) throw await apiError(res, 'Failed to import the Android user');
+  return res.json();
+}
+
+/** Makes the account of a user that already holds a Facebook login (after a restore or a read), named
+ *  after it and on a free proxy, working as its Page when it has one: no new sign-in. */
+export async function setUpPhoneAccount(serial: string, userId: number): Promise<{ profile: Profile; page_id: string | null }> {
+  const res = await fetch(`${API_BASE}/phone-manager/phones/${encodeURIComponent(serial)}/users/${userId}/set-up-account`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Could not set up the account');
   return res.json();
 }
 

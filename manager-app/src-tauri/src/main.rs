@@ -1411,6 +1411,7 @@ fn main() {
             mini_window::set_mini_on_top,
             mini_window::set_mini_height,
             live_window::open_live_window,
+            live_window::switch_live_window,
             live_window::list_live_windows,
             live_window::set_window_on_top,
             live_window::dock_live_window

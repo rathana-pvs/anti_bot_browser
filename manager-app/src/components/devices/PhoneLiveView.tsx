@@ -1,8 +1,10 @@
 import { KeyboardEvent, PointerEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Circle, Eye, Hourglass, ImagePlus, Maximize2, Minimize2, MonitorSmartphone, Square, Upload, X } from 'lucide-react';
+import { ArrowLeft, Circle, ClipboardCopy, Eye, Hourglass, ImagePlus, Maximize2, Minimize2, MonitorSmartphone, Square, Upload, X } from 'lucide-react';
 import { AndroidRuntime } from '../../types/device';
 import { deviceLiveUrl, droppedPaths } from '../../services/devices';
 import { isDesktopApp } from '../../services/desktopEnvironment';
+import { writeHostClipboardText } from '../../services/clipboard';
+import { useAppDialog } from '../ui/AppDialogProvider';
 import type { PhoneDrop } from '../accounts/PhoneFilesDialog';
 import { Button } from '../ui/Button';
 import { IconButton } from '../ui/IconButton';
@@ -53,6 +55,9 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
   onScreen?: boolean;
 }) {
   const [state, setState] = useState<ViewState>({ kind: 'idle' });
+  const { showToast } = useAppDialog();
+  // Waiting for the phone's clipboard after Copy from phone.
+  const [copying, setCopying] = useState(false);
   const [screenRatio, setScreenRatio] = useState(DEFAULT_SCREEN_RATIO);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // The phone's own screen size in pixels; touches are sent in these coordinates.
@@ -115,6 +120,7 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
   }, [canDrop]);
 
   const stop = useCallback(() => {
+    setCopying(false);
     if (videoWaitRef.current !== null) window.clearTimeout(videoWaitRef.current);
     videoWaitRef.current = null;
     if (busyRetryRef.current !== null) window.clearTimeout(busyRetryRef.current);
@@ -218,7 +224,15 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
     const handle = async (event: MessageEvent) => {
       if (socketRef.current !== socket) return;
       if (typeof event.data === 'string') {
-        const message = JSON.parse(event.data) as { type: string; message?: string; width?: number; height?: number; awake?: boolean; on?: boolean };
+        const message = JSON.parse(event.data) as { type: string; message?: string; width?: number; height?: number; awake?: boolean; on?: boolean; text?: string | null; auto?: boolean };
+        if (message.type === 'clipboard') {
+          setCopying(false);
+          if (!message.text) showToast(message.message ?? 'Couldn’t read the phone’s clipboard.', 'error');
+          else writeHostClipboardText(message.text)
+            .then(() => showToast(message.auto ? 'Copied from the phone to this PC' : 'Copied the phone’s clipboard to this PC', 'success'))
+            .catch(() => showToast('Couldn’t write to this PC’s clipboard', 'error'));
+          return;
+        }
         if (message.type === 'view_only') setViewOnly(message.on ? message.message || 'A queued job is using the phone. View only until it finishes.' : null);
         if (message.type === 'busy') {
           stop();
@@ -372,8 +386,20 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
       y: Math.round(Math.max(0, Math.min(phone.height - 1, y))) });
   };
 
+  const copyFromPhone = (type: 'copy' | 'get_clipboard') => {
+    setCopying(true);
+    send({ type });
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLCanvasElement>) => {
-    if (state.kind !== 'live' || viewOnly) return;
+    if (state.kind !== 'live') return;
+    // Ctrl+C copies what is selected on the phone to this PC; view only, it takes the phone's clipboard as it is.
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'c') {
+      event.preventDefault();
+      if (!copying) copyFromPhone(viewOnly ? 'get_clipboard' : 'copy');
+      return;
+    }
+    if (viewOnly) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (KEYCODES[event.key] !== undefined) send({ type: 'key', keycode: KEYCODES[event.key] });
     else if (event.key.length === 1) send({ type: 'text', text: event.key });
@@ -435,6 +461,9 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
       <IconButton aria-label="Back" disabled={state.kind !== 'live' || !!viewOnly} onClick={() => send({ type: 'key', keycode: KEY_BACK })}><ArrowLeft className="h-4 w-4" /></IconButton>
       <IconButton aria-label="Home" disabled={state.kind !== 'live' || !!viewOnly} onClick={() => send({ type: 'key', keycode: KEY_HOME })}><Circle className="h-4 w-4" /></IconButton>
       <IconButton aria-label="Recent apps" disabled={state.kind !== 'live' || !!viewOnly} onClick={() => send({ type: 'key', keycode: KEY_RECENT })}><Square className="h-3.5 w-3.5" /></IconButton>
+      <IconButton aria-label="Copy from phone" title="Copy the phone’s clipboard to this PC. Text you copy on the phone, or select and press Ctrl+C, comes over by itself while the screen is open."
+        disabled={state.kind !== 'live' || copying} onClick={() => copyFromPhone('get_clipboard')}>
+        {copying ? <Spinner className="h-4 w-4" /> : <ClipboardCopy className="h-4 w-4" />}</IconButton>
       <IconButton aria-label={expanded ? 'Exit full screen' : 'Full screen'} title={expanded ? 'Exit full screen (Esc)' : 'Full screen'}
         aria-pressed={expanded} onClick={toggleExpanded}>
         {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</IconButton>

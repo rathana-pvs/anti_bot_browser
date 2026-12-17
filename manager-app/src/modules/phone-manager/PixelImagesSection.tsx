@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AndroidDevice } from '../../types/device';
-import { fetchPixelImages, matchPixelImages, PixelImageMatch, PixelImagePair } from '../../services/phoneManager';
+import { BootloaderPhone, fetchBootloaderPhones, fetchPixelFlash, fetchPixelImages, flashPixelImage, importPixelImageFolder, matchPixelImages, PixelFlashJob, PixelImageMatch, PixelImagePair, restoreFromBootloader } from '../../services/phoneManager';
+import { pickFolder } from '../../services/pageInfo';
+import { useAppDialog } from '../../components/ui/AppDialogProvider';
 import { Alert } from '../../components/ui/Alert';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -16,6 +18,62 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const request = useRef(0);
+  const [importing, setImporting] = useState(false);
+  const [reload, setReload] = useState(0);
+  const { showAlert, showConfirm, showToast } = useAppDialog();
+  const [flash, setFlash] = useState<PixelFlashJob | null>(null);
+  const [inBootloader, setInBootloader] = useState<BootloaderPhone[]>([]);
+
+  // Follow a running root/unroot; when it ends, read the phone again.
+  useEffect(() => {
+    if (!flash || flash.state !== 'running') return;
+    const timer = window.setInterval(() => {
+      fetchPixelFlash(flash.id).then(next => {
+        setFlash(next);
+        if (next.state !== 'running') setReload(value => value + 1);
+      }).catch(() => undefined);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [flash]);
+
+  // Phones sitting in the bootloader (a flash that did not finish), checked every few seconds.
+  useEffect(() => {
+    let current = true;
+    const read = () => fetchBootloaderPhones().then(rows => { if (current) setInBootloader(rows); }).catch(() => undefined);
+    void read();
+    const timer = window.setInterval(read, 5000);
+    return () => { current = false; window.clearInterval(timer); };
+  }, [reload]);
+
+  const startFlash = async (pair: PixelImagePair, action: 'root' | 'unroot') => {
+    const madeHere = pair.made_on?.includes(serial);
+    const ok = await showConfirm(action === 'root'
+      ? `Root ${serial} with the Magisk patch for ${pair.model} ${pair.build_id}?\n\nThe phone restarts into its bootloader, `
+        + `the patch is written to ${pair.partition} on its active slot only, and it restarts. Its data and accounts stay. `
+        + (madeHere ? 'This patch was made on this phone.' : 'This patch was not made on this phone: Magisk recommends patching on the phone itself.')
+        + '\n\nKeep the USB cable in until it is done. No job can use the phone meanwhile.'
+      : `Unroot ${serial}?\n\nThe phone restarts into its bootloader, the untouched original ${pair.partition} for ${pair.build_id} `
+        + 'is written to its active slot, and it restarts. Its data and accounts stay. Keep the USB cable in until it is done.',
+    { title: action === 'root' ? 'Root this phone?' : 'Unroot this phone?', confirmLabel: action === 'root' ? 'Root' : 'Unroot', variant: 'warning' });
+    if (!ok) return;
+    try {
+      setFlash(await flashPixelImage(serial, pair.id, action));
+    } catch (reason) {
+      await showAlert(reason instanceof Error ? reason.message : 'Could not start', { title: 'Nothing was flashed', variant: 'warning' });
+    }
+  };
+
+  const restore = async (phone: BootloaderPhone) => {
+    const ok = await showConfirm(`Write the untouched original ${phone.pair?.partition} for ${phone.pair?.model} ${phone.pair?.build_id} `
+      + `back to ${phone.serial} and restart it? This is the pair this app last flashed on it.`,
+    { title: 'Flash the original back?', confirmLabel: 'Flash the original back', variant: 'warning' });
+    if (!ok) return;
+    try {
+      setFlash(await restoreFromBootloader(phone.serial));
+    } catch (reason) {
+      await showAlert(reason instanceof Error ? reason.message : 'Could not start', { title: 'Nothing was flashed', variant: 'warning' });
+    }
+  };
   const connected = phones.filter(phone => phone.state === 'device');
 
   useEffect(() => {
@@ -24,7 +82,7 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     fetchPixelImages().then(rows => { if (current) setPairs(rows); })
       .catch(reason => { if (current) setError(String(reason.message || reason)); });
     return () => { current = false; };
-  }, [refreshKey]);
+  }, [refreshKey, reload]);
 
   useEffect(() => {
     if (!connected.some(phone => phone.serial === serial)) setSerial(connected[0]?.serial ?? '');
@@ -51,10 +109,42 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     }
   };
 
+  const importFolder = async () => {
+    const folder = await pickFolder('Choose a folder with original and Magisk-patched images');
+    if (!folder) return;  // cancelled, or not in the desktop app
+    setImporting(true);
+    try {
+      const result = await importPixelImageFolder(folder);
+      const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
+      const lines = [
+        `${plural(result.imported.length, 'new pair')} imported, ${result.already.length} already saved.`,
+        ...result.imported.map(pair => `• ${pair.model} ${pair.build_id} ${pair.partition}${pair.made_on?.length ? ` · made on ${pair.made_on.join(', ')}` : ''}`),
+      ];
+      if (result.skipped.length) {
+        await showAlert([...lines, '', 'Skipped:', ...result.skipped.slice(0, 20).map(item => `• ${item.file}: ${item.reason}`),
+          ...(result.skipped.length > 20 ? [`…and ${result.skipped.length - 20} more`] : [])].join('\n'),
+        { title: 'Some images were not imported', variant: 'warning' });
+      } else {
+        showToast(lines[0], 'success');
+      }
+    } catch (reason) {
+      await showAlert(reason instanceof Error ? reason.message : 'Could not import the images', { title: 'Not imported', variant: 'warning' });
+    } finally {
+      setImporting(false);
+      setReload(value => value + 1);
+    }
+  };
+
   return <div className="space-y-4">
-    <div>
-      <h2 className="text-sm font-semibold text-zinc-100">Pixel boot images</h2>
-      <p className="mt-1 text-xs text-zinc-400">Original and Magisk-patched images saved in this app. Match by Pixel model and exact firmware build.</p>
+    <div className="flex flex-wrap items-start gap-3">
+      <div className="min-w-0 flex-1">
+        <h2 className="text-sm font-semibold text-zinc-100">Pixel boot images</h2>
+        <p className="mt-1 text-xs text-zinc-400">Original and Magisk-patched images saved in this app. Match by Pixel model and exact firmware build.</p>
+      </div>
+      <Button size="sm" variant="outline" onClick={() => void importFolder()} loading={importing}
+        title="Pick a folder: each Magisk patch in it is saved with the untouched original of the same model and build, read from the images themselves">
+        Import folder
+      </Button>
     </div>
     {error && <Alert variant="warning">{error}</Alert>}
     <div className="flex flex-wrap items-end gap-3 rounded-panel border border-border bg-surface p-4">
@@ -67,14 +157,32 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
         Check model and build
       </Button>
     </div>
+    {flash && <div className="space-y-2 rounded-panel border border-border bg-surface p-4 text-xs" aria-live="polite">
+      <div className="flex items-center gap-2">
+        {flash.state === 'running' && <Spinner label="Flashing" />}
+        <p className="font-medium text-zinc-100">{flash.action === 'root' ? 'Rooting' : 'Unrooting'} {flash.phone}: {flash.step}</p>
+        <Badge variant={flash.state === 'done' ? 'success' : flash.state === 'failed' ? 'danger' : 'info'}>{flash.state}</Badge>
+      </div>
+      <ol className="list-decimal space-y-0.5 pl-5 text-zinc-400">{flash.steps.map(step => <li key={step.at}>{step.text}</li>)}</ol>
+      {flash.error && <Alert variant="warning">{flash.error}</Alert>}
+      {flash.warning && <Alert variant="info">{flash.warning}</Alert>}
+      {flash.state === 'done' && !flash.warning && <p className="text-emerald-400">{flash.action === 'root' ? 'Rooted: su is on the phone.' : 'Unrooted: the phone runs the original image.'}</p>}
+      {flash.state !== 'running' && <Button size="sm" variant="ghost" onClick={() => setFlash(null)}>Close</Button>}
+    </div>}
+    {inBootloader.map(phone => <Alert key={phone.serial} variant="warning">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="flex-1">{phone.serial} is in the bootloader.{phone.pair ? ` This app last wrote ${phone.last_flash?.action === 'root' ? 'the Magisk patch' : 'the original'} for ${phone.pair.model} ${phone.pair.build_id} to it.` : ' This app has not flashed it, so it can\'t restore it.'}</span>
+        {phone.can_restore && <Button size="sm" variant="outline" onClick={() => void restore(phone)} disabled={flash?.state === 'running'}>Flash the original back</Button>}
+      </div>
+    </Alert>)}
     {match && <div className="space-y-2 rounded-panel border border-border p-4 text-xs text-zinc-300" aria-live="polite">
       <p className="font-medium">{match.device.product || 'Unknown Pixel'} · {match.device.build_id || 'Unknown build'} · Android {match.device.android_version || 'unknown'}</p>
       <p>{match.reason}</p>
-      <p className="text-zinc-500">Slot: {match.device.slot || 'unknown'} · Bootloader: {match.device.flash_locked === '0' ? 'unlocked' : match.device.flash_locked === '1' ? 'locked' : 'unknown'}</p>
+      <p className="text-zinc-500">Slot: {match.device.slot || 'unknown'} · Bootloader: {match.device.flash_locked === '0' ? 'unlocked' : match.device.flash_locked === '1' ? 'locked' : 'unknown'} · {match.magisk_root ? 'Rooted (su found)' : 'Not rooted'}{match.usb ? '' : ' · Not on USB'}</p>
     </div>}
-    <Alert variant="info">Matching checks compatibility only. Imported patches have not been verified against their original phone. Flashing is not enabled in this library.</Alert>
+    <Alert variant="info">Root and Unroot appear on a pair after Check model and build finds it matches the phone, with an unlocked bootloader, on USB. Only that pair's partition on the phone's active slot is written; data and accounts stay.</Alert>
     {!pairs && !error && <Spinner label="Checking saved images" />}
-    {pairs?.length === 0 && <EmptyState title="No Pixel image pairs yet" description="Import original and patched image pairs into this runtime with the Pixel image import script." />}
+    {pairs?.length === 0 && <EmptyState title="No Pixel image pairs yet" description="Use Import folder and pick a folder holding the original images and their Magisk patches. Each image's model and build are read from the image itself." />}
     {pairs && pairs.length > 0 && <p className="text-xs text-zinc-500">{pairs.length} image pairs · Pixel 6, 6 Pro, 7, 7 Pro and 8 Pro supported</p>}
     {pairs?.map(pair => <div key={pair.id} className="space-y-3 rounded-panel border border-border bg-surface p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -83,7 +191,20 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
         <Badge>{pair.partition}</Badge>
         <Badge variant={pair.integrity_ok ? 'success' : 'danger'}>{pair.integrity_ok ? 'Checksums verified' : 'Missing or changed image'}</Badge>
         {match?.matching_ids.includes(pair.id) && <Badge variant="info">Model and build match</Badge>}
+        {pair.firmware_read && <Badge variant="success">Model and build read from the image</Badge>}
+        {pair.made_on?.includes(serial) && <Badge variant="info">Patch made on this phone</Badge>}
       </div>
+      {match && match.serial === serial && match.matching_ids.includes(pair.id) && <div className="flex flex-wrap gap-2">
+        {/* One action, by what the phone is now: Root when it has no su, Unroot when it has. */}
+        {match.magisk_root
+          ? <Button size="sm" variant="outline" onClick={() => void startFlash(pair, 'unroot')} disabled={!match.flashing_available || !match.usb || flash?.state === 'running'}
+            title="The phone is rooted: write the untouched original back">Unroot</Button>
+          : <Button size="sm" onClick={() => void startFlash(pair, 'root')} disabled={!match.flashing_available || !match.usb || flash?.state === 'running'}
+            title="The phone is not rooted: write this Magisk patch">Root</Button>}
+        {!match.usb && <span className="text-xs text-amber-400">Connect the phone with a USB cable to flash it.</span>}
+        {!match.bootloader_unlocked && <span className="text-xs text-amber-400">The bootloader is locked; unlocking it wipes the phone, so it is never done here.</span>}
+      </div>}
+      {pair.made_on && pair.made_on.length > 0 && <p className="text-xs text-zinc-400">Patch made on <span className="select-text font-mono">{pair.made_on.join(', ')}</span></p>}
       {(['original', 'patched'] as const).map(kind => <div key={kind} className="min-w-0 text-xs">
         <p className="break-all text-zinc-300">{kind === 'original' ? 'Original' : 'Magisk patch'}: {pair[kind].filename} · {(pair[kind].size / 1024 ** 2).toFixed(0)} MiB</p>
         <p className="mt-1 select-text break-all font-mono text-[10px] text-zinc-500">SHA-256 {pair[kind].sha256}</p>

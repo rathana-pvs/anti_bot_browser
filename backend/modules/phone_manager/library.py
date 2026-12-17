@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from backend.config import DATA_DIR
 
@@ -185,6 +185,71 @@ def get(backup_id: str) -> dict[str, Any] | None:
 
 def archive_path(backup: dict[str, Any]) -> Path:
     return LIBRARY_DIR / f"{backup['id']}.tar.gz"
+
+
+def _export_name(backup: dict[str, Any]) -> str:
+    """The backup's own file name, without any folder part; its ID when it has none."""
+    name = Path(str(backup.get("filename") or "")).name.strip()
+    if not name or name in (".", "..") or any(ord(char) < 32 for char in name):
+        name = f"{backup['id']}.tar.gz"
+    # The identity in the name tells the exported files apart outside the app.
+    uid = backup.get("identity_uid")
+    return f"{uid}-{name}" if uid and str(uid).isdigit() and not name.startswith(str(uid)) else name
+
+
+_COPY_CHUNK = 4 * 1024 * 1024
+
+
+def check_export_folder(folder: Path) -> None:
+    if not folder.is_absolute() or not folder.is_dir():
+        raise ValueError("Choose a folder that exists on this computer.")
+
+
+def export_backups(backup_ids: list[str], folder: Path,
+                   progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, list]:
+    """Copies the backups' archives into `folder`, never over an existing file ("name (2).tar.gz").
+    Returns {exported: [{id, path}], missing: [id]}. The library itself is left as it is.
+    `progress` hears {done, total, current, bytes_done, bytes_total} as the copy goes on. A file
+    copied only in part is removed, so the folder never holds a broken archive."""
+    check_export_folder(folder)
+    report = progress or (lambda _state: None)
+    found = []
+    missing = []
+    for backup_id in dict.fromkeys(backup_ids):
+        backup = get(backup_id)
+        source = archive_path(backup) if backup else None
+        if source and source.is_file():
+            found.append((backup, source, source.stat().st_size))
+        else:
+            missing.append(backup_id)
+    state = {"done": 0, "total": len(found), "current": None, "bytes_done": 0,
+             "bytes_total": sum(size for _, _, size in found)}
+    report(dict(state))
+    exported = []
+    for backup, source, _size in found:
+        name = _export_name(backup)
+        stem, suffix = (name[:-7], ".tar.gz") if name.endswith(".tar.gz") else (Path(name).stem, Path(name).suffix)
+        target, count = folder / name, 1
+        while target.exists():
+            count += 1
+            target = folder / f"{stem} ({count}){suffix}"
+        state["current"] = target.name
+        report(dict(state))
+        try:
+            with source.open("rb") as reader, target.open("xb") as writer:
+                while chunk := reader.read(_COPY_CHUNK):
+                    writer.write(chunk)
+                    state["bytes_done"] += len(chunk)
+                    report(dict(state))
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        exported.append({"id": backup["id"], "path": str(target)})
+        state["done"] += 1
+        report(dict(state))
+    state["current"] = None
+    report(dict(state))
+    return {"exported": exported, "missing": missing}
 
 
 def record_restore(entry: dict[str, Any]) -> None:
@@ -415,6 +480,21 @@ def current_holders(phone: str | None = None) -> list[dict[str, Any]]:
             return [dict(row) for row in rows]
         finally:
             db.close()
+
+
+def uids_with_backups(uids: set[str]) -> set[str]:
+    """The UIDs among `uids` that have at least one backup in this library, of any age or kind."""
+    if not uids:
+        return set()
+    with _lock:
+        db = _connect()
+        try:
+            marks = ", ".join("?" * len(uids))
+            rows = db.execute(f"SELECT DISTINCT identity_uid FROM backups WHERE identity_uid IN ({marks})",
+                              tuple(uids)).fetchall()
+        finally:
+            db.close()
+    return {row[0] for row in rows}
 
 
 def phones_by_identity() -> dict[str, set[str]]:

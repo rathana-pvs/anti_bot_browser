@@ -64,6 +64,7 @@ def test_every_verified_user_except_the_owner_is_read_in_turn(env):
     result = run()
     assert env["started"] == [10, 11, 13]
     assert (result["total"], result["done"], result["failed"]) == (3, 3, [])
+    assert result["queue"] == [10, 11, 13]
 
 
 def test_a_busy_phone_is_waited_for_and_problems_do_not_stop_the_rest(env):

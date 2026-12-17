@@ -81,6 +81,13 @@ def phone_busy(serial: str) -> bool:
     return android_devices.job_on(serial) is not None
 
 
+def _wait_message(serial: str) -> str:
+    """Why a post or warming did not get the phone; it stays pending and starts once the phone is free."""
+    if android_devices.phone_rooted(serial):
+        return "ADB on the phone runs as root; the job waits until root is turned off"
+    return "The phone is running another job"
+
+
 def accepts_automation(config: dict) -> bool:
     """Phone accounts are created with automation marked unavailable; posting from the phone now
     works, so that marker alone no longer keeps them out of the queue."""
@@ -96,6 +103,8 @@ def can_take_auto_visit(config: dict) -> bool:
     runtime = config.get("runtime") or {}
     serial = android_devices.canonical_serial(runtime.get("device_serial"))
     if not serial or not is_set_up(config) or phone_busy(serial) or serial in android_live._sessions:
+        return False
+    if android_devices.phone_rooted(serial):  # no Android user is used while ADB runs as root
         return False
     if (android_devices.load_store()["devices"].get(serial) or {}).get("role") == "secondary":
         return False
@@ -230,7 +239,7 @@ async def execute_queue_phone(claim_res: dict) -> dict:
         def back_to_pending(ex):
             ex.update(status="pending", stage="pending", automation_container_owned=False)
         _update(execution_id, lease_id, back_to_pending)
-        return {"success": False, "status": "deferred", "error": "The phone is running another job"}
+        return {"success": False, "status": "deferred", "error": _wait_message(serial)}
 
     kind = "reel" if post.get("type") == "reel" else "photo"
     record = {"profile_id": profile_id, "task": kind, "status": "running", "started_at": now_iso(),
@@ -335,7 +344,7 @@ async def execute_queue_warming(claim_res: dict) -> dict:
         def back_to_pending(ex):
             ex.update(status="pending", stage="pending", automation_container_owned=False)
         _update(execution_id, lease_id, back_to_pending)
-        return {"success": False, "status": "deferred", "error": "The phone is running another job"}
+        return {"success": False, "status": "deferred", "error": _wait_message(serial)}
 
     record = {"profile_id": profile_id, "task": "page_info" if fill_page else "warming", "status": "running", "started_at": now_iso(),
               "ended_at": None, "logs": [], "result": None, "current_stage": "opening", "error": None,

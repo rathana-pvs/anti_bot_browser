@@ -159,6 +159,20 @@ def test_a_read_records_the_identity_and_fills_in_the_accounts_uid(phone, tmp_pa
     assert done["result"]["account_change"] is None
 
 
+def test_a_read_names_an_account_that_has_only_a_stand_in_name(phone, tmp_path, monkeypatch):
+    add_account(tmp_path, "acct11", 11, "u11")
+    config = config_of(tmp_path, "acct11")
+    config["account"] = {android_devices.NAME_FROM_FACEBOOK: True}
+    (tmp_path / "profiles" / "acct11" / "config.json").write_text(json.dumps(config))
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(read_worker(ANN, "Ann Lee")))
+    done = wait_finished(jobs.start_read(USB, 11, client=phone)["id"])
+    assert done["result"]["account_change"] | {"change": "recorded", "name": "Ann Lee", "was": "u11"} == done["result"]["account_change"]
+    config = config_of(tmp_path, "acct11")
+    assert config["name"] == "Ann Lee" and android_devices.NAME_FROM_FACEBOOK not in config["account"]
+    # The phone takes the new name the next time the account opens.
+    assert config.get("android_details_pending") is True
+
+
 def test_reading_a_recreated_user_does_not_change_the_previous_accounts_identity(phone, tmp_path, monkeypatch):
     previous = account_config("acct11", 11, "Alice")["runtime"]
     add_account(tmp_path, "acct11", 11, "Alice", BOB, runtime={**previous, "android_user_serial": 77})

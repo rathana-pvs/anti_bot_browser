@@ -56,6 +56,18 @@ def _reel_composer_shown(lines: list[Line]) -> bool:
     return any(match(lines, prompt) for prompt in REEL_CAPTION_PROMPTS)
 
 
+# The bar over a picker with access to selected media only ("You've allowed access to select media. You can
+# add more", "Manage", "or allow access to all photos & videos."): the grid is open, nothing is asked.
+_SELECTED_MEDIA_BAR = ("allowedaccess", "allphotos", "addmore")
+
+
+def asks_camera_roll(lines: list[Line]) -> bool:
+    """Facebook's camera roll consent is up, in place of the picker's grid. The selected-media bar's
+    "allow access to all photos" offer is not that consent."""
+    asking = [line for line in lines if not any(part in screen.squash(line.text) for part in _SELECTED_MEDIA_BAR)]
+    return bool(match(asking, "Allow access") or match(asking, "Allow Facebook to access"))
+
+
 def comment_waits(kind: str) -> tuple[float, ...]:
     """Seconds before each look for the post: the first from the publish, the rest from the look before."""
     return REEL_COMMENT_WAITS if kind == "reel" else COMMENT_WAITS
@@ -878,7 +890,7 @@ class Flows:
         found, point, lines = await self.wait_for("picker", ["Gallery", "Allow access", "Allow Facebook to access"],
                                                   timeout=15)
         for _ in range(2):  # Facebook's own camera roll consent, first time only; posting needs it
-            if found == "Gallery" and not match(lines, "Allow access"):
+            if found == "Gallery" and not asks_camera_roll(lines):
                 break
             target = match(lines, "Allow", exact=True) or match(lines, "Allow access", exact=True)
             if not target:
@@ -886,7 +898,7 @@ class Flows:
             self.log(event="interruption", kind="camera roll consent", answer="Allow")
             await dev.tap(target)
             found, point, lines = await self.wait_for("picker", ["Gallery", "Allow"], timeout=10)
-        if found != "Gallery" or match(lines, "Allow access"):
+        if found != "Gallery" or asks_camera_roll(lines):
             raise StepFailed(f"picker: still asking for camera roll access; {texts(lines)}")
         return point
 
@@ -910,8 +922,7 @@ class Flows:
             found, point, lines = await self.wait_for("reel picker", anchors, timeout=15, whole=("Gallery", "Recents"))
             if await self._discard_unfinished_reel(lines):
                 continue
-            asking = match(lines, "Allow access") or match(lines, "Allow Facebook to access")
-            if found in ("Gallery", "Recents") and not asking:
+            if found in ("Gallery", "Recents") and not asks_camera_roll(lines):
                 return True
             target = match(lines, "Allow", exact=True) or match(lines, "Allow access", exact=True)
             if not target:

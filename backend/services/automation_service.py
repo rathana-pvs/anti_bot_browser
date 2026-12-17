@@ -75,7 +75,7 @@ from backend.services import container_lifecycle as lifecycle
 from backend.services import network_recovery
 from backend.services.publication_recovery import apply_published_result, recover_completed_publication
 from backend.services.android_devices import ensure_not_android
-from backend.services import android_jobs
+from backend.services import android_devices, android_jobs
 
 # Brain CLI wrapper
 def run_brain_cli(args: list[str]) -> dict:
@@ -1994,6 +1994,9 @@ async def dispatch_pending_queue():
                 if android_jobs.phone_busy(serial) or serial in reservations.setdefault("phones", set()):
                     if not auto_visit:
                         auto_warming.yield_phone_for_post(load_posting_queue(), serial)
+                    continue
+                if android_devices.phone_rooted(serial):
+                    # No post or warming while ADB runs as root: it waits, unclaimed, until root is off.
                     continue
                 phone_slot = "preparer" if standalone_warming else "publisher"
                 if not can_acquire_scheduler_slot(current_q, active_in_memory_scheduler_leases(), phone_slot,

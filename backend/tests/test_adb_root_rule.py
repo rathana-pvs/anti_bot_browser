@@ -80,7 +80,7 @@ def test_a_capture_leaves_users_stopped_when_adb_stays_root(tmp_path):
     fake.set_adb_root = stuck
     origin = capture_op.capture(fake, USB, 11, tmp_path, no_progress)
     assert fake.root and fake.running == set()  # nobody started again while root
-    assert any("left stopped" in warning for warning in origin["warnings"])
+    assert any("still running as root" in warning for warning in origin["warnings"])
     assert not any(call == ("start", 10) or call == ("start", 12) for call in fake.calls)
 
 
@@ -89,4 +89,24 @@ def test_a_capture_on_an_already_rooted_phone_does_not_start_users_afterwards(tm
     fake.root = True
     origin = capture_op.capture(fake, USB, 11, tmp_path, no_progress)
     assert ("root", False) not in fake.calls  # it was root before; left as found
-    assert fake.running == set() and any("left stopped" in warning for warning in origin["warnings"])
+    assert fake.running == set() and any("still running as root" in warning for warning in origin["warnings"])
+
+
+def test_posts_and_warming_wait_in_the_queue_while_the_phone_is_rooted(phone, monkeypatch):
+    from backend.services import android_jobs, queue_eta
+    config = {"runtime": {"kind": "android_user", "device_serial": USB, "android_user_id": 10}}
+    assert queue_eta._phone_rooted(config) is True
+    assert queue_eta._phone_rooted({"runtime": {}}) is False  # a PC account never waits for root
+    assert android_jobs._wait_message(USB).startswith("ADB on the phone runs as root")
+    # Auto warming does not pick an account on a rooted phone.
+    monkeypatch.setattr("backend.services.android_setup.is_set_up", lambda config: True)
+    assert android_jobs.can_take_auto_visit(config) is False
+
+
+def test_the_root_state_is_remembered_for_a_few_seconds(phone, monkeypatch):
+    assert android_devices.phone_rooted(USB) is True
+    phone.root = False
+    assert android_devices.phone_rooted(USB) is True  # remembered
+    clock = android_devices.time.monotonic() + android_devices._ROOT_CACHE_S + 1
+    monkeypatch.setattr(android_devices.time, "monotonic", lambda: clock)
+    assert android_devices.phone_rooted(USB) is False

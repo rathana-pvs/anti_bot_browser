@@ -63,6 +63,8 @@ class FilesPhone(FakePhone):
         self.fail_extract = 0          # the next N payload extractions fail
         self.corrupt_after_extract = 0  # the next N extractions write a wrong byte
         self.installed = {10, 11, 12}
+        self.facebook_on_phone = True
+        self.setup_done = {10, 11, 12}
 
     @staticmethod
     def _user(path: str) -> int:
@@ -70,6 +72,21 @@ class FilesPhone(FakePhone):
 
     def package_installed(self, serial, user_id, package):
         return user_id in self.installed
+
+    def package_on_phone(self, serial, package):
+        return self.facebook_on_phone
+
+    def install_existing(self, serial, user_id, package):
+        self.calls.append(("install_existing", user_id))
+        self.installed.add(user_id)
+
+    def setting(self, serial, namespace, key, user_id=None):
+        return "1" if key == "user_setup_complete" and user_id in self.setup_done else None
+
+    def put_setting(self, serial, namespace, key, value, user_id=None):
+        self.calls.append(("put_setting", key, value, user_id))
+        if key == "user_setup_complete" and value == "1":
+            self.setup_done.add(user_id)
 
     def pull(self, serial, remote, local, timeout=180):
         assert self.root
@@ -87,8 +104,9 @@ class FilesPhone(FakePhone):
             user = int(command[command.index("--user") + 1])
             return f"package:{PACKAGE} uid:{user * 100000 + 10123}"
         if command[:2] == ("stat", "-c"):
+            assert len(command) == 4, f"stat got its format split apart: {command}"
             uid = self._user(command[-1]) * 100000 + 10123
-            return f"{uid} {uid}"
+            return command[2].replace("%u", str(uid)).replace("%g", str(uid))
         if command[:2] == ("ls", "-Zd"):
             return f"{CONTEXT} {command[-1]}"
         if command[0] == "sh":  # only the script after -c runs
@@ -250,13 +268,14 @@ def test_rolling_back_a_user_that_had_no_data_empties_it_again(tmp_path):
     assert phone.fs[11] == {}
 
 
-def test_a_recreated_user_or_one_without_facebook_is_refused(tmp_path):
+def test_a_recreated_user_or_a_phone_without_facebook_is_refused(tmp_path):
     with pytest.raises(restore_op.RestoreFailed, match="created again"):
         run_restore(FilesPhone(), tmp_path, hybrid_archive(NEW), expected_user_serial=999)
     phone = FilesPhone()
-    phone.installed = {10, 12}
-    with pytest.raises(restore_op.RestoreFailed, match="not installed"):
+    phone.installed, phone.facebook_on_phone = {10, 12}, False
+    with pytest.raises(restore_op.RestoreFailed, match="not on this phone at all"):
         run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert not any(call[0] == "install_existing" for call in phone.calls)
     with pytest.raises(restore_op.RestoreFailed, match="main user"):
         run_restore(FilesPhone(), tmp_path, hybrid_archive(NEW), user_id=0)
 
@@ -377,6 +396,96 @@ def test_restoring_another_identity_needs_confirmation_then_unlinks_and_holds_th
     assert archive_files(library.archive_path(before[0])) == OLD
     assert android_devices.job_on(USB) is None
     assert library.restores_for_phone(USB)[0]["detached_profile_id"] == "acct11"
+
+
+BOB_UID = "61500000002"
+BOB_FILES = {**NEW, "shared_prefs/authentication.xml": f'<map><string name="uid">{BOB_UID}</string></map>'.encode(),
+             f"shared_prefs/logged_in_{BOB_UID}.xml": b'<map><string name="name">Bob Chan</string></map>'}
+
+
+def proxy_pool(tmp_path, monkeypatch, holders):
+    from backend.services import proxy_service
+    pool = tmp_path / "proxy_pool.json"
+    pool.write_text(json.dumps([{"id": proxy_id, "host": f"10.0.0.{index}", "port": 1080, "type": "socks5",
+                                 "profile_ids": ids, "profile_id": ids[0] if ids else None, "assigned": bool(ids)}
+                                for index, (proxy_id, ids) in enumerate(holders.items(), 1)]))
+    monkeypatch.setattr(proxy_service, "PROXY_POOL_FILE", pool)
+    return lambda: {entry["id"]: proxy_service.holders(entry) for entry in json.loads(pool.read_text())}
+
+
+def test_restoring_another_identity_can_make_its_account_on_the_same_user(phone, tmp_path, monkeypatch):
+    held = proxy_pool(tmp_path, monkeypatch, {"p1": ["acct11"], "p2": []})
+    backup = own_backup(tmp_path, BOB_FILES)
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED, snapshot=SNAPSHOT)))
+    job = jobs.start_restore(USB, 11, "phone_manager", backup["id"], replace_account=True,
+                             new_account={"name": "", "proxy": "keep"}, client=phone)
+    done = wait_finished(job["id"])
+    assert done["state"] == "succeeded" and done["result"]["detached_profile_id"] == "acct11"
+    new_id = done["result"]["created_profile_id"]
+    assert new_id and done["result"]["created_profile_name"] == "Bob Chan" and done["result"]["create_error"] is None
+    # The new account is Bob, on the same user, with the proxy the old account had.
+    assert jobs.linked_account(USB, 11, 111)["profile_id"] == new_id
+    config = config_of(tmp_path, new_id)
+    assert config["account"]["facebook_uid"] == BOB_UID and config["network"]["proxy_id"] == "p1"
+    assert held() == {"p1": [new_id], "p2": []}
+    assert config_of(tmp_path, "acct11")["network"]["mode"] == "direct"
+
+
+def test_a_new_account_after_a_restore_takes_a_fresh_proxy_and_the_name_given(phone, tmp_path, monkeypatch):
+    held = proxy_pool(tmp_path, monkeypatch, {"p1": ["acct11"], "p2": []})
+    backup = own_backup(tmp_path, BOB_FILES)
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result=RESTORED, snapshot=SNAPSHOT)))
+    done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], replace_account=True,
+                                            new_account={"name": "Shop 2", "proxy": "fresh"}, client=phone)["id"])
+    new_id = done["result"]["created_profile_id"]
+    assert config_of(tmp_path, new_id)["name"] == "Shop 2"
+    assert held() == {"p1": ["acct11"], "p2": [new_id]}
+
+
+def test_no_account_is_made_for_an_identity_that_already_is_an_account(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, ALICE_FILES)
+    restored = {**RESTORED["restored"], "user_id": 10, "user_serial": 110}
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(result={**RESTORED, "restored": restored})))
+    # Alice is acct11 on user 11 of this very phone, so the phone refuses her a second time first.
+    with pytest.raises(jobs.AdmissionRefused, match="already on u11"):
+        jobs.start_restore(USB, 10, "phone_manager", backup["id"], new_account={"name": ""}, client=phone)
+    with pytest.raises(jobs.AdmissionRefused, match="no replaced account"):
+        jobs.start_restore(USB, 10, "phone_manager", own_backup(tmp_path, BOB_FILES, job_id="c2")["id"],
+                           new_account={"proxy": "keep"}, client=phone)
+    assert maintenance_jobs.jobs() == []
+
+
+def test_an_identity_already_on_another_user_of_the_phone_is_refused(phone, tmp_path, monkeypatch):
+    from backend.modules.phone_manager import restore_many
+    # The phone showed Bob on user 10; restoring Bob into user 11 would put him on the phone twice.
+    library.observe(USB, 10, 110, BOB_UID, "Bob Chan", library.READ)
+    backup = own_backup(tmp_path, BOB_FILES)
+    preview = jobs.restore_preview(USB, 11, "phone_manager", backup["id"])
+    assert preview["on_other_user"] == {"user_id": 10, "user_name": "u10"} and "already on u10" in preview["duplicate_refusal"]
+    with pytest.raises(jobs.AdmissionRefused, match="already on u10"):
+        jobs.start_restore(USB, 11, "phone_manager", backup["id"], replace_account=True, client=phone)
+    with pytest.raises(jobs.AdmissionRefused, match="already on u10"):
+        restore_many.start(USB, [{"backup_id": backup["id"], "user_id": 11, "user_serial": 111, "replace_account": True}])
+    assert maintenance_jobs.jobs() == []
+    # Into the user that holds him, it is a plain restore; and a run that overwrites user 10 frees him.
+    assert jobs.restore_preview(USB, 10, "phone_manager", backup["id"])["on_other_user"] is None
+    assert jobs.holder_on_phone(USB, BOB_UID, 11, skip=frozenset({10})) is None
+
+
+def test_the_same_identity_twice_in_one_run_is_refused(phone, tmp_path):
+    from backend.modules.phone_manager import restore_many
+    first = own_backup(tmp_path, BOB_FILES, job_id="c1")
+    second = own_backup(tmp_path, {**BOB_FILES, "databases/other": b"x"}, job_id="c2")
+    with pytest.raises(jobs.AdmissionRefused, match="same Facebook account"):
+        restore_many.start(USB, [{"backup_id": first["id"], "user_id": 10, "user_serial": 110},
+                                 {"backup_id": second["id"], "user_id": 11, "user_serial": 111}])
+
+
+def test_a_linked_account_counts_as_holding_its_identity(phone, tmp_path):
+    # acct11 on user 11 is Alice, with no observation recorded: Alice still can't go onto user 10.
+    backup = own_backup(tmp_path, ALICE_FILES)
+    with pytest.raises(jobs.AdmissionRefused, match="already on u11"):
+        jobs.start_restore(USB, 10, "phone_manager", backup["id"], client=phone)
 
 
 def test_restoring_the_accounts_own_backup_keeps_it_linked(phone, tmp_path, monkeypatch):
@@ -537,3 +646,16 @@ def test_after_a_restart_a_finished_restore_is_settled(phone, tmp_path, monkeypa
     phone_reservations.reconcile()
     assert jobs.reconcile() == []
     assert maintenance_jobs.get(job["id"])["state"] == "succeeded" and android_devices.job_on(USB) is None
+
+
+def test_a_user_without_facebook_or_setup_is_readied_then_restored(tmp_path):
+    phone = FilesPhone(files={})
+    phone.installed.discard(11)
+    phone.setup_done.discard(11)
+    _, restored = run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert phone.fs[11] == NEW
+    assert ("install_existing", 11) in phone.calls
+    assert ("put_setting", "user_setup_complete", "1", 11) in phone.calls
+    # Set up and installed before anything is written.
+    first_write = next(index for index, call in enumerate(phone.calls) if call[0] == "push")
+    assert phone.calls.index(("install_existing", 11)) < first_write

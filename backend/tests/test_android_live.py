@@ -220,3 +220,55 @@ def test_stream_start_wakes_the_phone_first():
     with pytest.raises(android_live.LiveViewError):
         asyncio.run(android_live.LiveSession("PHONE", SimpleNamespace(wake_screen=wake_screen)).start())
     assert woken == ["PHONE"]
+
+
+def _clipboard_session(*replies):
+    """A session whose phone answers each clipboard read with the next reply (an exception is raised)."""
+    replies = list(replies)
+
+    def foreground_clipboard(serial):
+        reply = replies.pop(0) if len(replies) > 1 else replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    return SimpleNamespace(serial="PHONE", client=SimpleNamespace(foreground_clipboard=foreground_clipboard))
+
+
+def test_copy_from_phone_reads_the_clipboard_of_the_user_on_screen():
+    seen = {}
+    session = _clipboard_session((12, "copied on the phone"))
+    assert asyncio.run(devices._phone_clipboard(session, seen)) == {"type": "clipboard", "text": "copied on the phone"}
+    assert seen["last"] == (12, "copied on the phone")  # the watcher does not send it a second time
+    assert asyncio.run(devices._phone_clipboard(_clipboard_session((12, None))))["text"] is None
+    refused = _clipboard_session(ValueError("The phone refused to read its clipboard"))
+    assert asyncio.run(devices._phone_clipboard(refused)) == {
+        "type": "clipboard", "text": None, "message": "The phone refused to read its clipboard"}
+
+
+def test_copy_from_phone_never_reads_while_adb_runs_as_root():
+    reply = asyncio.run(devices._phone_clipboard(_clipboard_session(None)))
+    assert reply == {"type": "clipboard", "text": None, "message": devices.android_devices.ROOT_MESSAGE}
+
+
+def test_only_a_new_copy_on_the_phone_reaches_the_pc(monkeypatch):
+    monkeypatch.setattr(devices, "CLIPBOARD_POLL_S", 0)
+    sent = []
+
+    class Socket:
+        async def send_json(self, message):
+            sent.append(message)
+            if len(sent) == 2:
+                raise WebSocketDisconnect()
+    session = _clipboard_session(
+        (12, "already there"),       # opening the viewer: remembered, not sent
+        (12, "already there"),
+        AdbError("slow phone"),      # skipped
+        (12, "new copy"),            # sent
+        (13, "other user's text"),   # another user came on screen: remembered
+        None,                        # ADB root: nothing read
+        (13, "other user's text"),
+        (13, "second copy"))         # sent
+    with pytest.raises(WebSocketDisconnect):
+        asyncio.run(devices._watch_clipboard(Socket(), session, {}))
+    assert sent == [{"type": "clipboard", "text": "new copy", "auto": True},
+                    {"type": "clipboard", "text": "second copy", "auto": True}]

@@ -1,5 +1,6 @@
 """Pixel images must match live stock firmware exactly and retain their bytes privately."""
 import struct
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -59,6 +60,9 @@ class Phone:
         self.commands.append(command)
         return self.output
 
+    def root_signs(self, serial):
+        return {"rooted": False, "reasons": []}
+
 
 def test_import_copies_and_deduplicates_without_depending_on_source(images):
     first = pair(images)
@@ -77,7 +81,8 @@ def test_match_reads_live_firmware_and_does_not_flash(images):
     phone = Phone()
     result = pixel_images.match_device(SERIAL, phone)
     assert result["matching_ids"] == [saved["id"]]
-    assert not result["flashing_available"]
+    # A match only reads: it says flashing is possible (matching pair, unlocked) but writes nothing.
+    assert result["flashing_available"]
     assert result["bootloader_unlocked"]
     assert len(phone.commands) == 1 and "getprop ro.build.id" in phone.commands[0]
     assert phone_reservations.holder(SERIAL) is None
@@ -153,3 +158,82 @@ def test_desktop_routes_and_gateway_isolation(images, monkeypatch):
     for method, path in [("GET", "/api/phone-manager/pixel-images"),
                          ("POST", f"/api/phone-manager/phones/{SERIAL}/pixel-images/match")]:
         assert api.request(method, path, headers={GATEWAY_HEADER: "1"}).status_code == 403
+
+
+# --- reading the model and build from the image's own AVB footer ----------------------------------
+
+def avb_image(path, product="cheetah", build=BUILD, partition="init_boot", patched=False):
+    """A boot image with an AVB footer like Google's: a property with the build fingerprint and a
+    hash descriptor whose digest matches the image, unless Magisk 'patched' it afterwards."""
+    import hashlib
+    body = bytearray(8192)
+    body[:8] = b"ANDROID!"
+    struct.pack_into("<II", body, 8, 0 if partition == "init_boot" else 64, 64)
+    struct.pack_into("<I", body, 40, 4)
+    salt = b"\x01" * 32
+    digest = hashlib.sha256(salt + bytes(body)).digest()
+    if patched:
+        body[100] = 0x4d  # the patch changes the bytes but keeps the footer
+    name = partition.encode()
+    hash_body = (struct.pack(">Q", len(body)) + b"sha256".ljust(32, b"\0")
+                 + struct.pack(">IIII", len(name), len(salt), len(digest), 0) + b"\0" * 60 + name + salt + digest)
+    hash_body += b"\0" * (-len(hash_body) % 8)
+    key = f"com.android.build.{partition}.fingerprint".encode()
+    value = f"google/{product}/{product}:17/{build}/123:user/release-keys".encode()
+    prop_body = struct.pack(">QQ", len(key), len(value)) + key + b"\0" + value + b"\0"
+    prop_body += b"\0" * (-len(prop_body) % 8)
+    descriptors = (struct.pack(">QQ", 0, len(prop_body)) + prop_body
+                   + struct.pack(">QQ", 2, len(hash_body)) + hash_body)
+    header = bytearray(256)
+    header[:4] = b"AVB0"
+    struct.pack_into(">QQ", header, 12, 0, len(descriptors))
+    struct.pack_into(">QQ", header, 96, 0, len(descriptors))
+    vbmeta = bytes(header) + descriptors
+    footer = bytearray(64)
+    footer[:4] = b"AVBf"
+    struct.pack_into(">QQQ", footer, 12, len(body), len(body), len(vbmeta))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(body) + vbmeta + bytes(footer))
+    return path
+
+
+def test_the_footer_tells_model_build_partition_and_whether_it_is_untouched(images):
+    original = pixel_images.read_firmware(avb_image(images / "o.img"))
+    assert (original["product"], original["build_id"], original["partition"], original["stock"]) == \
+        ("cheetah", BUILD, "init_boot", True)
+    assert pixel_images.read_firmware(avb_image(images / "p.img", patched=True))["stock"] is False
+    assert pixel_images.read_firmware(image(images / "plain.img")) is None
+
+
+def test_import_reads_the_model_and_refuses_what_disagrees(images):
+    original, patched = avb_image(images / "o.img"), avb_image(images / "p.img", patched=True)
+    row = pixel_images.import_pair(original=str(original), patched=str(patched), made_on="2B141FDH30094C")
+    assert (row["product"], row["build_id"], row["firmware_read"], row["made_on"]) == \
+        ("cheetah", BUILD, True, ["2B141FDH30094C"])
+    with pytest.raises(pixel_images.ImageError, match="model cheetah, not husky"):
+        pixel_images.import_pair("husky", original=str(original), patched=str(patched))
+    other = avb_image(images / "other.img", build="CP3A.261005.002.A1", patched=True)
+    with pytest.raises(pixel_images.ImageError, match="not from this original"):
+        pixel_images.import_pair(original=str(original), patched=str(other))
+    with pytest.raises(pixel_images.ImageError, match="not an untouched factory image"):
+        pixel_images.import_pair(original=str(patched), patched=str(patched))
+    with pytest.raises(pixel_images.ImageError, match="not a Magisk patch"):
+        pixel_images.import_pair(original=str(original), patched=str(avb_image(images / "copy.img")))
+
+
+def test_a_folder_is_imported_by_what_the_images_say_not_their_names(images):
+    root = images / "archive"
+    avb_image(root / "7pro" / "original" / "init_boot.img")
+    avb_image(root / "7pro" / "original" / "boot.img", partition="boot")  # no patch for it: just an original
+    for serial in ("2B141FDH30094C", "28251FDH300HW2"):  # the same patch, made on two phones
+        avb_image(root / "7pro" / "patched" / serial / "magisk_patched.img", patched=True)
+    avb_image(root / "lonely" / "patched.img", build="CP3A.261005.002.A1", patched=True)
+    image(root / "unknown.img")
+    result = pixel_images.import_folder(root)
+    assert len(result["imported"]) == 1 and result["originals"] == 2
+    assert sorted(pixel_images.listing()[0]["made_on"]) == ["28251FDH300HW2", "2B141FDH30094C"]
+    assert sorted(item["file"] for item in result["skipped"]) == ["lonely/patched.img", "unknown.img"]
+    again = pixel_images.import_folder(root)
+    assert not again["imported"] and len(again["already"]) == 1
+    with pytest.raises(pixel_images.ImageError):
+        pixel_images.import_folder(Path("relative"))

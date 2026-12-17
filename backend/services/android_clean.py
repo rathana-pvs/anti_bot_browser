@@ -56,11 +56,10 @@ def _account(profile_id: str) -> tuple[int, str]:
     return user_id, runtime["device_serial"]
 
 
-def _user_gone(client: AdbClient, serial: str, user_id: int, profile_id: str) -> str | None:
-    """Why this account's Android user is no longer on the phone, or None while it is."""
+def _user_gone(client: AdbClient, serial: str, user_id: int, expected: int | None) -> str | None:
+    """Why this Android user (serial `expected`) is no longer on the phone, or None while it is."""
     if user_id not in {user.user_id for user in client.users(serial)}:
         return "The Android user is no longer on the phone"
-    expected = (android_devices.read_profile_runtime(profile_id) or {}).get("android_user_serial")
     actual = client.user_serials(serial).get(user_id)
     if expected is not None and actual is not None and expected != actual:
         # A recreated user reused the id: wiping it would wipe someone else's account.
@@ -92,6 +91,16 @@ def _delete_media(client: AdbClient, serial: str, user_id: int) -> int:
     if "Error while accessing provider" in left or "Exception" in left:
         raise AdbError("The phone's gallery could not be read to check that its files were deleted.")
     return count_rows(left)
+
+
+def _record_cleaned(serial: str, user_id: int, user_serial: int | None) -> None:
+    """Phone Manager's last reading of the user named who was logged in; after a clean nobody is, so
+    the phone's lists stop showing that identity. Best effort: a failure only leaves the old reading."""
+    try:
+        from backend.modules.phone_manager import library as phone_library
+        phone_library.observe(android_devices.canonical_serial(serial), user_id, user_serial, None, None, "cleaned")
+    except Exception as exc:
+        print(f"[Android] Could not record that user {user_id} was cleaned: {exc}")
 
 
 def _forget_account(profile_id: str) -> None:
@@ -164,39 +173,98 @@ def start(profile_id: str, client: AdbClient | None = None, background: bool = T
     return progress(profile_id)
 
 
-def _wipe(profile_id: str, user_id: int, serial: str, client: AdbClient) -> tuple[list[str], int]:
-    """Clears every app and the gallery in the user. Hold `phone_lock`."""
-    started = False
+def _wipe(client: AdbClient, serial: str, user_id: int, step) -> tuple[list[str], int]:
+    """Clears every app and the gallery in the user. Hold `phone_lock`. `step(key, status, detail)`
+    hears each step; an ADB failure is raised as StepFailed naming the step it stopped."""
+    started, current = False, "start_user"
     try:
         # A stopped user has no gallery to delete from and may not clear cleanly, so start it,
         # and stop it again afterwards unless it is on screen.
-        _set(profile_id, "start_user", "running")
+        step(current, "running", None)
         started = android_ownership._ensure_running(client, serial, user_id)
-        _set(profile_id, "start_user", "passed", None if started else "Already running")
-        _set(profile_id, "apps", "running", "Finding apps")
+        step(current, "passed", None if started else "Already running")
+        current = "apps"
+        step(current, "running", "Finding apps")
         packages = _packages(client, serial, user_id)
         failed = []
         for index, package in enumerate(packages, 1):
-            _set(profile_id, "apps", "running", f"{app_name(package)} ({index} of {len(packages)})")
+            step(current, "running", f"{app_name(package)} ({index} of {len(packages)})")
             if not _clear_app(client, serial, user_id, package):
                 failed.append(app_name(package))
         if failed:
-            raise AdbError(f"The phone did not clear {', '.join(failed)}. The account was kept; try Clean again.")
-        _set(profile_id, "apps", "passed", ", ".join(app_name(package) for package in packages) or "No apps")
-        _set(profile_id, "gallery", "running")
+            raise AdbError(f"The phone did not clear {', '.join(failed)}. Nothing on this PC was changed; try Clean again.")
+        step(current, "passed", ", ".join(app_name(package) for package in packages) or "No apps")
+        current = "gallery"
+        step(current, "running", None)
         media_left = _delete_media(client, serial, user_id)
-        _set(profile_id, "gallery", "passed", f"{media_left} file{'' if media_left == 1 else 's'} stayed on the phone"
+        step(current, "passed", f"{media_left} file{'' if media_left == 1 else 's'} stayed on the phone"
              if media_left else None)
         return packages, media_left
     except AdbError as exc:
-        running = next(step["key"] for step in progress(profile_id)["steps"] if step["status"] == "running")
-        raise StepFailed(running, str(exc)) from exc
+        raise StepFailed(current, str(exc)) from exc
     finally:
         if started and client.current_user(serial) != user_id:
             try:
                 client.stop_user(serial, user_id)
             except AdbError:
                 pass
+
+
+def _after_wipe(serial: str, user_id: int, user_serial: int | None, profile_id: str | None) -> None:
+    """What follows a wipe on this PC: the user is recorded as empty and its account (if any) is
+    deleted, freeing its proxy. Page Manager keeps the identity as an admin of its Pages, now shown
+    as backup only, so a restore can bring the account back without signing in."""
+    _record_cleaned(serial, user_id, user_serial)
+    if profile_id:
+        _forget_account(profile_id)
+    # The scan would otherwise show the companion's old account and proxy, saved before.
+    android_devices.forget_saved_agent(serial, user_id)
+
+
+def _rescan(serial: str) -> None:
+    try:
+        android_devices.scan_device(serial)
+    except (AdbError, ValueError, DeviceNotFound):
+        pass  # The next scan shows the user as empty.
+
+
+def account_on_user(serial: str, user_id: int, user_serial: int | None) -> dict | None:
+    """The account on this PC that lives on this Android user ({profile_id, name, runtime}), or None."""
+    return next((link for link in android_devices.linked_profiles()
+                 if android_devices.matches_user(link["runtime"], serial, user_id, user_serial)), None)
+
+
+def clean_user(serial: str, user_id: int, user_serial: int, client: AdbClient | None = None) -> dict:
+    """Cleans one Android user, whether or not an account on this PC lives on it; runs to the end
+    before returning. The user's apps and gallery are wiped. When it has an account here, that
+    account is deleted and its proxy freed, as Clean does for one account. Restoring a backup into
+    the user later brings the login back, and Set up account makes its account again without signing in.
+
+    Raises PhoneBusy (also while ADB is root) or PhoneSwitching when the phone can't be used now,
+    so the caller can wait and try again; ValueError or StepFailed when this user can't be cleaned."""
+    serial = android_devices.canonical_serial(serial)
+    user_id = int(user_id)
+    if user_id == CONTROL_USER_ID:
+        raise ValueError("The phone owner (user 0) is the control user and is never cleaned.")
+    if user_serial is None:
+        raise ValueError("Scan the phone again to verify this Android user before cleaning it.")
+    account = account_on_user(serial, user_id, user_serial)
+    profile_id = account and account["profile_id"]
+    if profile_id and profile_id in android_setup._running:
+        raise ValueError("This account's setup is running. Wait for it to finish, then clean it.")
+    if android_devices.job_on(serial) is not None:
+        raise android_devices.PhoneBusy(android_devices.busy_message(serial))
+    client = client or _client()
+    android_ownership.ensure_primary(serial, client)
+    with android_devices.phone_lock(serial):
+        gone = _user_gone(client, serial, user_id, user_serial)
+        if gone:
+            raise ValueError(f"{gone}. Scan the phone again.")
+        packages, media_left = _wipe(client, serial, user_id, lambda key, status, detail: None)
+    _after_wipe(serial, user_id, user_serial, profile_id)
+    _rescan(serial)
+    return {"cleared_apps": packages, "media_left": media_left,
+            "account": account and {"profile_id": profile_id, "name": account.get("name")}}
 
 
 class StepFailed(Exception):
@@ -207,10 +275,14 @@ class StepFailed(Exception):
 
 def _run(profile_id: str, user_id: int, serial: str, client: AdbClient) -> None:
     key = STEPS[0][0]
+    user_serial = (android_devices.read_profile_runtime(profile_id) or {}).get("android_user_serial")
+
+    def step(name: str, status: str, detail: str | None) -> None:
+        _set(profile_id, name, status, detail)
     try:
         with android_devices.phone_lock(serial):
             _set(profile_id, key, "running")
-            gone = _user_gone(client, serial, user_id, profile_id)
+            gone = _user_gone(client, serial, user_id, user_serial)
             _set(profile_id, key, "passed", gone)
             packages, media_left = [], 0
             if gone:
@@ -218,17 +290,14 @@ def _run(profile_id: str, user_id: int, serial: str, client: AdbClient) -> None:
                 for key in ("start_user", "apps", "gallery"):
                     _set(profile_id, key, "passed", "Skipped")
             else:
-                packages, media_left = _wipe(profile_id, user_id, serial, client)
+                packages, media_left = _wipe(client, serial, user_id, step)
         key = "forget"
         _set(profile_id, key, "running")
-        _forget_account(profile_id)
-        if not gone:
-            # The scan would otherwise show the companion's old account and proxy, saved before.
-            android_devices.forget_saved_agent(serial, user_id)
-        try:
-            android_devices.scan_device(serial)
-        except (AdbError, ValueError, DeviceNotFound):
-            pass  # The next scan shows the user as empty.
+        if gone:
+            _forget_account(profile_id)
+        else:
+            _after_wipe(serial, user_id, user_serial, profile_id)
+        _rescan(serial)
         _set(profile_id, key, "passed")
         _finish(profile_id, state="done", result={"cleared_apps": packages, "media_left": media_left})
     except Exception as exc:  # Every failure ends the run with its reason on the step.

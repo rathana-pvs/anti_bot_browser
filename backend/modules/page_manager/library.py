@@ -1,6 +1,7 @@
 """Page Manager's records: Facebook Pages and the identities (UIDs) that are their admins.
 
-A Page is known by its numeric Page ID. An admin is a Facebook identity, by UID, not an account:
+A Page is known by its numeric Page ID. A Page whose ID is not known yet (its link was never added)
+has a local ID, `unlinked-…`, until it is: then it moves to the real ID (`pages.change_link`). An admin is a Facebook identity, by UID, not an account:
 the identity may be an active account (PC or phone), only a backup, or neither. Where each admin
 is right now is worked out when the Pages are read (see `pages`), never stored here.
 
@@ -13,6 +14,7 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -21,6 +23,9 @@ from backend.config import DATA_DIR
 
 LIBRARY_DIR = DATA_DIR / "page_manager"
 ID_RE = re.compile(r"[0-9]{5,30}")
+# The ID of a Page saved before its Facebook ID is known.
+LOCAL_PREFIX = "unlinked-"
+LOCAL_ID_RE = re.compile(LOCAL_PREFIX + r"[0-9a-f]{12}")
 # How a Page or an admin became known: entered by hand, because an account works as the Page, or
 # because a warming visit saw the account switched into the Page.
 MANUAL, ACCOUNT, SEEN = "manual", "account", "seen"
@@ -74,6 +79,15 @@ def _connect() -> sqlite3.Connection:
             db.executescript(script)
             db.execute(f"PRAGMA user_version = {number}")
     return db
+
+
+def is_local(page_id: str | None) -> bool:
+    """Whether this is the local ID of a Page whose Facebook ID is not known yet."""
+    return isinstance(page_id, str) and LOCAL_ID_RE.fullmatch(page_id) is not None
+
+
+def new_local_id() -> str:
+    return f"{LOCAL_PREFIX}{uuid.uuid4().hex[:12]}"
 
 
 def parse_page_id(value: str) -> str:
@@ -136,7 +150,11 @@ def create_page(page_id: str, name: str, *, username: str | None = None, categor
                 group_name: str | None = None, notes: str = "", tags: list | None = None,
                 followers: int | None = None, followers_seen_at: str | None = None,
                 source: str = MANUAL) -> dict[str, Any]:
-    record = {"source": source if source in (MANUAL, SEEN) else MANUAL, "page_id": parse_page_id(page_id), "name": _text("name", name, required=True),
+    """Adds a Page. Without a page_id (its link is not known yet) it gets a local ID; a local ID given
+    (from a Page export) is kept."""
+    text = (page_id or "").strip()
+    page_id = text if is_local(text) else parse_page_id(text) if text else new_local_id()
+    record = {"source": source if source in (MANUAL, SEEN) else MANUAL, "page_id": page_id, "name": _text("name", name, required=True),
               "username": _text("username", username) or None, "category": _text("category", category) or None,
               "group_name": _text("group_name", group_name) or None, "notes": _text("notes", notes) or "",
               "tags_json": json.dumps(_clean_tags(tags or [])),
@@ -239,6 +257,26 @@ def pages() -> list[dict[str, Any]]:
     return [{**page, "admin_rows": admins.get(page["page_id"], [])} for page in rows]
 
 
+def pages_by_admin(uids: set[str]) -> dict[str, list[dict[str, str]]]:
+    """For each UID given, the Pages it is a current admin of (removed admins left out): {page_id, name}."""
+    wanted = sorted(uid for uid in uids if uid)
+    if not wanted:
+        return {}
+    with _lock:
+        db = _connect()
+        try:
+            marks = ", ".join("?" * len(wanted))
+            rows = db.execute(f"""SELECT a.uid, p.page_id, p.name FROM page_admins a JOIN pages p ON p.page_id = a.page_id
+                                  WHERE a.removed_at IS NULL AND a.uid IN ({marks})
+                                  ORDER BY p.name COLLATE NOCASE, p.page_id""", wanted).fetchall()
+        finally:
+            db.close()
+    found: dict[str, list[dict[str, str]]] = {}
+    for row in rows:
+        found.setdefault(row["uid"], []).append({"page_id": row["page_id"], "name": row["name"]})
+    return found
+
+
 def add_admin(page_id: str, uid: str, source: str = MANUAL) -> dict[str, Any]:
     """Adds an admin, or brings back one that was marked removed. Every admin is just an admin:
     Page Manager keeps no roles (the old role column is always 'admin' for new rows)."""
@@ -254,6 +292,36 @@ def add_admin(page_id: str, uid: str, source: str = MANUAL) -> dict[str, Any]:
                               ON CONFLICT(page_id, uid) DO UPDATE SET removed_at = NULL""",
                            (page_id, uid, source, now))
                 return dict(db.execute("SELECT * FROM page_admins WHERE page_id = ? AND uid = ?", (page_id, uid)).fetchone())
+        finally:
+            db.close()
+
+
+def import_admin(page_id: str, uid: str, *, source: str = MANUAL, first_seen: float | None = None,
+                 last_seen: float | None = None, removed_at: float | None = None) -> bool:
+    """An admin from a Page export, keeping its times. A new admin is added as it was (removed ones
+    stay removed, as history). A known admin keeps its own removed state; only its first and last
+    seen times widen. Says whether the admin was new."""
+    uid = valid_uid(uid)
+    source = source if source in (MANUAL, ACCOUNT, SEEN) else MANUAL
+    stamp = lambda value: float(value) if isinstance(value, (int, float)) and value > 0 else None
+    first, last, removed = stamp(first_seen) or time.time(), stamp(last_seen), stamp(removed_at)
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                if not db.execute("SELECT 1 FROM pages WHERE page_id = ?", (page_id,)).fetchone():
+                    raise PageError("That Page is not in Page Manager.")
+                known = db.execute("SELECT 1 FROM page_admins WHERE page_id = ? AND uid = ?", (page_id, uid)).fetchone()
+                db.execute("""INSERT INTO page_admins (page_id, uid, role, source, first_seen, last_seen, removed_at)
+                              VALUES (?, ?, 'admin', ?, ?, ?, ?)
+                              ON CONFLICT(page_id, uid) DO UPDATE SET
+                                first_seen = MIN(page_admins.first_seen, excluded.first_seen),
+                                last_seen = MAX(COALESCE(page_admins.last_seen, 0), COALESCE(excluded.last_seen, 0))""",
+                           (page_id, uid, source, first, last, removed))
+                if known and last is None:
+                    db.execute("UPDATE page_admins SET last_seen = NULL WHERE page_id = ? AND uid = ? AND last_seen = 0",
+                               (page_id, uid))
+                return known is None
         finally:
             db.close()
 

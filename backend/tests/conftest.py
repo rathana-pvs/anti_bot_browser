@@ -33,6 +33,7 @@ def phones_not_rooted(monkeypatch):
     put the real check back."""
     from backend.services import android_devices
     monkeypatch.setattr(android_devices, "adb_root_active", lambda serial, client=None: False)
+    monkeypatch.setattr(android_devices, "_root_cache", {})
 
 
 @pytest.fixture(autouse=True)

@@ -38,11 +38,12 @@ MSG_RESET_VIDEO = 17  # the encoder restarts: a new config and key frame follow,
 ACTION_DOWN, ACTION_UP, ACTION_MOVE = 0, 1, 2
 POINTER_ID_FINGER = -2
 MAX_TEXT_BYTES = 300
+KEY_COPY = 278
 ALLOWED_KEYCODES = frozenset({
     3, 4, 187,  # home, back, recent apps
     19, 20, 21, 22, 61, 66, 67, 112,  # arrows, tab, enter, backspace, forward delete
     24, 25, 26, 224,  # volume, power, wake
-    111, 279,  # escape (hides the keyboard), paste
+    111, 278, 279,  # escape (hides the keyboard), copy, paste
 })
 
 

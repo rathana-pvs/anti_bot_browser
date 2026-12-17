@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ChevronDown, ChevronUp, ExternalLink, Eye, Monitor, PanelRightClose, Pause, Pin, PinOff, Play, Smartphone, X,
+  ChevronDown, ChevronUp, ExternalLink, Eye, Monitor, PanelRightClose, Pause, Pin, PinOff, Play, Smartphone, X,
 } from 'lucide-react';
 import { fetchProfiles, fetchQueue, setBatchPaused } from '../../services/api';
 import { setVisibleInterval } from '../../services/visibleInterval';
@@ -15,7 +15,8 @@ import { LiveTarget, liveTargetOf } from '../live/liveWindows';
 import { liveProgress, shortDuration, startedAt, startsIn, summarize } from './miniStatusModel';
 
 const QUEUE_POLL_MS = 3000;
-const PROFILE_POLL_MS = 30000;
+// Accounts carry which containers are running, so they are polled almost as often as the queue.
+const PROFILE_POLL_MS = 5000;
 
 /** The queue (one day of finished history) and account names, refreshed while the panel shows. */
 function useMiniStatusData() {
@@ -75,10 +76,20 @@ export function MiniStatus({ mode, onOpenQueue, onOpenLive, onOpenApp, onPopOut,
   const byId = useMemo(() => new Map(profiles.map(profile => [profile.id, profile])), [profiles]);
 
   const accountName = useCallback((item: QueueExecutionItem) => byId.get(item.profile_id)?.name || item.profile_id, [byId]);
-  const onPhone = (item: QueueExecutionItem) => {
-    const profile = byId.get(item.profile_id);
-    return profile ? isAndroid(profile) : false;
-  };
+
+  // What is running: every open container, with the job working in it if there is one, plus jobs on
+  // accounts without a container (phones). A container counts whether or not a job uses it.
+  const running = useMemo(() => {
+    const jobs = new Map((summary?.running ?? []).map(item => [item.profile_id, item]));
+    const rows: { profile: Profile | null; profileId: string; job: QueueExecutionItem | null }[] = profiles
+      .filter(profile => profile.status === 'running')
+      .map(profile => ({ profile, profileId: profile.id, job: jobs.get(profile.id) ?? null }));
+    const listed = new Set(rows.map(row => row.profileId));
+    for (const job of summary?.running ?? []) {
+      if (!listed.has(job.profile_id)) rows.push({ profile: byId.get(job.profile_id) ?? null, profileId: job.profile_id, job });
+    }
+    return rows;
+  }, [profiles, summary, byId]);
 
   const allPaused = !!summary && summary.activeBatchIds.length === 0 && summary.pausedBatchIds.length > 0;
   const canPause = !!summary && summary.activeBatchIds.length > 0;
@@ -97,12 +108,10 @@ export function MiniStatus({ mode, onOpenQueue, onOpenLive, onOpenApp, onPopOut,
 
   const headline = offline ? 'Can’t reach the worker'
     : !summary ? 'Loading…'
-      : summary.running.length > 0 ? `${summary.running.length} running`
+      : running.length > 0 ? `${running.length} running`
         : allPaused ? 'Queue paused'
           : summary.waiting > 0 ? 'Waiting for next job' : 'Idle';
-  const dot = offline ? 'bg-danger'
-    : summary?.attention.length ? 'bg-warning'
-      : summary?.running.length ? 'bg-success' : 'bg-zinc-500';
+  const dot = offline ? 'bg-danger' : running.length ? 'bg-success' : 'bg-zinc-500';
 
   // The floating window follows the panel's height, so collapsing shrinks it to the title bar.
   const rootRef = useRef<HTMLDivElement>(null);
@@ -122,12 +131,11 @@ export function MiniStatus({ mode, onOpenQueue, onOpenLive, onOpenApp, onPopOut,
     return () => { cancelAnimationFrame(frame); observer.disconnect(); };
   }, [mode]);
 
-  const stat = (label: string, value: number | string, tone?: 'warning', onClick?: () => void) => (
+  const stat = (label: string, value: number | string, onClick?: () => void) => (
     <button type="button" onClick={onClick} disabled={!onClick}
-      className={cn('rounded-control px-1 py-1.5 text-center transition-colors enabled:hover:bg-zinc-700/60 disabled:cursor-default',
-        tone === 'warning' ? 'bg-warning/15 text-warning' : 'bg-elevated text-foreground')}>
+      className="rounded-control bg-elevated px-1 py-1.5 text-center text-foreground transition-colors enabled:hover:bg-zinc-700/60 disabled:cursor-default">
       <div className="text-base font-semibold leading-5">{value}</div>
-      <div className={cn('text-[10px]', tone === 'warning' ? 'text-warning' : 'text-muted')}>{label}</div>
+      <div className="text-[10px] text-muted">{label}</div>
     </button>
   );
 
@@ -165,60 +173,39 @@ export function MiniStatus({ mode, onOpenQueue, onOpenLive, onOpenApp, onPopOut,
       </p>}
 
       {summary && <>
-        <div className="grid grid-cols-4 gap-1.5 px-3 pb-2 pt-1">
-          {stat('Running', summary.running.length, undefined, () => onOpenQueue())}
-          {stat('Waiting', summary.waiting, undefined, () => onOpenQueue())}
+        <div className="grid grid-cols-3 gap-1.5 px-3 pb-2 pt-1">
+          {stat('Running', running.length)}
+          {stat('Waiting', summary.waiting, () => onOpenQueue())}
           {stat('Done today', summary.doneToday)}
-          {stat('Check', summary.attention.length, summary.attention.length ? 'warning' : undefined,
-            summary.attention.length ? () => onOpenQueue(summary.attention[0].execution_id) : undefined)}
         </div>
 
         <ul className="max-h-[260px] overflow-y-auto">
-          {summary.running.map(item => {
-            const started = startedAt(item);
-            const progress = liveProgress(item);
-            const Icon = onPhone(item) ? Smartphone : Monitor;
-            return <li key={item.execution_id} className="flex items-center gap-2 border-t border-border px-3 py-2">
+          {running.map(({ profile, profileId, job }) => {
+            const name = profile?.name || profileId;
+            const started = job ? startedAt(job) : null;
+            const progress = job ? liveProgress(job) : null;
+            const Icon = profile && isAndroid(profile) ? Smartphone : Monitor;
+            return <li key={profileId} className="flex items-center gap-2 border-t border-border px-3 py-2">
               <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-muted" />
-              <button type="button" className="min-w-0 flex-1 text-left" onClick={() => onOpenQueue(item.execution_id, item.profile_id)}>
+              <button type="button" className="min-w-0 flex-1 text-left" onClick={() => onOpenQueue(job?.execution_id, profileId)}>
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="truncate font-medium">{accountName(item)}</span>
-                  <span className="shrink-0 text-[10px] text-muted">
-                    {kindLabel(item)}{started ? ` · ${shortDuration(now - started)}` : ''}
-                  </span>
+                  <span className="truncate font-medium">{name}</span>
+                  {job && <span className="shrink-0 text-[10px] text-muted">
+                    {kindLabel(job)}{started ? ` · ${shortDuration(now - started)}` : ''}
+                  </span>}
                 </div>
-                <div className="truncate text-muted">{describe(item)}</div>
+                <div className="truncate text-muted">{job ? describe(job) : 'Open · no job running'}</div>
                 {progress !== null && <div className="mt-1 h-1 overflow-hidden rounded-full bg-elevated">
                   <div className="h-full bg-accent transition-[width] duration-500" style={{ width: `${progress}%` }} />
                 </div>}
               </button>
-              <IconButton aria-label={`Watch ${accountName(item)} live`} title="Watch live" className="h-7 w-7"
-                onClick={() => {
-                  const profile = byId.get(item.profile_id);
-                  onOpenLive(profile ? liveTargetOf(profile) : { id: item.profile_id, name: accountName(item), phone: false });
-                }}>
+              <IconButton aria-label={`Watch ${name} live`} title="Watch live" className="h-7 w-7"
+                onClick={() => onOpenLive(profile ? liveTargetOf(profile) : { id: profileId, name, phone: false })}>
                 <Eye className="h-3.5 w-3.5" />
               </IconButton>
             </li>;
           })}
-
-          {summary.attention.slice(0, 3).map(item => (
-            <li key={item.execution_id} className="flex items-center gap-2 border-t border-border bg-warning/10 px-3 py-2">
-              <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0 text-warning" />
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-medium text-warning">{accountName(item)}</div>
-                <div className="truncate text-muted">{describe(item)}</div>
-              </div>
-              <Button size="sm" variant="outline" className="min-h-7 px-2" onClick={() => onOpenQueue(item.execution_id, item.profile_id)}>
-                Review
-              </Button>
-            </li>
-          ))}
-          {summary.attention.length > 3 && <li className="border-t border-border px-3 py-1.5">
-            <button type="button" className="text-warning hover:underline" onClick={() => onOpenQueue()}>
-              {summary.attention.length - 3} more to check
-            </button>
-          </li>}
+          {running.length === 0 && <li className="border-t border-border px-3 py-2 text-muted">No container is running.</li>}
         </ul>
 
         {actionError && <p role="alert" className="border-t border-border px-3 py-1.5 text-danger">{actionError}</p>}

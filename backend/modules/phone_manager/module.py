@@ -9,4 +9,4 @@ from backend.services import android_devices
 
 MODULE = register(Module(id="phone_manager", name="Phone Manager", router=router, access=DESKTOP_ONLY))
 # Importing a phone user as an account checks the identity the phone last showed on it.
-android_devices.use_identity_source(identities.uid_on_user)
+android_devices.use_identity_source(identities.identity_on_user)

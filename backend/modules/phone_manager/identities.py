@@ -165,9 +165,16 @@ def _config(profile_id: str) -> dict | None:
     return config if isinstance(config, dict) else None
 
 
-def apply_to_account(phone: str, user_id: int, user_serial: int | None, uid: str | None) -> dict[str, Any] | None:
+def _named(profile_id: str, name: str | None, binding: tuple[str, int, int]) -> bool:
+    """Gives a stand-in name its Facebook name; the phone takes it the next time the account opens."""
+    return android_devices.fill_facebook_name(profile_id, name, binding=binding)
+
+
+def apply_to_account(phone: str, user_id: int, user_serial: int | None, uid: str | None,
+                     name: str | None = None) -> dict[str, Any] | None:
     """Applies what the phone showed on a user to the account linked to it. Returns what changed:
-    {profile_id, name, change: recorded|held_mismatch|held_duplicate}, or None."""
+    {profile_id, name, change: recorded|named|held_mismatch|held_duplicate}, or None. `name`, the
+    Facebook name, replaces the account's name only while that is a stand-in."""
     from backend.modules.phone_manager import jobs  # imports this module
     link = jobs.linked_account(phone, user_id, user_serial)
     if not link or not uid or user_serial is None:
@@ -175,6 +182,8 @@ def apply_to_account(phone: str, user_id: int, user_serial: int | None, uid: str
     binding = (phone, user_id, user_serial)
     current = account_uid(link["profile_id"])
     if current == uid:
+        if _named(link["profile_id"], name, binding):
+            return {"profile_id": link["profile_id"], "name": name, "change": "named", "was": link["name"]}
         return None
     if current is None:
         owner = active_account_with(uid, except_profile=link["profile_id"])
@@ -185,7 +194,9 @@ def apply_to_account(phone: str, user_id: int, user_serial: int | None, uid: str
             return {"profile_id": link["profile_id"], "name": link["name"], "change": "held_duplicate", "other": owner}
         if not android_devices.set_facebook_uid(link["profile_id"], uid, binding=binding):
             return None
-        return {"profile_id": link["profile_id"], "name": link["name"], "change": "recorded"}
+        named = _named(link["profile_id"], name, binding)
+        return {"profile_id": link["profile_id"], "name": name if named else link["name"], "change": "recorded",
+                **({"was": link["name"]} if named else {})}
     if not android_devices.hold_account(link["profile_id"], "Identity on the phone changed", binding=binding):
         return None
     return {"profile_id": link["profile_id"], "name": link["name"], "change": "held_mismatch", "found": uid}
@@ -196,6 +207,15 @@ def owner_refusal(uid: str | None, *, except_profile: str | None = None) -> str 
     owner = uid and active_account_with(uid, except_profile=except_profile)
     if owner:
         return f"This Facebook identity is already the account \"{owner['name']}\". One identity is one account."
+    return None
+
+
+def identity_on_user(phone: str, user_id: int, user_serial: int | None) -> dict[str, Any] | None:
+    """{uid, name} the phone last showed on this user, or None (see `uid_on_user`)."""
+    from backend.modules.phone_manager import library
+    for held in library.current_holders(android_devices.canonical_serial(phone)):
+        if user_serial is not None and held["user_id"] == user_id and held["user_serial"] == user_serial:
+            return {"uid": held["uid"], "name": held.get("name")} if held["uid"] else None
     return None
 
 

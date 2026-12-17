@@ -31,6 +31,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pages, "_health", lambda: state["health"])
     monkeypatch.setattr(pages, "_backups", lambda: state["backups"])
     monkeypatch.setattr(pages, "_identity_names", lambda: state["names"])
+    state["logins"] = {}
+    monkeypatch.setattr(pages, "_saved_logins", lambda: state["logins"])
 
     monkeypatch.setattr(pages, "_proxies", lambda: {"px1": {"host": "1.2.3.4"}})
 
@@ -116,6 +118,11 @@ def test_each_admin_shows_where_it_is_and_the_page_is_at_risk_below_two_live(env
     assert bob["account"]["where"]["label"] == "Pixel 7 · Work"
     assert next(a for a in page["admins"] if a["uid"] == CARA)["name"] == "Cara"
     assert (page["admin_count"], page["live_admins"], page["at_risk"]) == (4, 1, True)
+    assert pages.admin_counts() == {PAGE: {"live": 1, "total": 4}}  # what Devices shows next to the Page
+    assert all(admin["saved_login"] is None for admin in page["admins"])
+    env["logins"] = {CARA: {"password": True, "two_factor": False}}
+    logins = {admin["uid"]: admin["saved_login"] for admin in page_of()["admins"]}
+    assert logins[CARA] == {"password": True, "two_factor": False} and logins[ANN] is None
 
     env["health"] = {"pc1": {"stage": "attention"}}
     assert page_of()["admins"][0]["state"] == "attention"
@@ -180,9 +187,9 @@ def test_the_settings_form_cannot_change_the_working_page():
 
 def test_accounts_reading_the_same_page_name_are_suggested_together_never_merged(env):
     reading = {"kind": "page", "name": "Daily News", "followers": 1200, "seen_at": "2026-12-01T00:00:00+00:00"}
-    env["account"]("a", "Ann", ANN, reading=reading)
-    env["account"]("b", "Bob", BOB, reading={**reading, "name": "daily news", "followers": 1500})
-    env["account"]("c", "Cara", CARA, reading={**reading, "name": "Other"})
+    env["account"]("a", "Daily News", ANN, reading=reading)
+    env["account"]("b", "Daily News 2", BOB, reading={**reading, "name": "daily news", "followers": 1500})
+    env["account"]("c", "Other", CARA, reading={**reading, "name": "Other"})
     suggestions = pages.overview()["suggestions"]
     assert [(s["name"], len(s["accounts"]), s["followers"]) for s in suggestions] == [("Daily News", 2, 1500), ("Other", 1, 1200)]
     assert library.pages() == []
@@ -192,6 +199,55 @@ def test_accounts_reading_the_same_page_name_are_suggested_together_never_merged
     # b has no working Page yet: still suggested, pointing to the Page with the same name.
     assert [(s["name"], s["matching_pages"]) for s in pages.overview()["suggestions"]] == [("daily news", [PAGE]), ("Other", [])]
     assert page_of()["followers"] == 1200
+
+
+def test_a_persons_own_facebook_name_is_never_suggested_as_a_page(env):
+    # A phone account still on its personal profile (which shows followers) reads its own name.
+    env["names"] = {ANN: "Williams Stephen", BOB: "Wm Sean"}
+    reading = {"kind": "page", "seen_at": "2026-12-01T00:00:00+00:00"}
+    env["account"]("a", "Log 038", ANN, phone=True, reading={**reading, "name": "Williams Stephen"})
+    env["account"]("b", "No. 55", BOB, phone=True, reading={**reading, "name": "williams stephen"})
+    env["account"]("c", "Daily News", CARA, phone=True, reading={**reading, "name": "Daily News", "followers": 900})
+    assert [s["name"] for s in pages.overview()["suggestions"]] == ["Daily News"]
+
+
+def test_only_a_name_matching_the_account_or_a_known_page_is_suggested(env):
+    reading = {"kind": "page", "seen_at": "2026-12-01T00:00:00+00:00"}
+    env["account"]("a", "Village Stories", ANN, phone=True, reading={**reading, "name": "News & media website"})
+    env["account"]("b", "Insight Lense", BOB, reading={**reading, "name": "Insight Lens"})  # an OCR slip
+    env["account"]("c", "Log 019", CARA, reading={**reading, "name": "Zonia Pamela"})
+    assert [s["name"] for s in pages.overview()["suggestions"]] == ["Insight Lens"]
+    # Shown as a Page with its admins: each account says where it is and its state.
+    [admin] = pages.overview()["suggestions"][0]["accounts"]
+    assert (admin["name"], admin["uid"], admin["state"], admin["where"]["surface"]) == ("Insight Lense", BOB, "live", "pc")
+    library.create_page(PAGE, "Zonia Pamela")  # a known Page's name is a match too
+    assert [s["name"] for s in pages.overview()["suggestions"]] == ["Insight Lens", "Zonia Pamela"]
+
+
+def test_same_name_allows_slips_but_not_other_names():
+    assert pages.same_name("Insight Lens", "Insight Lense")
+    assert pages.same_name("Metro News", "metro news")
+    assert not pages.same_name("News & media website", "Village Stories")
+    assert not pages.same_name("Zonia Pamela", "Log 019")
+
+def test_a_pc_account_whose_browser_shows_the_personal_profile_is_not_suggested(env, monkeypatch):
+    from backend.services import browser_identity
+    cookies = {"a": {"uid": ANN, "page_id": None}, "b": None}
+    monkeypatch.setattr(browser_identity, "read", lambda profile_id: cookies.get(profile_id))
+    reading = {"kind": "page", "seen_at": "2026-12-01T00:00:00+00:00"}
+    env["account"]("a", "Zonia Pamela", ANN, reading={**reading, "name": "Zonia Pamela"})
+    env["account"]("b", "Daily News", BOB, reading={**reading, "name": "Daily News"})  # cookie unreadable: kept
+    assert [s["name"] for s in pages.overview()["suggestions"]] == ["Daily News"]
+
+
+def test_a_page_added_from_the_cookie_takes_its_name_from_its_accounts_readings(env):
+    library.create_page(PAGE, library.PLACEHOLDER_NAME.format(PAGE), source=library.SEEN)
+    env["account"]("a", "Ann", ANN, page_id=PAGE, reading={"kind": "page", "name": "Old Name", "seen_at": "2026-12-01T00:00:00+00:00"})
+    env["account"]("b", "Bob", BOB, page_id=PAGE, reading={"kind": "page", "name": "World Report", "seen_at": "2026-12-05T00:00:00+00:00"})
+    assert page_of()["name"] == "World Report"
+    assert library.get_page(PAGE)["name"] == "World Report"  # saved, not only shown
+    library.update_page(PAGE, {"name": "My Name"})
+    assert page_of()["name"] == "My Name"  # a name the person gave stays
 
 
 # --- API -------------------------------------------------------------------------------------------
@@ -423,3 +479,59 @@ def test_a_live_admin_not_seen_for_a_week_is_pointed_out(env, monkeypatch):
     library.admin_seen(PAGE, CARA, (NOW + timedelta(days=5)).timestamp())
     monkeypatch.setattr(pages.time, "time", lambda: (NOW + timedelta(days=8)).timestamp())
     assert codes(page_of()) == ["not_seen"] and "Ann" in page_of()["health"]["issues"][0]["text"]
+
+
+# --- Pages whose link is not known yet -------------------------------------------------------------
+
+def test_a_page_without_a_link_gets_a_local_id_and_keeps_admins(env):
+    env["account"]("a", "Heritage Daily", ANN, phone=True, reading={"name": "Heritage Daily", "followers": 28})
+    assert [s["name"] for s in pages.overview()["suggestions"]] == ["Heritage Daily"]
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    created = client.post("/api/page-manager/pages", json={"name": "Heritage Daily", "followers": 28, "profile_ids": ["a"]})
+    assert created.status_code == 200
+    local = created.json()["page_id"]
+    assert library.is_local(local) and config(env, "a")["account"]["page_id"] == local
+    assert client.post(f"/api/page-manager/pages/{local}/admins", json={"uid": BOB}).status_code == 200
+    page = page_of(local)
+    assert {admin["uid"] for admin in page["admins"]} == {ANN, BOB}
+    assert pages.overview()["suggestions"] == []  # saved: no longer only a name
+    assert not library.is_local(PAGE) and not library.is_local("unlinked-x")
+    # A local ID is never taken for a link the person pastes.
+    with pytest.raises(PageError):
+        library.parse_page_id(local)
+
+
+def test_adding_the_link_moves_a_local_page_with_its_admins_and_accounts(env):
+    env["account"]("a", "Heritage Daily", ANN, page_id=None)
+    local = library.create_page("", "Heritage Daily")["page_id"]
+    pages.set_working_page("a", local)
+    library.add_admin(local, BOB)
+    assert pages.change_link(local, f"https://www.facebook.com/profile.php?id={PAGE}") == PAGE
+    assert library.get_page(local) is None
+    assert {row["uid"] for row in library.pages()[0]["admin_rows"]} == {ANN, BOB}
+    assert config(env, "a")["account"]["page_id"] == PAGE
+
+
+def test_a_visit_gives_a_local_page_its_id(env):
+    local = library.create_page("", "Daily News")["page_id"]
+    env["account"]("acc_ann", "Ann", ANN, page_id=local)
+    env["account"]("acc_bob", "Bob", BOB, page_id=local, phone=True)
+    facebook_page.record("acc_ann", snapshot(f"https://www.facebook.com/profile.php?id={PAGE}"), now=NOW)
+    assert library.get_page(local) is None and library.get_page(PAGE)["name"] == "Daily News"
+    assert config(env, "acc_ann")["account"]["page_id"] == PAGE
+    assert config(env, "acc_bob")["account"]["page_id"] == PAGE  # every account working as it follows
+    assert {admin["uid"] for admin in page_of()["admins"]} == {ANN, BOB}
+    assert [row["followers"] for row in library.follower_history(PAGE)] == [1500]
+
+
+def test_a_visit_showing_another_name_or_a_known_page_does_not_move_a_local_page(env):
+    local = library.create_page("", "Daily News")["page_id"]
+    env["account"]("acc_ann", "Ann", ANN, page_id=local)
+    facebook_page.record("acc_ann", snapshot(f"https://www.facebook.com/profile.php?id={PAGE}", name="Sports Hub"), now=NOW)
+    assert library.get_page(local) and library.get_page(PAGE) is None
+    assert config(env, "acc_ann")["account"]["page_id"] == local
+    library.create_page(OTHER, "Daily News")
+    facebook_page.record("acc_ann", snapshot(f"https://www.facebook.com/profile.php?id={OTHER}"), now=NOW)
+    assert library.get_page(local) and config(env, "acc_ann")["account"]["page_id"] == local

@@ -23,7 +23,7 @@ from backend.services.adb_client import AdbError
 
 from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME, PhoneError, media_mime
 from engine.page_pictures import default_cover, default_profile_picture
-from phone.flows import AccountBlocked, Flows, StepFailed
+from phone.flows import AccountBlocked, Flows, StepFailed, asks_camera_roll
 from phone.screen import Line, Point, match, same_screen, squash, texts
 
 EDIT_TITLE = "Edit Page"
@@ -453,7 +453,7 @@ class PageEditor:
         found, point, lines = await flows.wait_for(f"{kind} picker", ["Gallery", "Allow access", "Allow Facebook to access"],
                                                    timeout=20)
         for _ in range(2):
-            if found == "Gallery" and not match(lines, "Allow access"):
+            if found == "Gallery" and not asks_camera_roll(lines):
                 break
             allow = match(lines, "Allow", exact=True) or match(lines, "Allow access", exact=True)
             if not allow:

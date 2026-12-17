@@ -26,7 +26,7 @@ from backend.services.docker_service import (
     paste_text_to_container, remove_container, run_profile_action,
 )
 from backend.services import android_network, android_ownership, container_files
-from backend.services.android_devices import ANDROID_RUNTIME
+from backend.services.android_devices import ANDROID_RUNTIME, NAME_FROM_FACEBOOK
 from backend.services.evidence_cleanup import clean_profile_evidence
 from backend.services.profile_service import (
     PROFILE_ID_RE, PROFILE_SCHEMA_VERSION, allocate_profile_identity, atomic_write_json,
@@ -457,6 +457,9 @@ def update_profile(profile_id: str, request: ProfileUpdateRequest):
         if request.group is not None:
             existing["group"] = request.group
         if request.name is not None:
+            if request.name.strip() != existing.get("name"):
+                # A name someone chose is kept: the Facebook name no longer replaces it.
+                (existing.get("account") or {}).pop(NAME_FROM_FACEBOOK, None)
             existing["name"] = request.name.strip()
         proxy_timezone = None
         if request.network is not None:

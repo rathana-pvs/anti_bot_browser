@@ -17,6 +17,7 @@ its working Page keeps its settings: the difference is shown, and the person dec
 """
 from __future__ import annotations
 
+import difflib
 import json
 import time
 from datetime import datetime
@@ -124,6 +125,16 @@ def _identity_names() -> dict[str, str]:
         return {}
 
 
+def _saved_logins() -> dict[str, dict[str, bool]]:
+    """Per UID: whether Phone Manager holds a password and a 2FA secret for it (never the values)."""
+    try:
+        from backend.modules.phone_manager import library as phone_library
+        return {row["uid"]: {"password": row["has_password"], "two_factor": row["has_2fa"]}
+                for row in phone_library.identities() if row.get("has_password") or row.get("has_2fa")}
+    except Exception:
+        return {}
+
+
 def _where(config: dict, devices: dict) -> dict[str, Any]:
     runtime = config.get("runtime") or {}
     if runtime.get("kind") == android_devices.ANDROID_RUNTIME:
@@ -169,6 +180,38 @@ def accounts() -> list[dict[str, Any]]:
             if entry["state"] is not None]
 
 
+def _admin_sources(page_id: str, rows: list[dict], active: list[dict], by_uid: dict[str, dict]):
+    """A Page's admins as (uid, admin row or None, active account or None): every listed admin, then
+    every active account working as the Page that no listed admin already is."""
+    listed_uids: set[str] = set()
+    listed_profiles: set[str] = set()
+    for row in rows:
+        account = by_uid.get(row["uid"])
+        listed_uids.add(row["uid"])
+        if account:
+            listed_profiles.add(account["profile_id"])
+        yield row["uid"], row, account
+    for account in active:
+        if account["page_id"] == page_id and account["profile_id"] not in listed_profiles:
+            if account["uid"] and account["uid"] in listed_uids:
+                continue
+            yield account["uid"], None, account
+
+
+def admin_counts() -> dict[str, dict[str, int]]:
+    """Per Page ID: its live admins and all its (not removed) admins, counted as `overview` does.
+    Nothing is settled or read from backups, so other pages can show it cheaply."""
+    active = accounts()
+    by_uid = {entry["uid"]: entry for entry in active if entry["uid"]}
+    counts = {}
+    for page in library.pages():
+        current = [account for _, row, account in _admin_sources(page["page_id"], page["admin_rows"], active, by_uid)
+                   if not (row or {}).get("removed_at")]
+        counts[page["page_id"]] = {"live": sum(bool(account) and account["state"] == "live" for account in current),
+                                   "total": len(current)}
+    return counts
+
+
 def overview() -> dict[str, Any]:
     """Every Page with its admins, and what could become Pages: accounts that read a Page name but
     have no working Page yet, grouped by that name. Names are not IDs, so nothing is merged here."""
@@ -183,26 +226,16 @@ def overview() -> dict[str, Any]:
     by_uid = {entry["uid"]: entry for entry in active if entry["uid"]}
     backups = _backups()
     names = _identity_names()
+    logins = _saved_logins()
     result = []
     for page in library.pages():
-        admins = []
-        listed_uids: set[str] = set()
-        listed_profiles: set[str] = set()
-        for row in page.pop("admin_rows"):
-            account = by_uid.get(row["uid"])
-            admins.append(_admin(row["uid"], row, account, backups.get(row["uid"]), names))
-            listed_uids.add(row["uid"])
-            if account:
-                listed_profiles.add(account["profile_id"])
-        for account in active:
-            if account["page_id"] == page["page_id"] and account["profile_id"] not in listed_profiles:
-                if account["uid"] and account["uid"] in listed_uids:
-                    continue
-                admins.append(_admin(account["uid"], None, account, backups.get(account["uid"] or ""), names))
+        admins = [{**_admin(uid, row, account, backups.get(uid or ""), names), "saved_login": logins.get(uid or "")}
+                  for uid, row, account in _admin_sources(page["page_id"], page.pop("admin_rows"), active, by_uid)]
         # Only readings of this Page: an account may have shown another Page on its last visit.
         readings = [a["account"]["reading"] for a in admins if a["account"] and a["account"]["reading"]
                     and a["account"]["reading"].get("page_id") in (None, page["page_id"])]
         page.update(_followers(page, readings))
+        _name_from_readings(page, readings)
         for admin in admins:
             record = restores.get((page["page_id"], admin["uid"] or ""))
             admin["restore"] = record and {key: record[key] for key in (
@@ -292,10 +325,61 @@ def _followers(page: dict, readings: list[dict]) -> dict[str, Any]:
     return best
 
 
+def _name_from_readings(page: dict, readings: list[dict]) -> None:
+    """A Page added from the browser's cookie has only its ID, so a placeholder name. Its accounts'
+    visits read the real name (older readings carry no ID): the newest one is kept. A name the
+    person gave is never replaced (see `library.record_seen`)."""
+    if page["name"] != library.PLACEHOLDER_NAME.format(page["page_id"]):
+        return
+    named = [reading for reading in readings if reading.get("name")]
+    if not named:
+        return
+    name = max(named, key=lambda reading: str(reading.get("seen_at") or ""))["name"]
+    library.record_seen(page["page_id"], name=name)
+    page["name"] = name
+
+
+def _pc_personal(account: dict) -> bool:
+    """A PC account whose browser is logged in as its personal profile, not switched into a Page:
+    what its visit read is not a Page, whatever the screen looked like."""
+    if account["where"].get("surface") != "pc":
+        return False
+    try:
+        from backend.services import browser_identity
+        found = browser_identity.read(account["profile_id"])
+    except Exception:
+        return False
+    return bool(found and found.get("uid") and not found.get("page_id"))
+
+
+def _key(name: str) -> str:
+    return "".join(char for char in name.casefold() if char.isalnum())
+
+
+def same_name(a: str, b: str) -> bool:
+    """Two names for one thing, allowing an OCR slip or a short suffix: "Insight Lens" and
+    "Insight Lense", "Metro News" and "metro news"."""
+    a, b = _key(a), _key(b)
+    if not a or not b:
+        return False
+    if a == b or (min(len(a), len(b)) >= 4 and (a.startswith(b) or b.startswith(a))):
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= .85
+
+
 def _suggestions(active: list[dict], known_pages: list[dict]) -> list[dict[str, Any]]:
     """Accounts with no working Page, grouped by the Page name their visits read. A group whose name
-    is also a known Page's name points to it, so the person can add the accounts to that Page."""
+    is also a known Page's name points to it, so the person can add the accounts to that Page.
+
+    A name is only suggested when it matches the account's own name (accounts are named after their
+    Page) or a known Page's name; anything else is a misread ("News & media website") or a profile
+    that is not the account's Page, and is left out.
+
+    A name that is a person's Facebook name (an identity Phone Manager knows) is left out: on a
+    phone, a personal profile that shows a follower count reads like a Page header, so an account
+    not switched into its Page would otherwise suggest its own name as a Page."""
     known = {page["page_id"] for page in known_pages}
+    people = {name.casefold() for name in _identity_names().values()}
     by_name: dict[str, list[str]] = {}
     for page in known_pages:
         by_name.setdefault(page["name"].casefold(), []).append(page["page_id"])
@@ -303,12 +387,15 @@ def _suggestions(active: list[dict], known_pages: list[dict]) -> list[dict[str, 
     for account in active:
         reading = account["reading"] or {}
         name = reading.get("name")
-        if account["page_id"] in known or not name:
+        if account["page_id"] in known or not name or name.casefold() in people:
+            continue
+        if not (same_name(name, account["name"]) or name.casefold() in by_name) or _pc_personal(account):
             continue
         group = groups.setdefault(name.casefold(), {"name": name, "accounts": [], "followers": None,
                                                     "matching_pages": by_name.get(name.casefold(), [])})
         group["accounts"].append({"profile_id": account["profile_id"], "name": account["name"],
-                                  "uid": account["uid"], "where": account["where"]})
+                                  "uid": account["uid"], "where": account["where"],
+                                  "state": account["state"], "hold_note": account["hold_note"]})
         if isinstance(reading.get("followers"), int):
             group["followers"] = max(group["followers"] or 0, reading["followers"])
     return sorted(groups.values(), key=lambda group: (-len(group["accounts"]), group["name"].casefold()))
@@ -423,9 +510,12 @@ def _account_config(profile_id: str) -> dict[str, Any] | None:
 def record_reading(profile_id: str, reading: dict, when: datetime) -> str | None:
     """Uses a warming visit's reading of the Page an account shows (see `facebook_page.record`).
 
-    Returns what happened: "linked" (the account now works as the Page, which is added when new),
-    "confirmed" (it already did), "other_page" (it works as another Page; nothing changes), or None
-    when the reading names no Page that can be told apart by ID."""
+    An account working as a Page whose link is not known yet gives that Page its ID (see
+    `_links_local_page`).
+
+    Returns what happened: "linked" (the account now works as the Page, which is added when new, or
+    its Page got its ID), "confirmed" (it already did), "other_page" (it works as another Page;
+    nothing changes), or None when the reading names no Page that can be told apart by ID."""
     page_id = reading.get("page_id")
     if not (isinstance(page_id, str) and library.ID_RE.fullmatch(page_id)):
         page_id = library.page_by_username(reading.get("username"))
@@ -436,8 +526,11 @@ def record_reading(profile_id: str, reading: dict, when: datetime) -> str | None
         return None
     account = config.get("account") or {}
     working = account.get("page_id") if isinstance(account.get("page_id"), str) else None
+    moved = False
     if working and working != page_id:
-        return "other_page"
+        if not _links_local_page(working, page_id, reading):
+            return "other_page"
+        moved = True  # the Page and every account working as it have its ID now
     seen_at = when.isoformat()
     if library.get_page(page_id) is None:
         try:
@@ -452,7 +545,25 @@ def record_reading(profile_id: str, reading: dict, when: datetime) -> str | None
     uid = account.get("facebook_uid")
     if isinstance(uid, str) and library.ID_RE.fullmatch(uid):
         library.admin_seen(page_id, uid, when.timestamp())
-    return "confirmed" if working else "linked"
+    return "confirmed" if working and not moved else "linked"
+
+
+def _links_local_page(working: str, page_id: str, reading: dict) -> bool:
+    """An account working as a Page whose link is not known yet shows a Page by its ID: that is the
+    Page's ID, so the Page moves to it (`change_link`). Not when the reading names another Page, or
+    a Page with that ID is already known (the person decides then)."""
+    if not library.is_local(working) or library.get_page(page_id) is not None:
+        return False
+    page = library.get_page(working)
+    name = reading.get("name")
+    if page is None or (name and not same_name(name, page["name"])):
+        return False
+    try:
+        change_link(working, page_id)
+    except PageError as error:
+        print(f"[Page Manager] Could not link Page {page['name']} to {page_id}: {error}")
+        return False
+    return True
 
 
 def read_pc_identities() -> dict[str, Any]:

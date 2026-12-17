@@ -149,9 +149,13 @@ def open_account(profile_id: str, job: bool = False, progress: Callable[[str], N
     The target is switched to first because Android cannot stop the user on screen. `job` is set by
     the queued job that holds the phone. `progress` hears each step as it starts.
     """
-    report = progress or (lambda _message: None)
     config, runtime, proxy = _account(profile_id)
     serial, user_id = runtime["device_serial"], runtime["android_user_id"]
+
+    def report(message: str) -> None:  # another viewer waiting on this switch sees the same steps
+        android_devices.note_step(serial, message)
+        if progress:
+            progress(message)
     language = ((config or {}).get("requested_environment") or {}).get("language") or "en-US"
     direct = is_direct(config)
     if job and not proxy and not direct:

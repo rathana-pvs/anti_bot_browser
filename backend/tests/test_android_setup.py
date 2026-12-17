@@ -87,6 +87,7 @@ class FakePhone:
         self.files = {}
         self.installs = []
         self.next_user = 12
+        self.signed_in = {}
 
     def devices(self):
         return [{"serial": "PIXEL", "state": "device", "connection": "usb", "model": "Pixel"}]
@@ -97,6 +98,9 @@ class FakePhone:
 
     def user_serials(self, serial):
         return {uid: 100 + uid for uid in self.users_running}
+
+    def facebook_accounts(self, serial):
+        return {uid: list(self.signed_in.get(uid, [])) for uid in self.users_running}
 
     def current_user(self, serial):
         return self.current
@@ -250,9 +254,9 @@ def statuses(progress):
     return {step["key"]: step["status"] for step in progress["steps"]}
 
 
-def test_setup_runs_every_step_then_waits_for_the_login(phone):
+def test_setup_runs_every_step_then_gets_facebook_ready(phone):
     progress = run_setup()
-    assert progress["state"] == "waiting_login"
+    assert progress["state"] == "done"
     assert all(status == "passed" for key, status in statuses(progress).items() if key not in ("login", "facebook_ready"))
     agent = phone.agents[11]
     assert agent.proxy["password"] == "secret" and agent.account["name"] == "Anna"
@@ -262,8 +266,16 @@ def test_setup_runs_every_step_then_waits_for_the_login(phone):
     assert phone.settings[(11, "system", "screen_off_timeout")] == "300000"
     assert phone.settings[(11, "secure", "user_setup_complete")] == "1"
     assert android_ownership.role_of(json.loads(phone.files[android_ownership.PHONE_FILE])) == "primary"
-    assert android_setup.confirm_login("profile_020")["state"] == "done"
     assert phone.get_ready_runs == ["profile_020"]  # Facebook's first screens, in the background
+
+
+def test_setup_ends_by_taking_the_login_as_done_and_getting_facebook_ready(phone):
+    progress = run_setup()
+    login = next(step for step in progress["steps"] if step["key"] == "login")
+    assert progress["state"] == "done" and login["status"] == "passed"
+    assert phone.get_ready_runs == ["profile_020"]
+    run_setup()  # Facebook is not ready yet, so a recheck tries again
+    assert phone.get_ready_runs == ["profile_020", "profile_020"]
 
 
 def make_direct(profile_id="profile_020"):
@@ -277,7 +289,7 @@ def make_direct(profile_id="profile_020"):
 def test_a_direct_account_is_set_up_without_a_proxy_or_kill_switch(phone):
     make_direct()
     progress = run_setup()
-    assert progress["state"] == "waiting_login"
+    assert progress["state"] == "done"
     steps = {step["key"]: step for step in progress["steps"]}
     assert steps["proxy"]["status"] == "passed" and "own internet" in steps["proxy"]["reason"]
     assert steps["kill_switch"]["status"] == "passed" and steps["network"]["status"] == "passed"
@@ -609,7 +621,7 @@ def test_a_proxy_that_stopped_working_can_be_swapped_during_setup_on_a_new_phone
     assert saved["la"]["profile_id"] is None and saved["la"]["assigned"] is False  # One account, one proxy.
 
     progress = run_setup()
-    assert progress["state"] == "waiting_login" and phone.agents[11].proxy["host"] == "72.1.183.109"
+    assert progress["state"] == "done" and phone.agents[11].proxy["host"] == "72.1.183.109"
 
 
 def test_permission_state_is_read_from_the_right_user():
@@ -628,3 +640,21 @@ def test_permission_state_is_read_from_the_right_user():
     assert not granted and "USER_FIXED" in flags
     assert parse_permission_state(dumpsys, 0, "android.permission.CAMERA") == (True, {"USER_SET"})
     assert parse_permission_state(dumpsys, 12, "android.permission.CAMERA") is None
+
+
+def test_adding_a_phone_user_whose_facebook_account_is_already_an_account_says_so_plainly(phone, tmp_path, monkeypatch):
+    run_setup()
+    monkeypatch.setattr(android_ownership, "IDENTITY_FILE", tmp_path / "other.json")
+    (tmp_path / "pool.json").write_text("[]")
+    shutil.rmtree(tmp_path / "profiles" / "profile_020")
+    android_devices.scan_device("PIXEL")
+
+    def taken(*args, **kwargs):
+        raise android_devices.IdentityTaken("may only use the same proxy", {"profile_id": "p9", "name": "Empire"},
+                                            {"id": "x", "label": "1.2.3.4:5"}, True)
+    monkeypatch.setattr(android_devices, "import_user", taken)
+    with pytest.raises(ValueError) as caught:
+        android_ownership.import_from_phone("PIXEL", 11)
+    assert not isinstance(caught.value, android_devices.IdentityTaken)
+    assert 'labelled "Anna"' in str(caught.value) and 'already the account "Empire"' in str(caught.value)
+    assert "same proxy" not in str(caught.value)

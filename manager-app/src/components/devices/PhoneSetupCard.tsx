@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, Circle, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import { SetupProgress } from '../../types/device';
-import { confirmAccountLogin, fetchAccountSetup, startAccountSetup, startFacebookReady } from '../../services/devices';
+import { fetchAccountSetup, startAccountSetup, startFacebookReady } from '../../services/devices';
 import { Button } from '../ui/Button';
 import { setVisibleInterval } from '../../services/visibleInterval';
 import { cn } from '../ui/cn';
@@ -16,6 +16,20 @@ const ICON = {
   running: <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-300" aria-label="Running" />,
   pending: <Circle className="h-3 w-3 text-zinc-600" aria-label="Not done yet" />,
 };
+
+type Step = SetupProgress['steps'][number];
+
+/** "Log in to Facebook" and "Get Facebook ready" show as one step: setup goes straight on to get
+ * Facebook ready, which also checks the login, so only its failure needs the person (Retry). */
+export function shownSteps(steps: Step[]): Step[] {
+  const login = steps.find(step => step.key === 'login');
+  const ready = steps.find(step => step.key === 'facebook_ready');
+  if (!login || !ready) return steps;
+  const merged: Step = login.status !== 'passed' ? login
+    : ready.status === 'passed' ? login
+    : { ...login, status: ready.status, reason: ready.status === 'failed' ? ready.reason || 'Facebook did not get ready.' : login.reason };
+  return steps.filter(step => step !== ready).map(step => step === login ? merged : step);
+}
 
 /** Sets a phone account up on its phone, step by step, and ends with the operator's Facebook login. */
 export function PhoneSetupCard({ active = true, profile, onOpenScreen, onChanged }: {
@@ -60,6 +74,7 @@ export function PhoneSetupCard({ active = true, profile, onOpenScreen, onChanged
 
   const failed = progress?.steps.find(step => step.status === 'failed');
   const ready = progress?.steps.find(step => step.key === 'facebook_ready');
+  const steps = progress ? shownSteps(progress.steps) : [];
   const started = progress && progress.state !== 'not_started';
   // A new run checks every step again and repairs what changed; the login stays as it was.
   const recheck = <Button size="sm" variant="outline" loading={busy === 'recheck'} disabled={busy === 'action'}
@@ -71,7 +86,7 @@ export function PhoneSetupCard({ active = true, profile, onOpenScreen, onChanged
       : 'Installs the companion app, sends the proxy, turns on the kill switch and checks the network before Facebook is installed.'}
       {' '}Steps that are already done are skipped, so Retry and Recheck are always safe.</p>
     {progress && <ol className="space-y-1.5">
-      {progress.steps.map(step => <li key={step.key} className="flex items-start gap-2">
+      {steps.map(step => <li key={step.key} className="flex items-start gap-2">
         <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">{ICON[step.status]}</span>
         <span className="min-w-0">
           <span className={cn(step.status === 'pending' ? 'text-zinc-500' : 'text-zinc-200')}>{step.label}</span>
@@ -81,16 +96,12 @@ export function PhoneSetupCard({ active = true, profile, onOpenScreen, onChanged
       </li>)}
     </ol>}
     <div className="mt-3 flex flex-wrap items-center gap-2">
-      {progress?.state === 'waiting_login' ? <>
-        <Button size="sm" variant="outline" onClick={onOpenScreen}>Open the phone screen</Button>
-        <Button size="sm" loading={busy === 'action'} disabled={busy === 'recheck'} onClick={() => void act(() => confirmAccountLogin(profile.id))}>I’m logged in</Button>
-        {recheck}
-        <span className="text-[11px] text-zinc-500">Log in to Facebook on the phone screen, then confirm.</span>
-      </> : !running && progress?.state === 'done' ? <>
+      {!running && progress?.state === 'done' ? <>
         {ready?.status !== 'passed' && <Button size="sm" variant="outline" loading={busy === 'action'} disabled={busy === 'recheck'} onClick={() => void act(() => startFacebookReady(profile.id))}>
           {ready?.status === 'failed' ? <><RotateCcw className="mr-1.5 h-3.5 w-3.5" />Retry</> : 'Get Facebook ready'}</Button>}
+        {ready?.status === 'failed' && <Button size="sm" variant="outline" onClick={onOpenScreen}>Open the phone screen</Button>}
         {recheck}
-        {ready?.status !== 'passed' && <span className="text-[11px] text-zinc-500">Opens Facebook’s gallery once so its first-use screens never stop a post. Nothing is posted.</span>}
+        {ready?.status === 'pending' && <span className="text-[11px] text-zinc-500">Opens Facebook’s gallery once so its first-use screens never stop a post. Nothing is posted.</span>}
       </> : !running && progress?.state !== 'done' && <Button size="sm" loading={busy === 'action'} onClick={() => void act(() => startAccountSetup(profile.id))}>
         {failed ? <><RotateCcw className="mr-1.5 h-3.5 w-3.5" />Retry</> : started ? 'Continue setup' : 'Start setup'}</Button>}
       {running && <span className="flex items-center gap-1.5 text-[11px] text-zinc-400"><Loader2 className="h-3 w-3 animate-spin" />
