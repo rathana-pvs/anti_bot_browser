@@ -1,3 +1,38 @@
+# Version 3.0.0
+
+- **Phone Manager**: a new page for phones, their Android users and
+  backups. It shows each phone's connection and who holds it, the
+  Facebook identity on every Android user, and both its own backup library
+  and Hybrid's (read only, logins never shown).
+- **Back up and restore** an Android user's Facebook data as a durable
+  job. A restore checks the archive first, saves the user's current data
+  as a "Before restore" backup, verifies every file, and rolls back on
+  failure. Back up all, Clean all and Restore many work across users.
+- **Read** who is logged in on a user (or on every user of a phone with
+  Read all). An account gets its Facebook UID once; the same identity on
+  two accounts, or another identity on the phone, puts the account on
+  hold. A new Identities tab lists them.
+- **Set up account**: a user holding a restored or read login gets its
+  account from that login (name, UID, a free proxy, its Page) with no new
+  sign-in. Cleaning a user now deletes its account and frees its proxy.
+- **Page Manager**: keeps Pages and their admins, and each account's
+  working Page. PC warming visits and "Read PC identities" link accounts
+  to their Page. Each Page shows a health level and a followers chart. An
+  admin that exists only in a backup can be restored onto a free Android
+  user. Add Page asks only for the link and name; Add admin is a search
+  box over every identity.
+- **ADB root**: no Android user is opened, switched, controlled or given
+  a queued job while its phone's ADB runs as root. Queued jobs wait
+  instead of failing, and the device pages show an "ADB root · accounts
+  paused" badge.
+- Phone holds survive a backend restart, and a manual switch in progress
+  defers a job instead of failing it.
+- Fix: phone commands sent through `adb shell` were cut short, so Read
+  found no account and Backup found no app data.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 2.5.8
 
 - **Fill Page info**: fill a Facebook Page's bio, email, phone, profile
