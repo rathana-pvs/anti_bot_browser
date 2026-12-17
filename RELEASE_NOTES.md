@@ -1,6 +1,10 @@
 # Version 3.0.1
 
 - Includes the Phone Manager and Page Manager changes described below.
+- **Copy from phone**: a button on the phone screen copies the phone's
+  clipboard to this PC. Ctrl+C on the phone screen copies what is selected
+  on the phone (in view only, it takes the phone's clipboard as it is), and
+  text copied on the phone comes over by itself while the screen is open.
 - Fixes the phone-viewer test harness so the signed release build can complete.
 
 **Linux only.** After installing, run **Settings → Setup and repair → Install /
