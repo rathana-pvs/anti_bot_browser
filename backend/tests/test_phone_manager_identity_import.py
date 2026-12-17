@@ -11,7 +11,6 @@ from backend.core.jobs import maintenance_jobs
 from backend.core.resources import phone_reservations
 from backend.modules.phone_manager import identity_import, jobs, library
 from backend.modules.phone_manager import module as phone_manager_module  # noqa: F401
-from backend.services.web_gateway import GATEWAY_HEADER
 from backend.tests.test_phone_manager_capture import wait_finished
 from backend.tests.test_phone_manager_restore import hybrid_archive
 
@@ -202,10 +201,8 @@ def test_invalid_accounts_json_names_the_account_not_its_values(desktop, listing
     assert "private-pass" not in result["error"] and not library.identities()
 
 
-def test_refused_web_and_oversize_requests_never_start_a_job(desktop, monkeypatch):
+def test_oversize_requests_never_start_a_job(desktop, monkeypatch):
     payload = export_zip("Name|12345678")
-    assert desktop.post(f"{BASE}/identities/import", content=payload,
-                        headers={GATEWAY_HEADER: "1"}).status_code == 403
     monkeypatch.setattr(identity_import, "MAX_UPLOAD_BYTES", 16)
     assert desktop.post(f"{BASE}/identities/import", content=payload).status_code == 413
     assert not maintenance_jobs.jobs(module=jobs.MODULE)

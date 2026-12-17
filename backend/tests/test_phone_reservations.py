@@ -154,23 +154,23 @@ def guarded_app():
     return TestClient(app)
 
 
-def test_phone_manager_routes_answer_on_this_pc_only(phone):
+def test_phone_manager_routes_answer_on_this_pc_and_through_web_access(phone):
     hold_maintenance(USB)
     client = guarded_app()
     local = client.get("/api/phone-manager/reservations")
     assert local.status_code == 200
     assert local.json()[0]["holder"] == "maintenance:test"
     assert "pid" not in local.json()[0]
-    assert client.get("/api/phone-manager/reservations", headers={GATEWAY_HEADER: "1"}).status_code == 403
-    assert client.post(f"/api/phone-manager/reservations/{USB}/clear", headers={GATEWAY_HEADER: "1"}).status_code == 403
+    remote = client.get("/api/phone-manager/reservations", headers={GATEWAY_HEADER: "1"})
+    assert remote.status_code == 200 and remote.json() == local.json()
 
 
-def test_the_module_list_says_phone_manager_is_desktop_only_from_the_web(phone):
+def test_the_module_list_says_phone_manager_is_available_from_the_web(phone):
     client = guarded_app()
     [local] = [m for m in client.get("/api/modules").json() if m["id"] == "phone_manager"]
     [remote] = [m for m in client.get("/api/modules", headers={GATEWAY_HEADER: "1"}).json() if m["id"] == "phone_manager"]
-    assert local["available"] and local["access"] == module_registry.DESKTOP_ONLY
-    assert not remote["available"] and remote["reason"]
+    assert local["available"] and local["access"] == module_registry.REMOTE_ALLOWED
+    assert remote["available"] and remote["reason"] is None
 
 
 def test_clearing_needs_an_interrupted_reservation(phone, monkeypatch):

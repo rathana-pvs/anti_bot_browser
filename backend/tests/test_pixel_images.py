@@ -150,7 +150,7 @@ def test_corrupted_index_is_preserved_on_import(images):
     assert index.read_text() == "broken"
 
 
-def test_desktop_routes_and_gateway_isolation(images, monkeypatch):
+def test_routes_answer_on_this_pc_and_through_web_access(images, monkeypatch):
     pair(images)
     app = FastAPI()
     module_registry.include_modules(app)
@@ -160,7 +160,7 @@ def test_desktop_routes_and_gateway_isolation(images, monkeypatch):
     assert api.post(f"/api/phone-manager/phones/{SERIAL}/pixel-images/match").json()["matching_ids"]
     for method, path in [("GET", "/api/phone-manager/pixel-images"),
                          ("POST", f"/api/phone-manager/phones/{SERIAL}/pixel-images/match")]:
-        assert api.request(method, path, headers={GATEWAY_HEADER: "1"}).status_code == 403
+        assert api.request(method, path, headers={GATEWAY_HEADER: "1"}).status_code == 200
 
 
 # --- reading the model and build from the image's own AVB footer ----------------------------------

@@ -146,13 +146,13 @@ def test_the_library_location_is_saved_only_where_a_library_exists(hybrid, tmp_p
     assert reset["custom"] is False and reset["available"] is False
 
 
-def test_library_routes_are_refused_through_the_web_gateway(hybrid):
+def test_library_routes_answer_through_web_access(hybrid):
     api = client()
     for url in ("/api/phone-manager/library", "/api/phone-manager/library/status",
                 f"/api/phone-manager/phones/{USB}/identities"):
-        assert api.get(url, headers={GATEWAY_HEADER: "1"}).status_code == 403
+        assert api.get(url, headers={GATEWAY_HEADER: "1"}).status_code == 200
     assert api.put("/api/phone-manager/library/location", json={"data_dir": None},
-                   headers={GATEWAY_HEADER: "1"}).status_code == 403
+                   headers={GATEWAY_HEADER: "1"}).status_code == 200
 
 
 def test_an_unknown_phone_is_not_found(hybrid):

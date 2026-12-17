@@ -459,12 +459,11 @@ def test_filing_the_same_job_twice_keeps_one_backup(phone, tmp_path):
     assert len(library.listing()) == 1
 
 
-def test_capture_routes_answer_on_this_pc_only(phone, monkeypatch):
+def test_capture_routes_answer_through_web_access_too(phone, monkeypatch):
     app = FastAPI()
     module_registry.include_modules(app)
     api = TestClient(app)
-    assert api.post(f"/api/phone-manager/phones/{USB}/users/11/backups", headers={GATEWAY_HEADER: "1"}).status_code == 403
-    assert api.get("/api/phone-manager/jobs", headers={GATEWAY_HEADER: "1"}).status_code == 403
+    assert api.get("/api/phone-manager/jobs", headers={GATEWAY_HEADER: "1"}).status_code == 200
     assert android_devices.hold_for_job(USB, "post:e1")
     monkeypatch.setattr(jobs, "AdbClient", lambda: phone)
     refused = api.post(f"/api/phone-manager/phones/{USB}/users/11/backups")
