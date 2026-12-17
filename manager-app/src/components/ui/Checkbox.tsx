@@ -1,22 +1,30 @@
+import { useRef } from 'react';
 import * as CheckboxPrimitive from '@radix-ui/react-checkbox';
 import { Check, Minus } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
 
+/** How the checkbox was changed: Shift held on the click selects a range in lists (see useRangeSelect). */
+export interface CheckboxChange { shiftKey: boolean }
+
 interface CheckboxProps {
   id?: string;
   checked: boolean | 'indeterminate';
-  onCheckedChange: (checked: boolean) => void;
+  onCheckedChange: (checked: boolean, change: CheckboxChange) => void;
   ariaLabel?: string;
   disabled?: boolean;
   className?: string;
 }
 
 export function Checkbox({ id, checked, onCheckedChange, ariaLabel, disabled, className }: CheckboxProps) {
+  // Radix reports only the new state; the click before it says whether Shift was held.
+  const shift = useRef(false);
   return (
     <CheckboxPrimitive.Root
       checked={checked}
       id={id}
-      onCheckedChange={(value) => onCheckedChange(value === true)}
+      onMouseDown={(event) => { if (event.shiftKey) event.preventDefault(); /* no text selection on Shift+click */ }}
+      onClick={(event) => { shift.current = event.shiftKey; }}
+      onCheckedChange={(value) => { const shiftKey = shift.current; shift.current = false; onCheckedChange(value === true, { shiftKey }); }}
       aria-label={ariaLabel}
       disabled={disabled}
       className={twMerge(

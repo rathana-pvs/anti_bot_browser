@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { setIds, useRangeSelect } from '../hooks/useRangeSelect';
 import {
   AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock, Copy, Download, ExternalLink, Eye, Loader2, MessageCircle, Pause, Pencil, Play, Plus,
   RotateCcw, Search, ShieldAlert, Square, Trash2, User, X,
@@ -447,14 +448,13 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
     return items;
   };
 
+  // Shift+click picks every removable item between this one and the last one clicked.
+  const pickRange = useRangeSelect(removableAttention.map(item => item.execution_id),
+    (ids, on) => setPicked(current => setIds(current, ids, on)));
   const pickFor = (item: QueueExecutionItem) => ({
     checked: picked.has(item.execution_id),
     disabledReason: removeBlockedReason(item),
-    onChange: (checked: boolean) => setPicked(current => {
-      const next = new Set(current);
-      if (checked) next.add(item.execution_id); else next.delete(item.execution_id);
-      return next;
-    }),
+    onChange: (checked: boolean, { shiftKey }: { shiftKey: boolean }) => pickRange(item.execution_id, checked, shiftKey),
   });
   const renderRows = (items: QueueExecutionItem[], pickable = false) => <div className="divide-y divide-zinc-800/70">
     {items.map(item => <QueueRow key={item.execution_id} item={item} profileName={profileName(item.profile_id)}

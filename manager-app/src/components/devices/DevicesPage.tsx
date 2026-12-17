@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
 import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
 import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/device';
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
@@ -797,11 +798,8 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
       return kept.size === current.size ? current : kept;
     });
   }, [linkedKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const tick = (profileId: string, on: boolean) => setTicked(current => {
-    const next = new Set(current);
-    if (on) next.add(profileId); else next.delete(profileId);
-    return next;
-  });
+  // Shift+click ticks every linked account between this one and the last one clicked.
+  const tick = useRangeSelect(linked.map(user => user.profile_id!), (ids, on) => setTicked(current => setIds(current, ids, on)));
   const allTicked = linked.length > 0 && linked.every(user => ticked.has(user.profile_id!));
 
   const removeTicked = async () => {
@@ -859,7 +857,7 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
           {scan.users.map(user => <tr key={user.user_id} className={cn('border-t border-zinc-800/70', online && user.current && 'bg-emerald-500/5')}>
             <td className="w-8 py-2.5 pl-3 pr-0">
               {!user.control_user && user.profile_id && <Checkbox checked={ticked.has(user.profile_id)} disabled={removing}
-                ariaLabel={`Tick ${user.profile_name || 'account'}`} onCheckedChange={on => tick(user.profile_id!, on)} />}
+                ariaLabel={`Tick ${user.profile_name || 'account'}`} onCheckedChange={(on, { shiftKey }) => tick(user.profile_id!, on, shiftKey)} />}
             </td>
             <td className="px-3 py-2.5">
               <p className="flex items-center gap-2 font-medium text-zinc-100">{user.name && user.name !== 'null' ? user.name : user.user_id === 0 ? 'Owner' : `User ${user.user_id}`}

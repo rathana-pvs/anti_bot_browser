@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Folder, Loader2 } from 'lucide-react';
 import { Profile } from '../types/profile';
 import { groupProfiles } from '../utils/profileGroups';
 import { Checkbox } from './ui/Checkbox';
+import { useRangeSelect } from '../hooks/useRangeSelect';
 import { STAGE_META, STAGE_ORDER, StageBadge, StageView } from './accounts/accountHealth';
 
 export function GroupedProfileSelector({ profiles, selectedIds, onChange, busyProfileIds = [], disabledProfileIds = [], maxHeightClass = 'max-h-[45vh]', stages }: {
@@ -24,6 +25,12 @@ export function GroupedProfileSelector({ profiles, selectedIds, onChange, busyPr
     const allSelected = ids.every((id) => selectedIds.includes(id));
     onChange(allSelected ? selectedIds.filter((id) => !ids.includes(id)) : [...new Set([...selectedIds, ...ids])]);
   };
+  // Shift+click selects every account between this one and the last one clicked, across open folders.
+  const pick = useRangeSelect(groups.filter(group => expandedGroups.has(group.name)).flatMap(group => group.members.map(p => p.id)),
+    (ids, on) => {
+      const allowed = ids.filter(id => !blocked(id));
+      onChange(on ? [...new Set([...selectedIds, ...allowed])] : selectedIds.filter(id => !allowed.includes(id)));
+    });
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-3 text-xs">
       <button type="button" className="text-blue-400" onClick={() => onChange([...new Set([...selectedIds, ...eligible.map((p) => p.id)])])}>Select all</button>
@@ -76,7 +83,7 @@ export function GroupedProfileSelector({ profiles, selectedIds, onChange, busyPr
           <div id={groupId} hidden={collapsed} className="border-t border-zinc-800">
             {group.members.map((p) => <label htmlFor={`${selectorId}-profile-${p.id}`} key={p.id}
               className={`flex items-center gap-3 px-3 py-2.5 transition-colors ${blocked(p.id) ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'} ${selectedIds.includes(p.id) ? 'bg-blue-500/10' : 'hover:bg-zinc-800/40'}`}>
-              <Checkbox id={`${selectorId}-profile-${p.id}`} disabled={blocked(p.id)} checked={selectedIds.includes(p.id)} onCheckedChange={() => toggle([p.id])} ariaLabel={`Select ${p.name}`} />
+              <Checkbox id={`${selectorId}-profile-${p.id}`} disabled={blocked(p.id)} checked={selectedIds.includes(p.id)} onCheckedChange={(on, { shiftKey }) => pick(p.id, on, shiftKey)} ariaLabel={`Select ${p.name}`} />
               <div className="min-w-0 flex-1"><div className="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
                 <span className="truncate">{p.name}</span>{stages?.[p.id] && <StageBadge view={stages[p.id]} compact />}</div>
                 <div className="truncate text-[10px] text-zinc-500">{p.id} · {held.has(p.id) ? `On hold${p.account?.on_hold?.note ? `: ${p.account.on_hold.note}` : ''}` : disabledProfileIds.includes(p.id) ? (p.runtime?.kind === 'android_user' ? 'Live runs on PC accounts only' : 'Check Live settings in Edit profile') : p.network?.proxy_host || 'Direct network'}</div></div>

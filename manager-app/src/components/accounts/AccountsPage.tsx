@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
 import { ChevronDown, ChevronRight, ExternalLink, FileUp, Flag, FolderOpen, FolderPlus, ListChecks, Loader2, Monitor, Plus, Rows3, Search, Smartphone, Users, X } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import { ProxyItem, proxyAddressLabel, proxyHolders } from '../../types/proxy';
@@ -196,11 +197,9 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
   const selectedProfiles = profiles.filter(p => selected.has(p.id));
   const allVisibleSelected = visible.length > 0 && visible.every(p => selected.has(p.id));
 
-  const toggle = (id: string) => setSelected(current => {
-    const next = new Set(current);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
+  // Shift+click ticks or unticks every shown account between this one and the last one clicked.
+  const pickRange = useRangeSelect(visible.map(p => p.id), (ids, on) => setSelected(current => setIds(current, ids, on)));
+  const toggle = (id: string, shiftKey = false) => pickRange(id, !selected.has(id), shiftKey);
   const toggleAll = () => setSelected(allVisibleSelected ? new Set() : new Set(visible.map(p => p.id)));
 
   const clearSelection = () => setSelected(new Set());
@@ -252,7 +251,7 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
   const renderRow = (profile: Profile) => <AccountRow key={profile.id} profile={profile} devices={devices} workingPage={workingPage(profile, pageNames)}
     onOpenDevice={() => { const key = deviceKeyOf(profile, devices); onOpenDevice(key === PC_DEVICE ? null : key); }} activity={activity.get(profile.id)!} stage={stages.get(profile.id)!}
             network={networkSignal(profile, proxies)} proxyShare={<ProxyShareBadge profile={profile} proxies={proxies} profiles={profiles}
-              active={!!filterProxy && proxyHolders(filterProxy).includes(profile.id)} onFilter={toggleProxyFilter} />} selected={selected.has(profile.id)} busy={busyIds.has(profile.id)} onToggle={() => toggle(profile.id)}
+              active={!!filterProxy && proxyHolders(filterProxy).includes(profile.id)} onFilter={toggleProxyFilter} />} selected={selected.has(profile.id)} busy={busyIds.has(profile.id)} onToggle={shiftKey => toggle(profile.id, shiftKey)}
             onOpen={() => handlers.open(profile.id, 'browser')} onDragStart={startDrag(profile)}
             menuItems={() => singleMenu(profile)}
             onOpenQueue={() => handlers.openQueue(profile.id)}
@@ -409,7 +408,7 @@ function AccountRow({ profile, devices, workingPage: worksAs, onOpenDevice, netw
   workingPage: PageName | null;
   /** Opens the account's device on the Devices page. */
   onOpenDevice: () => void; network: HealthSignal; proxyShare: React.ReactNode; activity: AccountActivity; stage: StageView; selected: boolean; busy: boolean;
-  onToggle: () => void; onOpen: () => void; onOpenQueue: () => void; onDragStart: (event: React.DragEvent) => void; menuItems: () => ReturnType<typeof accountMenu>;
+  onToggle: (shiftKey?: boolean) => void; onOpen: () => void; onOpenQueue: () => void; onDragStart: (event: React.DragEvent) => void; menuItems: () => ReturnType<typeof accountMenu>;
   onContextMenu: (event: React.MouseEvent) => void; onMenuKey: (event: React.KeyboardEvent) => void;
 }) {
   const notes = browserNotes(profile);
@@ -426,8 +425,8 @@ function AccountRow({ profile, devices, workingPage: worksAs, onOpenDevice, netw
     aria-label={`${profile.name}, ${deviceLabel(profile, devices)}, ${phone?.label ?? STATUS_LABEL[profile.status]}`}
     className={cn(ROW_GRID, 'cursor-pointer border-b border-zinc-800/70 px-3 py-2.5 text-xs outline-none transition-colors last:border-b-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500',
       selected ? 'bg-blue-950/25' : 'hover:bg-zinc-900/60')}>
-    <span onClick={(e) => { e.stopPropagation(); onToggle(); }} className="-my-2.5 -ml-3 flex cursor-pointer items-center self-stretch py-2.5 pl-3 pr-2">
-      <Checkbox checked={selected} onCheckedChange={onToggle} ariaLabel={`Select ${profile.name}`} className="pointer-events-none" />
+    <span onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }} onClick={(e) => { e.stopPropagation(); onToggle(e.shiftKey); }} className="-my-2.5 -ml-3 flex cursor-pointer items-center self-stretch py-2.5 pl-3 pr-2">
+      <Checkbox checked={selected} onCheckedChange={() => onToggle()} ariaLabel={`Select ${profile.name}`} className="pointer-events-none" />
     </span>
     <div className="min-w-0">
       <p className="flex items-center gap-1.5 truncate font-medium text-zinc-100">

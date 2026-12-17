@@ -45,7 +45,7 @@ export function QueueThumb({ item, onPreview, size = 'sm' }: { item: QueueExecut
 /** A tick box at the start of the row, for choosing rows to act on together. */
 export interface QueueRowPick {
   checked: boolean;
-  onChange: (checked: boolean) => void;
+  onChange: (checked: boolean, change: { shiftKey: boolean }) => void;
   /** Why this row can't be picked, e.g. it is running or unresolved. */
   disabledReason?: string;
 }

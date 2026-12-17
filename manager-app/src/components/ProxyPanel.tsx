@@ -5,6 +5,7 @@ import type { ProxyElsewhere } from '../services/api';
 import { Download, Globe, Plus, Trash2, Activity, MapPin, X, Loader2, Search, Lock, Folder, Gauge, Monitor, Smartphone, Users, RefreshCw, Settings2 } from 'lucide-react';
 import { useAppDialog } from './ui/AppDialogProvider';
 import { Checkbox } from './ui/Checkbox';
+import { useRangeSelect } from '../hooks/useRangeSelect';
 import { Select } from './ui/Select';
 import { SortButton, sortRows, useSort } from './ui/sort';
 import { useProxyLocationFilter } from './ProxyLocationFilter';
@@ -142,6 +143,9 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
       return next;
     });
   };
+  // Shift+click selects every proxy between this one and the last one clicked, in the order shown.
+  const shownOrder = groups.flatMap(group => visibleProxies.filter(p => (p.group || '') === group).map(p => p.id));
+  const pickProxy = useRangeSelect(shownOrder, toggleSelection);
 
   /** Checks these proxies several at once. A single proxy, or `force`, is checked even if it was checked today. */
   const checkProxies = async (ids?: string[], force = false) => {
@@ -482,7 +486,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
                 <tr key={proxy.id} className={selectedIds.has(proxy.id) ? 'bg-blue-500/5' : 'hover:bg-zinc-800/30'}>
                   <td className="py-2.5 pl-3">
                     <Checkbox ariaLabel={`Select ${proxy.host}:${proxy.port}`} checked={selectedIds.has(proxy.id)}
-                      disabled={busy} onCheckedChange={(checked) => toggleSelection([proxy.id], checked)} />
+                      disabled={busy} onCheckedChange={(checked, { shiftKey }) => pickProxy(proxy.id, checked, shiftKey)} />
                   </td>
                   <td className="px-3 py-2.5">
                     <div className="flex items-center gap-2">
