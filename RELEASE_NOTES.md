@@ -1,3 +1,27 @@
+# Version 3.1.0
+
+- **Restore ticked users**: on Phone Manager's Android users tab, tick users
+  and choose **Restore selected**. Each user gets an identity (unused ones
+  first, never one already on another user of the phone) and they are
+  restored one after another.
+- **Long lists stay fast**: the Identities and Backups tabs show the first
+  100 rows by default (First 100 / 250 / 500 / Show all) and draw only the
+  rows on screen. In Backups, **Select all N matching** reaches the rows
+  past the limit.
+- **Shift+click** selects a range of rows on Accounts, the account picker,
+  Proxies, the posting queue, Devices and Phone Manager.
+- **Phone pickers** show each phone's serial, whether it is offline, and
+  whether it is rooted or has ADB root on, so look-alike phones are told
+  apart.
+- **Phone Manager works through web access**; reservations, the root check
+  and phone locks still apply.
+- **Pixel images**: a saved image pair matches a phone of the same model
+  whose build is in the same family, and Root installs the Magisk app
+  (from the library) when the phone has none.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.0.2
 
 - **Remove several accounts at once**: on the Devices page, tick linked
