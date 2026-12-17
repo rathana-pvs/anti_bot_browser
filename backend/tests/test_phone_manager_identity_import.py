@@ -110,10 +110,11 @@ def test_import_files_accounts_with_credentials_and_backups_by_uid(desktop):
 
 
 def test_reimport_skips_duplicate_content_updates_logins_and_fills_a_missing_uid(desktop):
-    first = import_zip(desktop, export_zip("Name|11111|one|", ("unknown.gz", backup(b"same"))))
+    same = backup(b"same")  # built once: gzip stamps the time, so two builds can differ
+    first = import_zip(desktop, export_zip("Name|11111|one|", ("unknown.gz", same)))
     assert first["result"]["unmatched"] == 1
-    again = import_zip(desktop, export_zip("Name|11111|two|2FA\nOther|22222", ("profiles/11111.gz", backup(b"same")),
-                                           ("copy-11111.gz", backup(b"same"))))
+    again = import_zip(desktop, export_zip("Name|11111|two|2FA\nOther|22222", ("profiles/11111.gz", same),
+                                           ("copy-11111.gz", same)))
     assert again["state"] == "succeeded", again
     assert again["result"]["backups_added"] == 0 and again["result"]["duplicates"] == 2
     [row] = library.listing()

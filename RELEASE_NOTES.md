@@ -1,3 +1,22 @@
+# Version 3.0.2
+
+- **Remove several accounts at once**: on the Devices page, tick linked
+  accounts in a phone's user table and choose **Remove from this PC**. The
+  accounts are deleted on this PC and their proxies freed; the phone keeps
+  Facebook and every app's data on those users.
+- The Devices list hides offline phones that have no accounts, puts online
+  phones first in name order (Pixel 7 before Pixel 10), and shows how many
+  phones are online.
+- **Identity import** reads `accounts.json` from an export ZIP when it is
+  there (otherwise the name|UID|password|2FA TXT). The name may be empty,
+  and a bad TXT line says which rule it breaks.
+- **Pixel flashing**: fastboot no longer loads the app's bundled libraries,
+  and a phone that reconnects into the bootloader is found even when the
+  device list misses it.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.0.1
 
 - Includes the Phone Manager and Page Manager changes described below.
