@@ -9,6 +9,9 @@ the slot the phone is running are written. Before anything is written:
 - the phone's maintenance reservation is held, so no job, switch or backup can use it meanwhile;
 - in the bootloader, fastboot must report the same model, an unlocked bootloader and the same slot.
 
+Rooting installs the Magisk app first when the phone has none (from the APK saved in the library,
+see `magisk_apk`), while the phone is still in Android, before anything is written.
+
 A phone that does not come back after a flash can be unrooted from the bootloader: the original of
 the pair last flashed on that phone (remembered in `flashes.json`) is written back, after fastboot
 confirms the model and slot. Nothing else is ever flashed from the bootloader.
@@ -28,7 +31,7 @@ import uuid
 from typing import Any, Callable
 
 from backend.core.resources import phone_reservations
-from backend.modules.phone_manager import pixel_images
+from backend.modules.phone_manager import magisk_apk, pixel_images
 from backend.modules.phone_manager.pixel_images import ImageError
 from backend.services import android_devices
 from backend.services.adb_client import AdbClient, AdbError, adb_path, validate_serial
@@ -287,9 +290,13 @@ def _back_in_android(job: dict, client: AdbClient, fastboot: Fastboot, phone: st
 
 
 def _run(job: dict, pair: dict, slot: str, client: AdbClient, fastboot: Fastboot, holder: str,
-         sleep: Callable[[float], None], from_bootloader: bool) -> None:
+         sleep: Callable[[float], None], from_bootloader: bool, install_magisk: bool = False) -> None:
     phone, action = job["phone"], job["action"]
     try:
+        if install_magisk:
+            _step(job, "Installing the Magisk app")
+            installed = magisk_apk.install(client, phone)
+            _step(job, f"Installed Magisk {installed['version']}")
         if not from_bootloader:
             _step(job, "Restarting into the bootloader")
             client.reboot_bootloader(phone)
@@ -307,7 +314,7 @@ def _run(job: dict, pair: dict, slot: str, client: AdbClient, fastboot: Fastboot
         _write(fastboot, job, phone, pair, action, slot)
         _back_in_android(job, client, fastboot, phone, action, sleep)
         _finish(job, "done")
-    except (FlashError, AdbError, ImageError) as exc:
+    except (FlashError, AdbError, ImageError, magisk_apk.ApkError) as exc:
         _finish(job, "failed", error=str(exc))
     except Exception as exc:  # never leave the job "running"
         _finish(job, "failed", error=f"Unexpected error: {exc}")
@@ -353,11 +360,15 @@ def start(serial: str, pair_id: str, action: str, *, client: AdbClient | None = 
         slot = device["slot"].lstrip("_")
         if slot not in ("a", "b"):
             raise FlashError("The phone's active slot could not be read.")
+        try:
+            install_magisk = action == ROOT and magisk_apk.ready_for_root(client, phone)
+        except magisk_apk.ApkError as exc:
+            raise FlashError(str(exc)) from exc
     except Exception:
         phone_reservations.release(phone, holder)
         raise
     job = _new_job(phone, action, pair_id)
-    args = (job, pair, slot, client, fastboot, holder, sleep, False)
+    args = (job, pair, slot, client, fastboot, holder, sleep, False, install_magisk)
     if background:
         threading.Thread(target=_run, args=args, daemon=True, name=f"pixel-{action}-{phone}").start()
     else:

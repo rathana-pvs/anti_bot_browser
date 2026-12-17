@@ -1,11 +1,12 @@
 """Rooting and unrooting a Pixel writes only a checked pair's image, to the running slot, and only
 after the phone and its bootloader both confirm the model, build, unlocked state and slot."""
 import subprocess
+import zipfile
 
 import pytest
 
 from backend.core.resources import phone_reservations
-from backend.modules.phone_manager import flashing, pixel_images
+from backend.modules.phone_manager import flashing, magisk_apk, pixel_images
 from backend.services.adb_client import AdbError
 from backend.tests.test_pixel_images import BUILD, SERIAL, avb_image, images  # noqa: F401  (fixture)
 
@@ -13,12 +14,14 @@ from backend.tests.test_pixel_images import BUILD, SERIAL, avb_image, images  # 
 class Phone:
     """ADB on a phone that reboots into the bootloader and back."""
 
-    def __init__(self, product="cheetah", build=BUILD, locked="0", slot="_a", connection="usb", boots=True):
+    def __init__(self, product="cheetah", build=BUILD, locked="0", slot="_a", connection="usb", boots=True,
+                 magisk=31100):
         self.props = {"manufacturer": "Google", "product": product, "build_id": build, "android_version": "17",
                       "slot": slot, "flash_locked": locked,
                       "fingerprint": f"google/{product}/{product}:17/{build}/123:user/release-keys"}
         self.connection, self.boots = connection, boots
         self.in_android, self.su = True, False
+        self.magisk, self.installed_apk = magisk, None  # the Magisk app's version code, None when absent
         self.calls = []
 
     def devices(self):
@@ -29,15 +32,36 @@ class Phone:
             raise AdbError("device not found")
         if command == "getprop sys.boot_completed":
             return "1\n"
+        if command == f"pm list packages --user 0 --show-versioncode {magisk_apk.PACKAGE}":
+            return f"package:{magisk_apk.PACKAGE} versionCode:{self.magisk}\n" if self.magisk else ""
+        if command == f"pm path --user 0 {magisk_apk.PACKAGE}":
+            return "package:/data/app/~~x==/com.topjohnwu.magisk-y==/base.apk\n" if self.magisk else ""
         return "\n".join(f"{key}={value}" for key, value in self.props.items())
 
     def root_signs(self, serial):
         # The Magisk app stays installed either way; only su means rooted.
         return {"rooted": True, "reasons": ["Magisk", "su"] if self.su else ["Magisk"]}
 
+    def install_apk(self, serial, user_id, apk):
+        self.calls.append(f"install user {user_id}")
+        self.installed_apk = open(apk, "rb").read()
+        self.magisk = magisk_apk.read_apk(apk)["version_code"]
+
+    def pull(self, serial, remote, local):
+        self.calls.append(f"pull {remote}")
+        magisk_zip(local, code=self.magisk)
+
     def reboot_bootloader(self, serial):
         self.calls.append("reboot bootloader")
         self.in_android = False
+
+
+def magisk_zip(path, code=31100):
+    with zipfile.ZipFile(path, "w") as apk:
+        for name in magisk_apk.REQUIRED:
+            body = f"MAGISK_VER='{code / 1000:.1f}'\nMAGISK_VER_CODE={code}\n" if name.endswith("util_functions.sh") else "x"
+            apk.writestr(name, body)
+    return path
 
 
 class Bootloader:
@@ -252,3 +276,56 @@ def test_detection_failure_preserves_the_error_and_never_flashes_another_phone(i
     assert "USB permission denied" in job["error"] and "Nothing was written" in job["error"]
     assert not bootloader.flashed
     assert phone_reservations.holder(SERIAL) is None
+
+
+def test_root_installs_the_saved_magisk_app_first_on_a_phone_without_it(images):
+    magisk_apk.save(magisk_zip(images / "Magisk-v31.1.apk"), "imported")
+    phone = Phone(magisk=None)
+    job, phone, bootloader, _ = flash(images, phone=phone)
+    assert job["state"] == "done" and job["rooted"] is True
+    assert phone.calls[:2] == ["install user 0", "reboot bootloader"]
+    assert phone.installed_apk == (pixel_images.IMAGE_DIR / "magisk.apk").read_bytes()
+    assert "Installed Magisk 31.1" in [step["text"] for step in job["steps"]]
+
+
+def test_root_is_refused_before_anything_when_the_phone_and_the_library_have_no_magisk(images):
+    phone = Phone(magisk=None)
+    pair, _ = saved_pair(images)
+    with pytest.raises(flashing.FlashError, match="no Magisk app"):
+        flashing.start(SERIAL, pair["id"], "root", client=phone, fastboot=Bootloader(phone), background=False)
+    assert phone.calls == [] and phone_reservations.holder(SERIAL) is None
+
+
+def test_a_phone_with_magisk_is_not_reinstalled_and_its_app_is_kept_for_other_phones(images):
+    job, phone, bootloader, _ = flash(images)
+    assert job["state"] == "done"
+    assert not any(call.startswith("install") for call in phone.calls)
+    assert magisk_apk.saved()["version_code"] == 31100 and magisk_apk.saved()["origin"] == f"phone {SERIAL}"
+
+
+def test_unroot_neither_needs_nor_installs_magisk(images):
+    phone = Phone(magisk=None)
+    job, phone, _, _ = flash(images, action="unroot", phone=phone)
+    assert job["state"] == "done" and phone.installed_apk is None
+
+
+def test_only_a_newer_magisk_replaces_the_saved_one_and_other_apks_are_refused(images):
+    assert magisk_apk.save(magisk_zip(images / "new.apk", 31100), "imported")["kept_new"]
+    assert not magisk_apk.save(magisk_zip(images / "old.apk", 30700), "imported")["kept_new"]
+    assert magisk_apk.saved()["version"] == "31.1"
+    other = images / "other.apk"
+    with zipfile.ZipFile(other, "w") as apk:
+        apk.writestr("AndroidManifest.xml", "x")
+    with pytest.raises(magisk_apk.ApkError, match="not a Magisk APK"):
+        magisk_apk.save(other, "imported")
+    (pixel_images.IMAGE_DIR / "magisk.apk").write_bytes(b"changed")
+    assert magisk_apk.saved()["intact"] is False
+    assert magisk_apk.save(magisk_zip(images / "old.apk", 30700), "imported")["kept_new"]  # a damaged copy is replaced
+
+
+def test_import_folder_saves_a_magisk_apk_found_beside_the_images(images):
+    folder = images / "drop"
+    folder.mkdir()
+    magisk_zip(folder / "Magisk.apk")
+    result = pixel_images.import_folder(folder)
+    assert result["magisk"]["version"] == "31.1" and result["magisk"]["kept_new"]

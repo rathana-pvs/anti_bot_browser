@@ -19,11 +19,26 @@ export interface PixelImagePair {
   made_on?: string[];
 }
 
+/** The Magisk APK saved here, which Root installs on a phone that has no Magisk app. */
+export interface MagiskApk {
+  version: string;
+  version_code: number;
+  filename: string;
+  /** "imported", or "phone <serial>" when it was saved from a phone's installed app. */
+  origin: string;
+  saved_at: number;
+  size: number;
+  sha256: string;
+  intact: boolean;
+}
+
 export interface PixelImageImport {
   imported: PixelImagePair[];
   already: PixelImagePair[];
   skipped: { file: string; reason: string }[];
   originals: number;
+  /** The Magisk APK kept after the import; kept_new when one from this folder replaced it. */
+  magisk: (MagiskApk & { kept_new: boolean }) | null;
 }
 
 export interface PixelImageMatch {
@@ -37,6 +52,10 @@ export interface PixelImageMatch {
   usb: boolean;
   /** An `su` is on the phone now (the Magisk app alone does not count). */
   magisk_root: boolean;
+  /** The Magisk app's version code on the phone; null when it is not installed. */
+  magisk_app: number | null;
+  /** The APK saved here (the phone's copy is saved when newer), or null. */
+  magisk_apk: MagiskApk | null;
   flashing_available: boolean;
 }
 
@@ -65,6 +84,8 @@ export const fetchPixelFlash = (jobId: string) => get<PixelFlashJob>(`/pixel-ima
 export const fetchBootloaderPhones = () => get<BootloaderPhone[]>('/pixel-images/bootloader', 'Could not list phones in the bootloader');
 export const restoreFromBootloader = (serial: string) =>
   postJson<PixelFlashJob>(`/pixel-images/bootloader/${encodeURIComponent(serial)}/restore`, 'Could not start the restore');
+
+export const fetchMagiskApk = () => get<MagiskApk | null>('/pixel-images/magisk', 'Could not read the saved Magisk app');
 
 export const fetchPixelImages = () => get<PixelImagePair[]>('/pixel-images', 'Could not load Pixel images');
 

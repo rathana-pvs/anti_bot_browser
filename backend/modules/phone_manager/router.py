@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect
 
 from backend.core.jobs import maintenance_jobs
 from backend.core.resources import phone_reservations
-from backend.modules.phone_manager import flashing, hybrid_library, identities, identity_import, jobs, leftovers, library, pixel_images, set_up_account
+from backend.modules.phone_manager import flashing, hybrid_library, magisk_apk, identities, identity_import, jobs, leftovers, library, pixel_images, set_up_account
 from backend.services import android_devices
 from backend.services.adb_client import AdbError
 
@@ -30,6 +30,12 @@ def list_pixel_images() -> list[dict]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.get("/pixel-images/magisk")
+def saved_magisk_apk() -> dict | None:
+    """The Magisk APK Root installs on a phone that has no Magisk app, or None."""
+    return magisk_apk.public(magisk_apk.saved())
+
+
 class PixelImageFolder(BaseModel):
     folder: str
 
@@ -37,7 +43,8 @@ class PixelImageFolder(BaseModel):
 @router.post("/pixel-images/import")
 def import_pixel_images(body: PixelImageFolder) -> dict:
     """Imports every Magisk patch in a folder with its untouched original, reading each image's
-    model and build from its own footer. Nothing on a phone changes."""
+    model and build from its own footer, and keeps the newest Magisk APK in it. Nothing on a phone
+    changes."""
     try:
         return pixel_images.import_folder(Path(body.folder))
     except pixel_images.ImageError as exc:

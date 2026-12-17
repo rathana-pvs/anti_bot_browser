@@ -84,7 +84,10 @@ def test_match_reads_live_firmware_and_does_not_flash(images):
     # A match only reads: it says flashing is possible (matching pair, unlocked) but writes nothing.
     assert result["flashing_available"]
     assert result["bootloader_unlocked"]
-    assert len(phone.commands) == 1 and "getprop ro.build.id" in phone.commands[0]
+    assert "getprop ro.build.id" in phone.commands[0]
+    # Besides the firmware, only whether the Magisk app is installed is read.
+    assert phone.commands[1:] == ["pm list packages --user 0 --show-versioncode com.topjohnwu.magisk"]
+    assert result["magisk_app"] is None and result["magisk_apk"] is None
     assert phone_reservations.holder(SERIAL) is None
 
 

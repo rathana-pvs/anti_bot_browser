@@ -249,7 +249,9 @@ def import_folder(folder: Path) -> dict:
     """Finds the images in a folder (and its subfolders), reads what each one is from its footer,
     and imports each Magisk patch with the untouched original of the same model, build and
     partition. Nothing is matched by file or folder names except the serial a patch was filed under.
-    Returns {imported, already, skipped: [{file, reason}], originals: count of originals found}."""
+    A Magisk APK in the folder is saved too, for Root to install on a phone that has no Magisk app.
+    Returns {imported, already, skipped: [{file, reason}], originals: count of originals found,
+    magisk: the APK kept (with kept_new) or None}."""
     folder = Path(folder).expanduser()
     if not folder.is_absolute() or not folder.is_dir():
         raise ImageError("Choose a folder that exists on this computer.")
@@ -286,7 +288,16 @@ def import_folder(folder: Path) -> dict:
         elif row["id"] not in {done["id"] for done in imported + already}:
             already.append(row)
         known[row["id"]] = row.get("made_on") or []
-    return {"imported": imported, "already": already, "skipped": skipped, "originals": len(originals)}
+    from backend.modules.phone_manager import magisk_apk
+    magisk, magisk_new = None, False
+    for path in sorted(p for p in folder.rglob("*.apk") if p.is_file())[:MAX_FOLDER_IMAGES]:
+        try:
+            magisk = magisk_apk.save(path, "imported")  # the newest one is kept
+            magisk_new = magisk_new or magisk["kept_new"]
+        except magisk_apk.ApkError as error:
+            skipped.append({"file": relative(path), "reason": str(error)})
+    return {"imported": imported, "already": already, "skipped": skipped, "originals": len(originals),
+            "magisk": magisk and {**magisk_apk.public(magisk), "kept_new": magisk_new}}
 
 
 def _integrity(image: dict, partition: str) -> bool:
@@ -365,9 +376,25 @@ def match_device(serial: str, client: AdbClient | None = None) -> dict:
                 "bootloader_unlocked": device["flash_locked"] == "0", "usb": read["connection"] in (None, "usb"),
                 # Only an `su` is root: the Magisk app alone is installed before rooting, to make the patch.
                 "magisk_root": bool(signs and "su" in signs["reasons"]),
+                **_magisk_app(client, phone),
                 "flashing_available": bool(matches) and device["flash_locked"] == "0"}
     finally:
         phone_reservations.release(phone, holder)
+
+
+def _magisk_app(client: AdbClient, phone: str) -> dict:
+    """The Magisk app on the phone (version code, or None) and the APK saved here; the phone's copy
+    is saved when it is newer. Never fails the check."""
+    from backend.modules.phone_manager import magisk_apk
+    try:
+        version = magisk_apk.phone_version(client, phone)
+    except AdbError:
+        version = None
+    try:
+        kept = magisk_apk.save_from_phone(client, phone, version) if version is not None else magisk_apk.saved()
+    except (AdbError, magisk_apk.ApkError, OSError):
+        kept = magisk_apk.saved()
+    return {"magisk_app": version, "magisk_apk": magisk_apk.public(kept)}
 
 
 def image_path(image: dict) -> Path:

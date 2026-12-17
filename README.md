@@ -699,9 +699,16 @@ firmware fingerprint and build ID. A matching pair must have intact checksums
 and match both the device codename and exact build. Changing the phone or
 refreshing clears the previous check. Matching uses the shared phone reservation
 and waits for existing maintenance or automation to finish before a new check.
-Imported patches retain an unverified device-of-origin status. This screen
-provides storage and compatibility checks; it does not flash images or install
-or remove Magisk.
+Imported patches retain an unverified device-of-origin status.
+
+**Root** writes the matching pair's Magisk patch to the phone's active slot. When
+the phone has no Magisk app, Root first installs the Magisk APK saved in the
+library (the app grants root requests such as Shell, which Read and Backup need).
+The library keeps the newest Magisk APK it has seen: one placed in a folder given
+to **Import folder**, or the app installed on a connected phone, saved when that
+phone is checked or rooted. Nothing is downloaded. Without a saved APK, Root is
+refused on a phone that lacks the app, before anything is written. **Unroot**
+writes the original back and leaves the Magisk app installed.
 
 To import additional pairs, make a JSON array containing records such as:
 

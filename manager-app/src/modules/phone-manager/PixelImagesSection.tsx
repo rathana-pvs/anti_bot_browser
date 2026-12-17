@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AndroidDevice } from '../../types/device';
-import { BootloaderPhone, fetchBootloaderPhones, fetchPixelFlash, fetchPixelImages, flashPixelImage, importPixelImageFolder, matchPixelImages, PixelFlashJob, PixelImageMatch, PixelImagePair, restoreFromBootloader } from '../../services/phoneManager';
+import { BootloaderPhone, fetchBootloaderPhones, fetchMagiskApk, fetchPixelFlash, fetchPixelImages, flashPixelImage, importPixelImageFolder, MagiskApk, matchPixelImages, PixelFlashJob, PixelImageMatch, PixelImagePair, restoreFromBootloader } from '../../services/phoneManager';
 import { pickFolder } from '../../services/pageInfo';
 import { useAppDialog } from '../../components/ui/AppDialogProvider';
 import { Alert } from '../../components/ui/Alert';
@@ -23,6 +23,7 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
   const { showAlert, showConfirm, showToast } = useAppDialog();
   const [flash, setFlash] = useState<PixelFlashJob | null>(null);
   const [inBootloader, setInBootloader] = useState<BootloaderPhone[]>([]);
+  const [magisk, setMagisk] = useState<MagiskApk | null>(null);
 
   // Follow a running root/unroot; when it ends, read the phone again.
   useEffect(() => {
@@ -51,6 +52,7 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
       ? `Root ${serial} with the Magisk patch for ${pair.model} ${pair.build_id}?\n\nThe phone restarts into its bootloader, `
         + `the patch is written to ${pair.partition} on its active slot only, and it restarts. Its data and accounts stay. `
         + (madeHere ? 'This patch was made on this phone.' : 'This patch was not made on this phone: Magisk recommends patching on the phone itself.')
+        + (match?.magisk_app == null && apk ? `\n\nThe phone has no Magisk app: Magisk ${apk.version} is installed on it first.` : '')
         + '\n\nKeep the USB cable in until it is done. No job can use the phone meanwhile.'
       : `Unroot ${serial}?\n\nThe phone restarts into its bootloader, the untouched original ${pair.partition} for ${pair.build_id} `
         + 'is written to its active slot, and it restarts. Its data and accounts stay. Keep the USB cable in until it is done.',
@@ -75,12 +77,16 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     }
   };
   const connected = phones.filter(phone => phone.state === 'device');
+  // The check saves a newer Magisk from the phone, so its answer is the freshest.
+  const apk = match?.magisk_apk ?? magisk;
+  const apkUsable = Boolean(apk?.intact);
 
   useEffect(() => {
     let current = true;
     setError('');
     fetchPixelImages().then(rows => { if (current) setPairs(rows); })
       .catch(reason => { if (current) setError(String(reason.message || reason)); });
+    fetchMagiskApk().then(saved => { if (current) setMagisk(saved); }).catch(() => undefined);
     return () => { current = false; };
   }, [refreshKey, reload]);
 
@@ -119,13 +125,14 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
       const lines = [
         `${plural(result.imported.length, 'new pair')} imported, ${result.already.length} already saved.`,
         ...result.imported.map(pair => `• ${pair.model} ${pair.build_id} ${pair.partition}${pair.made_on?.length ? ` · made on ${pair.made_on.join(', ')}` : ''}`),
+        ...(result.magisk?.kept_new ? [`Magisk app ${result.magisk.version} saved.`] : []),
       ];
       if (result.skipped.length) {
         await showAlert([...lines, '', 'Skipped:', ...result.skipped.slice(0, 20).map(item => `• ${item.file}: ${item.reason}`),
           ...(result.skipped.length > 20 ? [`…and ${result.skipped.length - 20} more`] : [])].join('\n'),
         { title: 'Some images were not imported', variant: 'warning' });
       } else {
-        showToast(lines[0], 'success');
+        showToast(lines.filter(line => !line.startsWith('•')).join(' '), 'success');
       }
     } catch (reason) {
       await showAlert(reason instanceof Error ? reason.message : 'Could not import the images', { title: 'Not imported', variant: 'warning' });
@@ -140,9 +147,13 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
       <div className="min-w-0 flex-1">
         <h2 className="text-sm font-semibold text-zinc-100">Pixel boot images</h2>
         <p className="mt-1 text-xs text-zinc-400">Original and Magisk-patched images saved in this app. Match by Pixel model and exact firmware build.</p>
+        <p className="mt-1 text-xs text-zinc-500" title="Root installs this on a phone that has no Magisk app. Put a Magisk APK in the folder you import, or check a phone that has Magisk: the newest one is kept.">
+          {apk ? `Magisk app ${apk.version} saved${apk.origin.startsWith('phone ') ? ` from ${apk.origin.slice(6)}` : ''}${apk.intact ? '' : ' · missing or changed, import it again'}`
+            : 'No Magisk app saved: put the Magisk APK in the folder you import, or check a phone that has Magisk.'}
+        </p>
       </div>
       <Button size="sm" variant="outline" onClick={() => void importFolder()} loading={importing}
-        title="Pick a folder: each Magisk patch in it is saved with the untouched original of the same model and build, read from the images themselves">
+        title="Pick a folder: each Magisk patch in it is saved with the untouched original of the same model and build, read from the images themselves, and a Magisk APK in it is saved for Root to install">
         Import folder
       </Button>
     </div>
@@ -178,7 +189,7 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     {match && <div className="space-y-2 rounded-panel border border-border p-4 text-xs text-zinc-300" aria-live="polite">
       <p className="font-medium">{match.device.product || 'Unknown Pixel'} · {match.device.build_id || 'Unknown build'} · Android {match.device.android_version || 'unknown'}</p>
       <p>{match.reason}</p>
-      <p className="text-zinc-500">Slot: {match.device.slot || 'unknown'} · Bootloader: {match.device.flash_locked === '0' ? 'unlocked' : match.device.flash_locked === '1' ? 'locked' : 'unknown'} · {match.magisk_root ? 'Rooted (su found)' : 'Not rooted'}{match.usb ? '' : ' · Not on USB'}</p>
+      <p className="text-zinc-500">Slot: {match.device.slot || 'unknown'} · Bootloader: {match.device.flash_locked === '0' ? 'unlocked' : match.device.flash_locked === '1' ? 'locked' : 'unknown'} · {match.magisk_root ? 'Rooted (su found)' : 'Not rooted'} · {match.magisk_app != null ? `Magisk app ${(match.magisk_app / 1000).toFixed(1)}` : 'No Magisk app'}{match.usb ? '' : ' · Not on USB'}</p>
     </div>}
     <Alert variant="info">Root and Unroot appear on a pair after Check model and build finds it matches the phone, with an unlocked bootloader, on USB. Only that pair's partition on the phone's active slot is written; data and accounts stay.</Alert>
     {!pairs && !error && <Spinner label="Checking saved images" />}
@@ -199,8 +210,11 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
         {match.magisk_root
           ? <Button size="sm" variant="outline" onClick={() => void startFlash(pair, 'unroot')} disabled={!match.flashing_available || !match.usb || flash?.state === 'running'}
             title="The phone is rooted: write the untouched original back">Unroot</Button>
-          : <Button size="sm" onClick={() => void startFlash(pair, 'root')} disabled={!match.flashing_available || !match.usb || flash?.state === 'running'}
-            title="The phone is not rooted: write this Magisk patch">Root</Button>}
+          : <Button size="sm" onClick={() => void startFlash(pair, 'root')}
+            disabled={!match.flashing_available || !match.usb || flash?.state === 'running' || (match.magisk_app == null && !apkUsable)}
+            title={match.magisk_app == null ? 'The phone is not rooted: install the Magisk app, then write this Magisk patch' : 'The phone is not rooted: write this Magisk patch'}>Root</Button>}
+        {!match.magisk_root && match.magisk_app == null && !apkUsable
+          && <span className="text-xs text-amber-400">The phone has no Magisk app and none is saved: put the Magisk APK in a folder and use Import folder.</span>}
         {!match.usb && <span className="text-xs text-amber-400">Connect the phone with a USB cable to flash it.</span>}
         {!match.bootloader_unlocked && <span className="text-xs text-amber-400">The bootloader is locked; unlocking it wipes the phone, so it is never done here.</span>}
       </div>}
