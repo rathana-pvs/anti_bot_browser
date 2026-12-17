@@ -16,10 +16,12 @@ confirms the model and slot. Nothing else is ever flashed from the bootloader.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -37,6 +39,8 @@ BOOTLOADER_WAIT_S = 90.0
 BOOT_WAIT_S = 240.0
 FLASH_TIMEOUT_S = 180.0
 POLL_S = 2.0
+DETECTION_TIMEOUT_S = 3.0
+logger = logging.getLogger(__name__)
 
 _jobs: dict[str, dict[str, Any]] = {}
 _jobs_lock = threading.Lock()
@@ -51,12 +55,23 @@ def fastboot_path() -> str | None:
     configured = os.environ.get("FASTBOOT_PATH")
     if configured:
         return configured if os.path.isfile(configured) else None
-    found = shutil.which("fastboot")
-    if found:
-        return found
     adb = adb_path()
     sibling = os.path.join(os.path.dirname(adb), "fastboot") if adb else None
-    return sibling if sibling and os.path.isfile(sibling) else None
+    if sibling and os.path.isfile(sibling) and os.access(sibling, os.X_OK):
+        return sibling
+    return shutil.which("fastboot")
+
+
+def _fastboot_environment() -> dict[str, str]:
+    """System platform-tools must not load the frozen backend's bundled libraries."""
+    env = os.environ.copy()
+    if getattr(sys, "frozen", False) and sys.platform.startswith("linux"):
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if original:
+            env["LD_LIBRARY_PATH"] = original
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    return env
 
 
 class Fastboot:
@@ -67,7 +82,8 @@ class Fastboot:
         if not self.binary:
             raise FlashError("fastboot is not installed. Install Android platform-tools and reopen the app.")
         try:
-            result = subprocess.run([self.binary, *args], capture_output=True, text=True, timeout=timeout, check=False)
+            result = subprocess.run([self.binary, *args], capture_output=True, text=True, timeout=timeout,
+                                    check=False, env=_fastboot_environment())
         except subprocess.TimeoutExpired as exc:
             raise FlashError(f"fastboot timed out: {' '.join(args[:3])}") from exc
         except OSError as exc:
@@ -78,11 +94,25 @@ class Fastboot:
         return output
 
     def devices(self) -> list[str]:
-        return [line.split()[0] for line in self._run(["devices"]).splitlines()
-                if line.strip() and line.split()[-1] == "fastboot"]
+        output = self._run(["devices"], timeout=DETECTION_TIMEOUT_S)
+        if "no permissions" in output.lower() or "permission denied" in output.lower():
+            raise FlashError("fastboot cannot access the USB device. Check Android USB/udev permissions. "
+                             + output.strip()[-400:])
+        devices = []
+        for line in output.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "fastboot":
+                try:
+                    serial = validate_serial(parts[0])
+                except ValueError:
+                    continue
+                devices.append(serial)
+        return devices
 
     def getvar(self, serial: str, name: str) -> str:
-        found = re.search(rf"^{re.escape(name)}:\s*(\S*)", self._run(["-s", validate_serial(serial), "getvar", name]), re.M)
+        found = re.search(rf"^\s*(?:\(bootloader\)\s*)?{re.escape(name)}:\s*(\S*)",
+                          self._run(["-s", validate_serial(serial), "getvar", name],
+                                    timeout=DETECTION_TIMEOUT_S), re.M)
         return found.group(1).strip() if found else ""
 
     def flash(self, serial: str, partition: str, path: str) -> None:
@@ -175,6 +205,36 @@ def _wait(check: Callable[[], bool], seconds: float, sleep: Callable[[float], No
     return False
 
 
+def _wait_for_bootloader(job: dict, fastboot: Fastboot, phone: str,
+                         sleep: Callable[[float], None]) -> None:
+    """Enumeration can miss a reconnect; also ask this exact serial a read-only question."""
+    deadline = time.monotonic() + BOOTLOADER_WAIT_S
+    last_error = None
+    for _ in range(max(1, int(BOOTLOADER_WAIT_S / POLL_S))):
+        if time.monotonic() >= deadline:
+            break
+        try:
+            if phone in fastboot.devices():
+                return
+        except FlashError as exc:
+            last_error = str(exc)
+        try:
+            if fastboot.getvar(phone, "product"):
+                return  # Model, unlocked state and slot are still checked before writing.
+        except FlashError as exc:
+            # Keep a useful enumeration error (e.g. permissions) over a generic probe timeout.
+            if not last_error:
+                last_error = str(exc)
+        sleep(POLL_S)
+    detail = f" Last fastboot error: {last_error}" if last_error else ""
+    message = (f"fastboot could not communicate with phone {phone}. Check the USB connection and Android "
+               "USB permissions. If the phone is on the bootloader screen, choose Start to return to Android. "
+               f"Nothing was written.{detail}")
+    _step(job, message)
+    logger.warning("Pixel bootloader detection failed for %s: %s", phone, message)
+    raise FlashError(message)
+
+
 def _check_bootloader(fastboot: Fastboot, phone: str, pair: dict, slot: str | None) -> str:
     """Asks the bootloader itself; returns the slot letter to write."""
     product = fastboot.getvar(phone, "product")
@@ -234,9 +294,7 @@ def _run(job: dict, pair: dict, slot: str, client: AdbClient, fastboot: Fastboot
             _step(job, "Restarting into the bootloader")
             client.reboot_bootloader(phone)
             _step(job, "Waiting for the bootloader")
-            if not _wait(lambda: phone in fastboot.devices(), BOOTLOADER_WAIT_S, sleep):
-                raise FlashError("The phone did not show up in the bootloader. Check the USB cable; if it is on the "
-                                 "bootloader screen, choose Start to go back to Android. Nothing was written.")
+            _wait_for_bootloader(job, fastboot, phone, sleep)
         _step(job, "Checking the bootloader")
         try:
             _check_bootloader(fastboot, phone, pair, slot)

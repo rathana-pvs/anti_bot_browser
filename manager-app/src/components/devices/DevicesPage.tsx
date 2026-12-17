@@ -379,11 +379,19 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
     }
   };
 
-  const phones = data?.devices ?? [];
+  // An offline phone with no accounts is hidden (unless it is the one open). Online phones come
+  // first, then by name (natural order, so "Pixel 7" comes before "Pixel 10").
+  const phones = (data?.devices ?? []).filter(d => d.state === 'device' || (d.profile_count ?? 0) > 0 || d.serial === selected).sort((a, b) =>
+    Number(b.state === 'device') - Number(a.state === 'device')
+    || a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' })
+    || a.serial.localeCompare(b.serial));
   return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
     <header className="flex items-center gap-3 border-b border-border px-5 py-3">
       <div className="min-w-0 flex-1">
-        <h1 className="text-sm font-semibold text-zinc-100">Devices</h1>
+        <h1 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">Devices
+          {phones.length > 0 && <span className="text-xs font-normal text-zinc-400" title="Phones in the list below that are connected over ADB, out of all phones listed">
+            {phones.filter(d => d.state === 'device').length} of {phones.length} {phones.length === 1 ? 'phone' : 'phones'} online</span>}
+        </h1>
         <p className="text-[11px] text-zinc-500">This PC runs browser accounts. Each Android user on a phone can hold one account. An account never moves between devices.</p>
       </div>
       <Button variant="outline" size="sm" onClick={() => void load()} loading={loading}>

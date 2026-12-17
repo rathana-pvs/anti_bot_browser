@@ -319,7 +319,7 @@ def import_export(job_id: str, accounts: dict[str, list[str]], staged: list[dict
                 now = _now()
                 added = existing = 0
                 for uid, fields in accounts.items():
-                    name, password, secret, extra = fields[0], fields[2], fields[3], fields[4:]
+                    name, password, secret, extra = fields[0] or None, fields[2], fields[3], fields[4:]
                     row = db.execute("SELECT 1 FROM identities WHERE uid = ?", (uid,)).fetchone()
                     if row is None:
                         db.execute("""INSERT INTO identities (uid, name, password, secret, extra_json, created, updated, source)

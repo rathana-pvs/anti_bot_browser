@@ -1,5 +1,7 @@
 """Rooting and unrooting a Pixel writes only a checked pair's image, to the running slot, and only
 after the phone and its bootloader both confirm the model, build, unlocked state and slot."""
+import subprocess
+
 import pytest
 
 from backend.core.resources import phone_reservations
@@ -141,3 +143,112 @@ def test_the_bootloader_restore_needs_a_flash_this_app_made(images):
     phone.in_android = False
     with pytest.raises(flashing.FlashError, match="has not flashed this phone"):
         flashing.restore_from_bootloader(SERIAL, client=phone, fastboot=Bootloader(phone), background=False)
+
+
+@pytest.mark.parametrize("listing", [
+    "PIXEL123\tfastboot\n",
+    "  PIXEL123 fastboot usb:1-5.7.2\nOTHERPHONE fastboot\n",
+])
+def test_fastboot_device_listing_accepts_transport_details(monkeypatch, listing):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw:
+                        subprocess.CompletedProcess(a[0], 0, listing, ""))
+    assert SERIAL in flashing.Fastboot("/platform-tools/fastboot").devices()
+
+
+def test_fastboot_reports_usb_permissions_instead_of_an_empty_list(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw:
+                        subprocess.CompletedProcess(a[0], 0, "no permissions\tfastboot\n", ""))
+    with pytest.raises(flashing.FlashError, match="USB/udev permissions"):
+        flashing.Fastboot("/platform-tools/fastboot").devices()
+
+
+@pytest.mark.parametrize("original", [None, "/opt/system-libs"])
+def test_frozen_fastboot_uses_system_libraries(monkeypatch, original):
+    monkeypatch.setattr(flashing.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(flashing.sys, "platform", "linux")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/_MEI-backend")
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+    if original:
+        monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", original)
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    flashing.Fastboot("/platform-tools/fastboot").devices()
+    assert calls[0]["env"].get("LD_LIBRARY_PATH") == original
+    assert "LD_LIBRARY_PATH_ORIG" not in calls[0]["env"]
+    assert flashing.os.environ["LD_LIBRARY_PATH"] == "/tmp/_MEI-backend"
+
+
+def test_development_fastboot_preserves_the_library_environment(monkeypatch):
+    monkeypatch.setattr(flashing.sys, "frozen", False, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/development-libs")
+    assert flashing._fastboot_environment()["LD_LIBRARY_PATH"] == "/opt/development-libs"
+
+
+def test_fastboot_prefers_the_configured_adb_platform_tools(monkeypatch, tmp_path):
+    fastboot = tmp_path / "fastboot"
+    fastboot.touch(mode=0o755)
+    monkeypatch.delenv("FASTBOOT_PATH", raising=False)
+    monkeypatch.setattr(flashing, "adb_path", lambda: str(tmp_path / "adb"))
+    monkeypatch.setattr(flashing.shutil, "which", lambda _: "/usr/bin/fastboot")
+    assert flashing.fastboot_path() == str(fastboot)
+
+
+@pytest.mark.parametrize("reply", ["product: husky\n", "(bootloader) product: husky\n"])
+def test_fastboot_reads_bootloader_variables_from_stderr(monkeypatch, reply):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(args, 0, "", reply)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert flashing.Fastboot("/platform-tools/fastboot").getvar(SERIAL, "product") == "husky"
+    assert calls[0][0] == ["/platform-tools/fastboot", "-s", SERIAL, "getvar", "product"]
+    assert calls[0][1]["timeout"] == flashing.DETECTION_TIMEOUT_S
+
+
+@pytest.mark.parametrize("listing_fails", [False, True])
+def test_root_continues_when_the_selected_phone_answers_but_enumeration_misses_it(images, listing_fails):
+    class MissingFromListing(Bootloader):
+        def devices(self):
+            if listing_fails:
+                raise flashing.FlashError("Enumeration temporarily unavailable")
+            return ["OTHERPHONE"]
+
+    phone = Phone()
+    bootloader = MissingFromListing(phone)
+    job, _, bootloader, _ = flash(images, phone=phone, bootloader=bootloader)
+    assert job["state"] == "done"
+    assert bootloader.flashed[0][0] == "init_boot_a"
+
+
+def test_direct_detection_does_not_bypass_the_model_check(images):
+    phone = Phone()
+    bootloader = Bootloader(phone, product="husky")
+    bootloader.devices = lambda: []
+    job, _, bootloader, _ = flash(images, phone=phone, bootloader=bootloader)
+    assert job["state"] == "failed" and "not cheetah" in job["error"]
+    assert not bootloader.flashed and phone.in_android
+
+
+def test_detection_failure_preserves_the_error_and_never_flashes_another_phone(images):
+    class Unreachable(Bootloader):
+        def devices(self):
+            raise flashing.FlashError("USB permission denied")
+
+        def getvar(self, serial, name):
+            assert serial == SERIAL
+            raise flashing.FlashError("fastboot timed out")
+
+    phone = Phone()
+    bootloader = Unreachable(phone)
+    job, _, bootloader, _ = flash(images, phone=phone, bootloader=bootloader)
+    assert job["state"] == "failed"
+    assert "USB permission denied" in job["error"] and "Nothing was written" in job["error"]
+    assert not bootloader.flashed
+    assert phone_reservations.holder(SERIAL) is None

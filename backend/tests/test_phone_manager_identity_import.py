@@ -62,7 +62,7 @@ def test_import_files_accounts_with_credentials_and_backups_by_uid(desktop):
         "No backup|55555|||\n",
         ("profiles/87654321.tar.gz", backup(b"new")), ("profiles/12345678.tgz", backup(b"old")),
         ("loose/unknown-99999.gz", backup(b"none")),
-        ("device_info/87654321.tar.gz", b"not opened"), ("accounts.json", b"{}"),
+        ("device_info/87654321.tar.gz", b"not opened"),
     )
     response = desktop.post(f"{BASE}/identities/import", params={"collection": "  Batch   7 "}, content=data)
     assert response.status_code == 202
@@ -71,7 +71,7 @@ def test_import_files_accounts_with_credentials_and_backups_by_uid(desktop):
     result = desktop.get(f"{BASE}/jobs/{job_id}").json()
     assert result["state"] == "succeeded", result
     assert result["result"] == {"accounts": 3, "added": 2, "existing": 1, "backups_added": 3, "duplicates": 0,
-                                "unmatched": 1, "ignored_files": 2}
+                                "unmatched": 1, "ignored_files": 1}
     assert result["target"] == {} and not phone_reservations.reservations()
 
     identities = {row["uid"]: row for row in desktop.get(f"{BASE}/identities").json()}
@@ -153,6 +153,52 @@ def test_invalid_exports_leave_no_partial_identities(desktop, data, detail):
     assert "private value" not in result["error"] and "private-pass" not in result["error"]
     assert not library.identities() and not library.listing()
     assert not (library.LIBRARY_DIR / "staging").exists() or not any((library.LIBRARY_DIR / "staging").iterdir())
+
+
+def test_parse_accepts_long_cookie_fields_and_tabs_and_names_the_broken_rule():
+    cookie = "c_user=61568152319436; xs=" + "x" * 3000 + ";"
+    accounts = identity_import.parse_accounts(
+        f"Jeremy Culbreth|61568152319436|pw|SECRET|mail@example.com|mailpw|{cookie}|November 2024|New York\n"
+        "Lashawn\tHuston |\t100019158528265|pw|LEIQ 7QPR\n")
+    assert accounts["61568152319436"][6] == cookie
+    assert accounts["100019158528265"][:2] == ["Lashawn Huston", "100019158528265"]
+    assert identity_import.parse_accounts("|12345|pw")["12345"][0] == ""  # a name is optional
+    for text, reason in [("A|12345\nwrapped cookie tail", "no | separator"), ("A|12345\n" + "n" * 300 + "|12345", "name"),
+                         ("A|12345\nB|12a45|private-pass", "UID"), ("A|12345|" + "p" * 2000, "field 3 is too long")]:
+        with pytest.raises(identity_import.InvalidExport, match="line 2" if "\n" in text else "line 1") as info:
+            identity_import.parse_accounts(text)
+        assert reason in str(info.value) and "private-pass" not in str(info.value)
+
+
+def test_accounts_json_is_preferred_over_a_broken_txt(desktop):
+    listing = [{"name": "Json name", "uid": "61568152319436", "password": "pw-1", "2fa": "SECRET1",
+                "email": "a@example.com", "passmail": "mailpw", "cookie": "c_user=61568152319436; xs=1|2;",
+                "date created": "", "primary": ""},
+               {"name": "", "uid": 100019158528265, "password": None, "2fa": "LEIQ 7QPR"}]
+    data = export_zip("this|TXT line is broken\nand never read",
+                      ("profiles/61568152319436.tar.gz", backup(b"json")),
+                      ("accounts.json", json.dumps(listing).encode()))
+    job_id = desktop.post(f"{BASE}/identities/import", content=data).json()["id"]
+    wait_finished(job_id)
+    result = desktop.get(f"{BASE}/jobs/{job_id}").json()
+    assert result["state"] == "succeeded", result
+    assert result["result"]["accounts"] == 2 and result["result"]["ignored_files"] == 1
+    saved = library.credentials("61568152319436")
+    assert saved["password"] == "pw-1" and saved["extra"][:3] == ["a@example.com", "mailpw", "c_user=61568152319436; xs=1|2;"]
+    assert not library.credentials("100019158528265")["password"]
+
+
+@pytest.mark.parametrize(("listing", "detail"), [
+    (b"not json", "not valid JSON"),
+    (b'{"x": 1}', "must be a list"),
+    (b'[{"uid": "61568152319436"}, {"uid": "12a45", "password": "private-pass"}]', "account 2 in accounts.json: the UID (uid)"),
+    (b'[{"uid": "12345"}, {"uid": "12345"}]', "Duplicate account ID"),
+    (b'[{"uid": "12345", "password": {"private-pass": 1}}]', "not text"),
+])
+def test_invalid_accounts_json_names_the_account_not_its_values(desktop, listing, detail):
+    result = import_zip(desktop, export_zip("Name|12345", ("accounts.json", listing)))
+    assert result["state"] == "failed" and detail in result["error"], result
+    assert "private-pass" not in result["error"] and not library.identities()
 
 
 def test_refused_web_and_oversize_requests_never_start_a_job(desktop, monkeypatch):

@@ -943,7 +943,7 @@ function JobOutcome({ job }: { job: MaintenanceJob }) {
         {!!result.unmatched && <span className="text-amber-300"> · {result.unmatched} without an account</span>}
       </p>}
       {!!result.ignored_files && <p className="text-[11px] text-zinc-500">
-        {result.ignored_files} export file{result.ignored_files === 1 ? '' : 's'} skipped (accounts.json, device_info/)</p>}
+        {result.ignored_files} export file{result.ignored_files === 1 ? '' : 's'} skipped (device_info/, or the TXT when accounts.json is used)</p>}
     </div>;
   }
   if (job.operation === 'read') {
@@ -2090,7 +2090,7 @@ function IdentitiesSection({ active }: { active: boolean }) {
       </Button>
     </div>
     <p id="identity-import-scope" className="text-xs text-zinc-400">
-      The ZIP’s account list (name|UID|password|2FA) and its Facebook backups are saved in Phone Manager’s private library.
+      The ZIP’s account list (accounts.json, or a name|UID|password|2FA TXT) and its Facebook backups are saved in Phone Manager’s private library.
       Saved logins are never shown in lists.</p>
     {importError && <Alert variant="warning">{importError}</Alert>}
     {importJob && !uploading && <JobList jobs={[importJob]} />}

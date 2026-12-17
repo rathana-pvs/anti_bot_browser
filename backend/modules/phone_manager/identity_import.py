@@ -1,9 +1,11 @@
 """Import an account export ZIP: identities with their credentials, and their Facebook backups.
 
-The format is Hybrid's (`import_zip`): exactly one UTF-8 TXT of `name|UID|password|2FA secret`
-lines (more fields are kept privately), plus `.gz`/`.tgz` Facebook backups in the restore archive
-format. `accounts.json` and `device_info/*` archives of a full export are skipped. A backup belongs
-to an account when exactly one UID from the TXT appears as a digit run in its file name.
+The format is Hybrid's (`import_zip`): the account list, plus `.gz`/`.tgz` Facebook backups in the
+restore archive format. The account list is `accounts.json` when the ZIP has it (a list of
+{name, uid, password, 2fa, email, passmail, cookie, ...} objects), and then any TXT is skipped;
+otherwise exactly one UTF-8 TXT of `name|UID|password|2FA secret` lines. Fields after the 2FA
+secret are kept privately. `device_info/*` archives of a full export are skipped. A backup belongs
+to an account when exactly one UID from the list appears as a digit run in its file name.
 
 Everything is checked and every backup copied into private staging before anything is filed, and
 filing is one transaction. Credentials go only into the library's identities table: never into
@@ -38,8 +40,11 @@ MAX_BACKUPS = 1000
 MAX_BACKUP_BYTES = 128 * 1024**2
 MAX_FIELDS = 32
 MAX_FIELD_CHARS = 1024
+MAX_EXTRA_FIELD_CHARS = 16384  # extra fields include full cookie strings
 CHUNK = 1024**2
 MANIFEST = "manifest.json"
+ACCOUNTS_JSON = "accounts.json"
+JSON_FIELDS = ("name", "uid", "password", "2fa")  # then the other keys, in file order
 BACKUP_SUFFIXES = (".gz", ".tgz")
 
 upload_lock = threading.Lock()
@@ -74,11 +79,12 @@ class _ZipReader:
 
 
 def _check_members(members: list[zipfile.ZipInfo]) -> tuple[zipfile.ZipInfo, list[zipfile.ZipInfo], int]:
-    """The account TXT, the backups, and how many export files are skipped. Refuses anything else."""
+    """The account list (accounts.json, else the one TXT), the backups, and how many export files
+    are skipped. Refuses anything else."""
     if not 1 <= len(members) <= MAX_ENTRIES:
         raise InvalidExport(f"Choose a ZIP with between 1 and {MAX_ENTRIES:,} entries.")
     names: set[PurePosixPath] = set()
-    texts, backups, skipped = [], [], 0
+    texts, lists, backups, skipped = [], [], [], 0
     for member in members:
         name = member.orig_filename
         path = PurePosixPath(name)
@@ -92,60 +98,119 @@ def _check_members(members: list[zipfile.ZipInfo]) -> tuple[zipfile.ZipInfo, lis
         if directory:
             continue
         lower = name.lower()
-        if name == "accounts.json" or (path.parts[0] == "device_info" and lower.endswith(BACKUP_SUFFIXES)):
-            skipped += 1  # a full export's device identity and metadata: not Facebook app data
+        if path.name.lower() == ACCOUNTS_JSON:
+            lists.append(member)
+        elif path.parts[0] == "device_info" and lower.endswith(BACKUP_SUFFIXES):
+            skipped += 1  # a full export's device identity: not Facebook app data
         elif lower.endswith(".txt"):
             texts.append(member)
         elif lower.endswith(BACKUP_SUFFIXES):
             backups.append(member)
         else:
-            raise InvalidExport("The ZIP may hold only one account TXT, Facebook backups (.gz or .tgz), "
-                                "and a full export's accounts.json and device_info/ archives.")
-    if len(texts) != 1:
-        raise InvalidExport("Include exactly one account TXT file in the ZIP.")
+            raise InvalidExport("The ZIP may hold only accounts.json or one account TXT, Facebook backups "
+                                "(.gz or .tgz), and a full export's device_info/ archives.")
+    if len(lists) > 1:
+        raise InvalidExport("Include at most one accounts.json in the ZIP.")
+    if lists:
+        account_list, skipped = lists[0], skipped + len(texts)  # the JSON is exact: the TXT copy is not read
+    elif len(texts) == 1:
+        account_list = texts[0]
+    else:
+        raise InvalidExport("Include accounts.json or exactly one account TXT file in the ZIP.")
     if len(backups) > MAX_BACKUPS:
         raise InvalidExport(f"Include at most {MAX_BACKUPS:,} backups in one ZIP.")
-    for member in [texts[0], *backups]:
+    for member in [account_list, *backups]:
         if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise InvalidExport("The ZIP must use standard compression (stored or deflated).")
     for member in backups:
         if not 1 <= member.file_size <= MAX_BACKUP_BYTES or member.compress_size > MAX_BACKUP_BYTES + 65536:
             raise InvalidExport(f"Each backup must be between 1 byte and 128 MiB: {member.orig_filename}.")
-    return texts[0], backups, skipped
+    return account_list, backups, skipped
 
 
 def _read_text(bundle: zipfile.ZipFile, entry: zipfile.ZipInfo) -> str:
+    label = "accounts.json" if PurePosixPath(entry.orig_filename).name.lower() == ACCOUNTS_JSON else "The account TXT"
     if not 1 <= entry.file_size <= MAX_TEXT_BYTES or entry.compress_size > MAX_TEXT_BYTES + 8192:
-        raise InvalidExport("The account TXT must be at most 2 MiB.")
+        raise InvalidExport(f"{label} must be at most 2 MiB.")
     with bundle.open(entry) as content:
         raw = content.read(MAX_TEXT_BYTES + 1)
     if len(raw) != entry.file_size:
-        raise InvalidExport("The account TXT is incomplete or too large.")
+        raise InvalidExport(f"{label} is incomplete or too large.")
     try:
         return raw.decode("utf-8-sig")
     except UnicodeError as exc:
-        raise InvalidExport("The account TXT must use UTF-8.") from exc
+        raise InvalidExport(f"{label} must use UTF-8.") from exc
+
+
+def parse_accounts_json(text: str) -> dict[str, list[str]]:
+    """UID -> [name, UID, password, 2FA secret, extra...] from accounts.json. Only the UID is required."""
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise InvalidExport("accounts.json is not valid JSON.") from exc
+    if isinstance(data, dict) and isinstance(data.get("accounts"), list):
+        data = data["accounts"]
+    if not isinstance(data, list):
+        raise InvalidExport("accounts.json must be a list of accounts.")
+    accounts: dict[str, list[str]] = {}
+    for number, item in enumerate(data, 1):
+        if not isinstance(item, dict):
+            raise InvalidExport(f"Invalid account {number} in accounts.json: it is not an object.")
+        values = {str(key).strip().lower(): value for key, value in item.items()}
+        if any(not (value is None or isinstance(value, (str, int))) or isinstance(value, bool)
+               for value in values.values()):
+            raise InvalidExport(f"Invalid account {number} in accounts.json: a field is not text.")
+        text_of = {key: "" if value is None else str(value).strip() for key, value in values.items()}
+        fields = [text_of.get(key, "") for key in JSON_FIELDS]
+        fields += [value for key, value in text_of.items() if key not in JSON_FIELDS]
+        problem = _line_problem(fields)
+        if problem:
+            problem = problem.replace("(field 1)", "(name)").replace("(field 2)", "(uid)").replace("field ", "value ")
+            raise InvalidExport(f"Invalid account {number} in accounts.json: {problem}.")
+        if fields[1] in accounts:
+            raise InvalidExport(f"Duplicate account ID in accounts.json (account {number}).")
+        accounts[fields[1]] = fields
+    if not accounts:
+        raise InvalidExport("accounts.json has no accounts.")
+    return accounts
 
 
 def parse_accounts(text: str) -> dict[str, list[str]]:
-    """UID -> [name, UID, password, 2FA secret, extra...]. Password and secret may be missing."""
+    """UID -> [name, UID, password, 2FA secret, extra...]. Name, password and secret may be empty."""
     accounts: dict[str, list[str]] = {}
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
-        fields = [value.strip() for value in line.split("|")]
-        if (not 2 <= len(fields) <= MAX_FIELDS or not fields[0] or len(fields[0]) > 200
-                or not re.fullmatch(r"[0-9]{5,30}", fields[1])
-                or any(len(value) > MAX_FIELD_CHARS for value in fields)
-                or any(ord(char) < 32 or ord(char) == 127 for value in fields for char in value)):
-            raise InvalidExport(f"Invalid account TXT line {number}. Expected name|UID|password|2FA secret, "
-                                "optionally followed by more fields.")
+        # Tabs and stray separators from spreadsheets or copy-paste are spacing, not data.
+        fields = [value.replace("\t", " ").strip() for value in line.split("|")]
+        problem = _line_problem(fields)
+        if problem:
+            raise InvalidExport(f"Invalid account TXT line {number}: {problem}. Expected name|UID|password|"
+                                "2FA secret, optionally followed by more fields (email, cookies, ...).")
         if fields[1] in accounts:
             raise InvalidExport(f"Duplicate account ID on TXT line {number}.")
         accounts[fields[1]] = fields + [""] * (4 - len(fields))
     if not accounts:
         raise InvalidExport("The account TXT is empty.")
     return accounts
+
+
+def _line_problem(fields: list[str]) -> str | None:
+    """Which rule a TXT line breaks, described without any of its values."""
+    if len(fields) < 2:
+        return "it has no | separator (a line wrapped onto two, or a note line?)"
+    if len(fields) > MAX_FIELDS:
+        return f"it has more than {MAX_FIELDS} fields"
+    if len(fields[0]) > 200:
+        return "the name (field 1) is longer than 200 characters"
+    if not re.fullmatch(r"[0-9]{5,30}", fields[1]):
+        return "the UID (field 2) is not 5 to 30 digits"
+    for index, value in enumerate(fields, 1):
+        if len(value) > (MAX_FIELD_CHARS if index <= 4 else MAX_EXTRA_FIELD_CHARS):
+            return f"field {index} is too long"
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            return f"field {index} contains a control character"
+    return None
 
 
 def _match_uid(filename: str, accounts: dict[str, list[str]]) -> str | None:
@@ -176,7 +241,9 @@ def stage_export(source: BinaryIO, staging: Path, job_id: str | None = None
     try:
         with zipfile.ZipFile(_ZipReader(source)) as bundle:
             text_entry, backups, skipped = _check_members(bundle.infolist())
-            accounts = parse_accounts(_read_text(bundle, text_entry))
+            text = _read_text(bundle, text_entry)
+            is_json = PurePosixPath(text_entry.orig_filename).name.lower() == ACCOUNTS_JSON
+            accounts = parse_accounts_json(text) if is_json else parse_accounts(text)
             needed = sum(member.file_size for member in backups)
             if needed and shutil.disk_usage(staging).free < needed + MIN_FREE_BYTES:
                 raise InvalidExport("Free more disk space before importing this ZIP (2 GiB is kept free).")
