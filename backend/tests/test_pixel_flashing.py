@@ -114,6 +114,23 @@ def test_root_writes_the_patch_to_the_running_slot_and_unroot_writes_the_origina
     assert bootloader.flashed[-1][1] == pixel_images.image_path(pair["original"]).read_bytes()
 
 
+@pytest.mark.parametrize("product,partition", [("raven", "boot"), ("husky", "init_boot")])
+@pytest.mark.parametrize("action", ["root", "unroot"])
+def test_flash_accepts_same_model_build_family_suffix_difference(images, product, partition, action):
+    original = avb_image(images / "o.img", product=product, build="CP3A.261005.002.A1", partition=partition)
+    patched = avb_image(images / "p.img", product=product, build="CP3A.261005.002.A1",
+                        partition=partition, patched=True)
+    pair = pixel_images.import_pair(original=str(original), patched=str(patched))
+    phone = Phone(product=product, build="CP3A.261005.005.B2", slot="_b")
+    bootloader = Bootloader(phone, product=product, slot="b")
+    bootloader.patched = patched.read_bytes()
+    job = flashing.start(SERIAL, pair["id"], action, client=phone, fastboot=bootloader,
+                         sleep=lambda _: None, background=False)
+    assert job["state"] == "done"
+    assert bootloader.flashed[0][0] == partition + "_b"
+    assert any("Accepted build-family match" in step["text"] for step in job["steps"])
+
+
 @pytest.mark.parametrize("phone,message", [
     (Phone(build="CP3A.261005.002.A1"), "the pair is for"),
     (Phone(locked="1"), "locked"),

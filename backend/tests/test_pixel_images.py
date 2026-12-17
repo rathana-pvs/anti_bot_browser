@@ -1,4 +1,4 @@
-"""Pixel images must match live stock firmware exactly and retain their bytes privately."""
+"""Pixel images must match the model and accepted firmware family and retain their bytes privately."""
 import struct
 from pathlib import Path
 
@@ -74,6 +74,38 @@ def test_import_copies_and_deduplicates_without_depending_on_source(images):
     assert not rows[0]["patch_device_verified"]
     assert (pixel_images.IMAGE_DIR.stat().st_mode & 0o777) == 0o700
     assert (pixel_images.IMAGE_DIR / "index.json").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("product", list(pixel_images.MODELS))
+@pytest.mark.parametrize("installed,image,accepted", [
+    ("CP3A.261005.002.A2", "CP3A.261005.002.A1", True),
+    ("CP3A.261005.005.B2", "CP3A.261005.002.A1", True),
+    ("CP4A.261205.008.B2", "CP4A.261205.040.A1", True),
+    ("CP4A.261205.003.A1", "CP4A.261205.008.B2", True),
+    ("CP4A.261205.008.B2", "CP4A.261205.003.A1", True),
+    ("CP4A.261205.008.B2", "CP4A.261105.040.A1", False),
+    ("CP4A.261005.002.A1", "CP3A.261005.002.A1", False),
+    ("CP3A.2610050.002.A1", "CP3A.261005.002.A1", False),
+    ("CP3A.261005", "CP3A.261005.002.A1", False),
+])
+def test_build_family_matching_for_every_supported_pixel(product, installed, image, accepted):
+    assert pixel_images.builds_match(product, installed, image) is accepted
+
+
+@pytest.mark.parametrize("product,partition", [("raven", "boot"), ("husky", "init_boot")])
+def test_match_explains_accepted_suffix_differences(images, product, partition):
+    saved = pair(images, product=product, build="CP3A.261005.002.A1", partition=partition)
+    result = pixel_images.match_device(SERIAL, Phone(product=product, build="CP3A.261005.005.B2"))
+    assert result["matching_ids"] == [saved["id"]]
+    assert result["flashing_available"]
+    assert "Accepted build-family match CP3A.261005.*" in result["reason"]
+    assert "not exact-build matches" in result["reason"]
+
+
+def test_build_family_never_matches_another_model(images):
+    pair(images, product="cheetah", build="CP3A.261005.002.A1")
+    result = pixel_images.match_device(SERIAL, Phone(product="husky", build="CP3A.261005.002.A2"))
+    assert result["matching_ids"] == []
 
 
 def test_match_reads_live_firmware_and_does_not_flash(images):

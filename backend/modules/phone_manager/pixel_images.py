@@ -347,9 +347,20 @@ def read_phone(client: AdbClient, phone: str) -> dict:
     return {"device": device, "official": official, "connection": live.get("connection")}
 
 
+def builds_match(product: str, installed: str, image: str) -> bool:
+    """The owner accepts suffix differences within one build family on supported Pixels.
+
+    This exception is a flashing policy, not proof that two images have identical bytes.
+    Original/patched pair provenance must still match exactly at import.
+    """
+    return (product in MODELS and BUILD_RE.fullmatch(installed) is not None
+            and BUILD_RE.fullmatch(image) is not None
+            and installed.split(".")[:2] == image.split(".")[:2])
+
+
 def matching_pairs(device: dict, official: bool) -> list[dict]:
     return [row for row in listing() if official and row["product"] == device["product"]
-            and row["build_id"] == device["build_id"] and row["integrity_ok"]]
+            and builds_match(device["product"], device["build_id"], row["build_id"]) and row["integrity_ok"]]
 
 
 def match_device(serial: str, client: AdbClient | None = None) -> dict:
@@ -363,9 +374,15 @@ def match_device(serial: str, client: AdbClient | None = None) -> dict:
     try:
         read = read_phone(client, phone)
         device, official = read["device"], read["official"]
-        matches = [row["id"] for row in matching_pairs(device, official)]
+        pairs = matching_pairs(device, official)
+        matches = [row["id"] for row in pairs]
         reason = ("Model and exact build match. A patch is safest on the phone it was made on."
                   if matches else "No intact image pair matches this phone's model and exact stock firmware build.")
+        variants = sorted({row["build_id"] for row in pairs if row["build_id"] != device["build_id"]})
+        if variants:
+            family = '.'.join(device['build_id'].split('.')[:2])
+            reason = (f"Accepted build-family match {family}.*: phone {device['build_id']}; "
+                      f"images {', '.join(variants)}. These are not exact-build matches.")
         if not official:
             reason = "The phone could not be verified as a supported Pixel running stock Google firmware."
         try:

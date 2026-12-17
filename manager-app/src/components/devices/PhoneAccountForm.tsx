@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { phoneOptions } from '../../utils/phoneOptions';
 import { Globe, Loader2, ScanLine } from 'lucide-react';
 import { AndroidDevice } from '../../types/device';
 import { freeProxies, isPoorProxy, proxyOptionLabel, ProxyItem, usableOn } from '../../types/proxy';
@@ -133,7 +134,7 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
           : <div className="grid grid-cols-2 gap-2">
             <label className="block text-zinc-400"><span className="mb-1.5 block font-medium">Phone</span>
               <Select value={serial} onValueChange={(value) => setSerial(value)} ariaLabel="Phone"
-                options={phones.map(d => ({ value: d.serial, label: d.state === 'device' ? d.label : `${d.label} (offline)` }))} />
+                options={phoneOptions(phones)} />
             </label>
             <label className="block text-zinc-400"><span className="mb-1.5 block font-medium">Android user</span>
               {phone?.last_scan

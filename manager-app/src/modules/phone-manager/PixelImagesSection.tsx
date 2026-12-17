@@ -1,3 +1,5 @@
+import { Check } from 'lucide-react';
+import { phoneOptions } from '../../utils/phoneOptions';
 import { useEffect, useRef, useState } from 'react';
 import { AndroidDevice } from '../../types/device';
 import { BootloaderPhone, fetchBootloaderPhones, fetchMagiskApk, fetchPixelFlash, fetchPixelImages, flashPixelImage, importPixelImageFolder, MagiskApk, matchPixelImages, PixelFlashJob, PixelImageMatch, PixelImagePair, restoreFromBootloader } from '../../services/phoneManager';
@@ -107,7 +109,9 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     setMatch(null);
     try {
       const result = await matchPixelImages(serial);
-      if (request.current === id) setMatch(result);
+      if (request.current !== id) return;
+      setMatch(result);
+      if (!result.matching_ids.length) void showAlert('Not found', { title: 'Not found', variant: 'warning' });
     } catch (reason) {
       if (request.current === id) setError(reason instanceof Error ? reason.message : 'Could not check the phone');
     } finally {
@@ -146,7 +150,7 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     <div className="flex flex-wrap items-start gap-3">
       <div className="min-w-0 flex-1">
         <h2 className="text-sm font-semibold text-zinc-100">Pixel boot images</h2>
-        <p className="mt-1 text-xs text-zinc-400">Original and Magisk-patched images saved in this app. Match by Pixel model and exact firmware build.</p>
+        <p className="mt-1 text-xs text-zinc-400">Original and Magisk-patched images saved in this app. Match by Pixel model and build family, for example CP3A.261005.*.</p>
         <p className="mt-1 text-xs text-zinc-500" title="Root installs this on a phone that has no Magisk app. Put a Magisk APK in the folder you import, or check a phone that has Magisk: the newest one is kept.">
           {apk ? `Magisk app ${apk.version} saved${apk.origin.startsWith('phone ') ? ` from ${apk.origin.slice(6)}` : ''}${apk.intact ? '' : ' · missing or changed, import it again'}`
             : 'No Magisk app saved: put the Magisk APK in the folder you import, or check a phone that has Magisk.'}
@@ -162,7 +166,7 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
       <Field label="Connected phone" className="min-w-64 flex-1">
         <Select value={serial} onValueChange={setSerial} ariaLabel="Pixel to check" disabled={!connected.length || checking}
           placeholder="Connect a Pixel with USB debugging"
-          options={connected.map(phone => ({ value: phone.serial, label: `${phone.label} · ${phone.serial}` }))} />
+          options={phoneOptions(connected)} />
       </Field>
       <Button size="sm" variant="outline" onClick={() => void check()} loading={checking} disabled={!serial}>
         Check model and build
@@ -195,14 +199,24 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     {!pairs && !error && <Spinner label="Checking saved images" />}
     {pairs?.length === 0 && <EmptyState title="No Pixel image pairs yet" description="Use Import folder and pick a folder holding the original images and their Magisk patches. Each image's model and build are read from the image itself." />}
     {pairs && pairs.length > 0 && <p className="text-xs text-zinc-500">{pairs.length} image pairs · Pixel 6, 6 Pro, 7, 7 Pro and 8 Pro supported</p>}
-    {pairs?.map(pair => <div key={pair.id} className="space-y-3 rounded-panel border border-border bg-surface p-4">
-      <div className="flex flex-wrap items-center gap-2">
+    {/* After a check, the pairs that match the phone come first. */}
+    {pairs && [...pairs].sort((a, b) => Number(!!match?.matching_ids.includes(b.id)) - Number(!!match?.matching_ids.includes(a.id))).map(pair => <div key={pair.id} className="space-y-2 rounded-panel border border-border bg-surface px-4 py-2.5">
+      {/* One line: model · build · partition · size and status. Files, checksums and where the patch
+          was made show on hover. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" title={[
+        `Original: ${pair.original.filename} · SHA-256 ${pair.original.sha256}`,
+        `Magisk patch: ${pair.patched.filename} · SHA-256 ${pair.patched.sha256}`,
+        pair.made_on?.length ? `Patch made on ${pair.made_on.join(', ')}` : '',
+        pair.firmware_read ? 'Model and build read from the image' : '',
+      ].filter(Boolean).join('\n')}>
         <h3 className="text-sm font-medium text-zinc-100">{pair.model}</h3>
-        <span className="select-text text-xs text-zinc-400">{pair.build_id}</span>
+        <span className="select-text text-zinc-400">{pair.build_id}</span>
         <Badge>{pair.partition}</Badge>
-        <Badge variant={pair.integrity_ok ? 'success' : 'danger'}>{pair.integrity_ok ? 'Checksums verified' : 'Missing or changed image'}</Badge>
-        {match?.matching_ids.includes(pair.id) && <Badge variant="info">Model and build match</Badge>}
-        {pair.firmware_read && <Badge variant="success">Model and build read from the image</Badge>}
+        <span className="text-zinc-500">{(pair.original.size / 1024 ** 2).toFixed(0)} MiB</span>
+        {pair.integrity_ok
+          ? <span className="inline-flex items-center gap-1 text-emerald-400"><Check className="h-3.5 w-3.5" aria-hidden="true" />Verified</span>
+          : <Badge variant="danger">Missing or changed image</Badge>}
+        {match?.matching_ids.includes(pair.id) && <Badge variant="info">Matches the phone</Badge>}
         {pair.made_on?.includes(serial) && <Badge variant="info">Patch made on this phone</Badge>}
       </div>
       {match && match.serial === serial && match.matching_ids.includes(pair.id) && <div className="flex flex-wrap gap-2">
@@ -218,11 +232,6 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
         {!match.usb && <span className="text-xs text-amber-400">Connect the phone with a USB cable to flash it.</span>}
         {!match.bootloader_unlocked && <span className="text-xs text-amber-400">The bootloader is locked; unlocking it wipes the phone, so it is never done here.</span>}
       </div>}
-      {pair.made_on && pair.made_on.length > 0 && <p className="text-xs text-zinc-400">Patch made on <span className="select-text font-mono">{pair.made_on.join(', ')}</span></p>}
-      {(['original', 'patched'] as const).map(kind => <div key={kind} className="min-w-0 text-xs">
-        <p className="break-all text-zinc-300">{kind === 'original' ? 'Original' : 'Magisk patch'}: {pair[kind].filename} · {(pair[kind].size / 1024 ** 2).toFixed(0)} MiB</p>
-        <p className="mt-1 select-text break-all font-mono text-[10px] text-zinc-500">SHA-256 {pair[kind].sha256}</p>
-      </div>)}
     </div>)}
   </div>;
 }

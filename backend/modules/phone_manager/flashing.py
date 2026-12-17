@@ -4,8 +4,9 @@ original to unroot.
 Only the partition the pair is for (init_boot on a Pixel 7 and later, boot on a Pixel 6) and only
 the slot the phone is running are written. Before anything is written:
 - the pair's files must still hash to what was saved;
-- the phone, read live over ADB, must be official Google firmware of the pair's exact model and
-  build, with an unlocked bootloader, on a USB cable (fastboot has no Wi-Fi);
+- the phone, read live over ADB, must be official Google firmware of the pair's model and an
+  accepted build (same first two components, such as CP3A.261005.*), with an unlocked bootloader,
+  on a USB cable (fastboot has no Wi-Fi);
 - the phone's maintenance reservation is held, so no job, switch or backup can use it meanwhile;
 - in the bootloader, fastboot must report the same model, an unlocked bootloader and the same slot.
 
@@ -352,7 +353,8 @@ def start(serial: str, pair_id: str, action: str, *, client: AdbClient | None = 
             raise FlashError("Connect the phone with a USB cable: the bootloader can't be reached over Wi-Fi.")
         if not read["official"]:
             raise FlashError("The phone could not be verified as a supported Pixel running stock Google firmware.")
-        if (device["product"], device["build_id"]) != (pair["product"], pair["build_id"]):
+        if (device["product"] != pair["product"] or not
+                pixel_images.builds_match(device["product"], device["build_id"], pair["build_id"])):
             raise FlashError(f"This phone runs {device['product']} {device['build_id']}; the pair is for "
                              f"{pair['product']} {pair['build_id']}. Nothing was written.")
         if device["flash_locked"] != "0":
@@ -368,6 +370,8 @@ def start(serial: str, pair_id: str, action: str, *, client: AdbClient | None = 
         phone_reservations.release(phone, holder)
         raise
     job = _new_job(phone, action, pair_id)
+    if device["build_id"] != pair["build_id"]:
+        _step(job, f"Accepted build-family match: phone {device['build_id']}, image {pair['build_id']}")
     args = (job, pair, slot, client, fastboot, holder, sleep, False, install_magisk)
     if background:
         threading.Thread(target=_run, args=args, daemon=True, name=f"pixel-{action}-{phone}").start()
