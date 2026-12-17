@@ -1,4 +1,6 @@
 import { ReactNode, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { phoneOptions } from '../../utils/phoneOptions';
+import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
 import { AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Clock, Download, Eraser, Loader2, Eye, FolderOpen, Lock, RefreshCw, ScanSearch, Smartphone, Square, Trash2, Upload, Usb, UserRound, Wifi, X } from 'lucide-react';
 import { AndroidDevice, DeviceListResponse } from '../../types/device';
 import { RunningUsers, fetchDevices, fetchRunningUsers, scanDevice, stopAllUsers } from '../../services/devices';
@@ -319,6 +321,7 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
   const [starting, setStarting] = useState<number | null>(null);
   const [settled, setSettled] = useState(0);
   const [restoreInto, setRestoreInto] = useState<PhoneIdentityRow | null>(null);
+  const [restoringTicked, setRestoringTicked] = useState(false);
   const phone = phones.find(item => item.serial === serial) ?? null;
   const phoneJobs = jobs.filter(job => phone && job.target.phone
     && (job.target.phone === phone.serial || phone.aliases?.includes(job.target.phone)));
@@ -328,14 +331,23 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
     if (!phones.some(item => item.serial === serial)) setSerial(phones[0]?.serial ?? '');
   }, [phones, serial]);
 
+  // Another phone empties the table; a refresh of the same phone keeps its rows on screen and
+  // only shows a small spinner until the new list arrives.
+  const [refreshingUsers, setRefreshingUsers] = useState(false);
+  const identitiesFor = useRef('');
   useEffect(() => {
-    setIdentities(null);
-    setError('');
+    if (identitiesFor.current !== serial) {
+      identitiesFor.current = serial;
+      setIdentities(null);
+      setError('');
+    }
     if (!serial) return;
     let current = true;
+    setRefreshingUsers(true);
     fetchPhoneIdentities(serial)
-      .then(result => { if (current) setIdentities(result); })
-      .catch(reason => { if (current) setError(errorText(reason, 'Could not load the phone’s users')); });
+      .then(result => { if (current) { setIdentities(result); setError(''); } })
+      .catch(reason => { if (current) setError(errorText(reason, 'Could not load the phone’s users')); })
+      .finally(() => { if (current) setRefreshingUsers(false); });
     return () => { current = false; };
   }, [serial, library?.available, settled]);
 
@@ -527,11 +539,9 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
       return kept.size === current.size ? current : kept;
     });
   }, [identities]); // eslint-disable-line react-hooks/exhaustive-deps
-  const toggle = (userId: number, on: boolean) => setSelected(current => {
-    const next = new Set(current);
-    if (on) next.add(userId); else next.delete(userId);
-    return next;
-  });
+  // Shift+click ticks every selectable user between this one and the last one clicked, in table order.
+  const toggle = useRangeSelect(sortedUsers.filter(user => selectable.includes(user)).map(user => user.user_id),
+    (ids, on) => setSelected(current => setIds(current, ids, on)));
   const allTicked = selectable.length > 0 && selectable.every(user => selected.has(user.user_id));
 
   const readEveryUser = async () => {
@@ -582,7 +592,7 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
     <div className="flex flex-wrap items-end gap-3">
       <div className="w-full max-w-xs">
         <Field label="Phone">
-          <Select value={serial} onValueChange={setSerial} options={phones.map(item => ({ value: item.serial, label: item.label }))} />
+          <Select value={serial} onValueChange={setSerial} options={phoneOptions(phones)} />
         </Field>
       </div>
       <Button variant="outline" loading={allRunning === 'read'}
@@ -605,6 +615,12 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
               : 'Wipe the ticked users that have nothing left to lose: no Facebook login, or every login backed up'}
         onClick={() => setAllDialog('clean')}>
         {allRunning !== 'clean' && <Eraser className="mr-1.5 h-3.5 w-3.5" />}Clean selected{selected.size ? ` (${selected.size})` : ''}</Button>
+      <Button variant="outline" loading={!!restoreMany?.running}
+        disabled={!!allRunning || !!restoreMany?.running || (!!blocked && !running) || starting !== null || selected.size === 0}
+        title={blocked && !running ? blocked : restoreMany?.running ? 'Backups are already being restored on this phone.'
+          : selected.size === 0 ? 'Tick users in the table first' : 'Choose an identity for each ticked user and restore them one after another'}
+        onClick={() => setRestoringTicked(true)}>
+        {!restoreMany?.running && <ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />}Restore selected{selected.size ? ` (${selected.size})` : ''}</Button>
       <Button variant="outline" loading={stopping}
         disabled={stopping || !live || runningOthers.length === 0 || (!!running) || phone?.state !== 'device'}
         title={phone?.state !== 'device' ? 'Connect the phone to stop its users.'
@@ -617,6 +633,10 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
         {live.current_user != null ? ` · user ${live.current_user} on screen` : ''}</span>}
       {readAll?.running && <span className="pb-2 text-xs text-zinc-400">
         {ALL_RUN[readAll.operation ?? 'read'].running} {readAll.current_user != null ? `user ${readAll.current_user}` : 'users'} · {readAll.done ?? 0} of {readAll.total} done</span>}
+      {restoreMany?.running && <span className="pb-2 text-xs text-zinc-400">
+        Restoring {restoreMany.current_user != null ? `user ${restoreMany.current_user}` : 'users'} · {restoreMany.done ?? 0} of {restoreMany.total} done</span>}
+      {identities && refreshingUsers && <span className="pb-2" title="Refreshing users">
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-400" aria-label="Refreshing users" /></span>}
     </div>
     {library && !library.available && <Alert variant="info">
       Recorded identities come from Hybrid’s backup library, which wasn’t found.{' '}
@@ -645,7 +665,7 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
               return <tr key={user.user_id} className={`border-t border-zinc-800/70 ${selected.has(user.user_id) ? 'bg-blue-500/5' : ''}`}>
                 <td className="w-8 py-2.5 pl-3 pr-0">
                   {selectable.includes(user) && <Checkbox checked={selected.has(user.user_id)} ariaLabel={`Tick ${label}`}
-                    onCheckedChange={on => toggle(user.user_id, on)} />}
+                    onCheckedChange={(on, { shiftKey }) => toggle(user.user_id, on, shiftKey)} />}
                 </td>
                 <td className="px-3 py-2.5">
                   {/* One line: name · user · state; it wraps only when the column is narrow. */}
@@ -706,6 +726,9 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
     </>}
     {restoreInto && phone && <RestoreIntoUserDialog phone={phone} user={restoreInto} onPhone={onPhone} onClose={() => setRestoreInto(null)}
       onStarted={() => { setRestoreInto(null); void Promise.all([loadJobs(), onPhoneChanged()]); }} />}
+    {restoringTicked && phone && identities && <RestoreUsersDialog phone={phone} phoneUsers={identities.users}
+      users={sortedUsers.filter(user => selected.has(user.user_id))} onClose={() => setRestoringTicked(false)}
+      onStarted={status => { setRestoringTicked(false); setSelected(new Set()); setRestoreMany(status); void loadJobs(); }} />}
     {allDialog && phone && <AllUsersDialog phone={phone} operation={allDialog} userIds={[...selected]} onClose={() => setAllDialog(null)}
       onStarted={status => { setAllDialog(null); setSelected(new Set()); setReadAll(status); void loadJobs(); }} />}
   </div>;
@@ -1210,11 +1233,6 @@ function OwnBackups({ onRestore, phones, visible }: {
     return () => window.clearInterval(timer);
   }, [run?.serial, run?.status.running, load]);
 
-  const toggle = useCallback((id: string, on: boolean) => setSelected(previous => {
-    const next = new Set(previous);
-    if (on) next.add(id); else next.delete(id);
-    return next;
-  }), []);
   const all = backups ?? [];
   // Filters: who uses the identity now, what kind of backup, the phone it came from, and a search.
   const [search, setSearch] = useState('');
@@ -1228,7 +1246,8 @@ function OwnBackups({ onRestore, phones, visible }: {
   }, [all]);
   // Filtering waits for a pause in typing, so the search box never lags behind the keys.
   const query = useDeferredValue(search);
-  const shown = useMemo(() => {
+  const [limit, setLimit] = useState('100');
+  const matching = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return all.filter(backup => matchesUse(backup, use) && (kind === 'all' || backup.kind === kind)
       && (fromPhone === 'all' || backup.phone === fromPhone)
@@ -1236,13 +1255,18 @@ function OwnBackups({ onRestore, phones, visible }: {
         backup.user_name, backup.collection, backup.in_use?.account?.name, backup.in_use?.where]
         .some(value => value?.toLowerCase().includes(needle))));
   }, [all, query, use, kind, fromPhone]);
+  // The row limit only shortens the table: "Select all … matching" can still reach the backups past it.
+  const shown = useMemo(() => limitRows(matching, limit), [matching, limit]);
   const shownIds = useMemo(() => shown.map(backup => backup.id), [shown]);
+  // Shift+click checks every backup shown between this one and the last one clicked.
+  const toggle = useRangeSelect(shownIds, (ids, on) => setSelected(previous => setIds(previous, ids, on)));
   const rows = useWindowedRows(shownIds, 58);
   const filtered = shown.length !== all.length;
-  // Only what the filters show counts as selected, so a hidden backup is never restored, exported or deleted.
-  const chosenBackups = useMemo(() => shown.filter(backup => selected.has(backup.id)), [shown, selected]);
-  const allChecked: boolean | 'indeterminate' = chosenBackups.length === 0 ? false
-    : chosenBackups.length === shown.length ? true : 'indeterminate';
+  // Only what the filters match counts as selected, so a filtered-out backup is never restored, exported or deleted.
+  const chosenBackups = useMemo(() => matching.filter(backup => selected.has(backup.id)), [matching, selected]);
+  const allShownChecked = shown.length > 0 && shown.every(backup => selected.has(backup.id));
+  const allChecked: boolean | 'indeterminate' = chosenBackups.length === 0 ? false : allShownChecked ? true : 'indeterminate';
+  const beyondLimit = matching.length - shown.length;
 
   // The export running now (or the last one, until dismissed), followed every half second.
   const [exportRun, setExportRun] = useState<BackupExport | null>(null);
@@ -1328,11 +1352,20 @@ function OwnBackups({ onRestore, phones, visible }: {
           { value: 'before_restore', label: 'Before restore' }, { value: 'imported', label: 'Imported' }]} />
       {phoneOptions.length > 2 && <Select className="w-44" value={fromPhone} onValueChange={setFromPhone} ariaLabel="Filter by phone"
         options={phoneOptions} />}
-      <span className="text-[11px] text-zinc-500">{filtered ? `${shown.length} of ${all.length}` : all.length} backup{all.length === 1 ? '' : 's'}</span>
+      <Select className="w-32" value={limit} onValueChange={setLimit} ariaLabel="How many backups to show" options={ROW_LIMITS} />
+      <span className="text-[11px] text-zinc-500">{filtered ? `${shown.length} of ${all.length}` : all.length} backup{all.length === 1 ? '' : 's'}
+        {shown.length < matching.length ? ` (${matching.length} match)` : ''}</span>
       {filtered && <span className="text-[11px] text-zinc-500">
         <button type="button" className="ml-2 text-blue-300 underline-offset-2 hover:underline"
           onClick={() => { setSearch(''); setUse('all'); setKind('all'); setFromPhone('all'); }}>Clear filters</button></span>}
     </div>}
+    {beyondLimit > 0 && allShownChecked && <p className="text-[11px] text-zinc-400">
+      {chosenBackups.length === matching.length
+        ? <>All {matching.length} matching backups are selected, {beyondLimit} of them below the rows shown.{' '}
+          <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={() => setSelected(new Set())}>Clear selection</button></>
+        : <>The {shown.length} backups shown are selected.{' '}
+          <button type="button" className="text-blue-300 underline-offset-2 hover:underline"
+            onClick={() => setSelected(new Set(matching.map(backup => backup.id)))}>Select all {matching.length} matching</button></>}</p>}
     {error && <Alert variant="warning">{error}</Alert>}
     {exportRun && <ExportProgress run={exportRun} onDismiss={() => setExportRun(null)} />}
     {run && <RestoreManyProgress run={run} phones={phones} backups={all} onDismiss={() => setRun(null)} />}
@@ -1368,12 +1401,12 @@ function OwnBackups({ onRestore, phones, visible }: {
 /** One row of the backups table; drawn again only when its own backup, check or restore changes. */
 const BackupRow = memo(function BackupRow({ backup, index, checked, activity, onToggle, onRestore, rowRef }: {
   backup: OwnBackup; index: number; checked: boolean; activity: Activity | null;
-  onToggle: (id: string, on: boolean) => void; onRestore: (choice: RestoreChoice) => void;
+  onToggle: (id: string, on: boolean, shiftKey: boolean) => void; onRestore: (choice: RestoreChoice) => void;
   rowRef: (element: HTMLElement | null) => void;
 }) {
   return <tr ref={rowRef} className="border-t border-zinc-800/70 align-top">
             <td className="px-3 py-2.5"><Checkbox checked={checked} ariaLabel={`Select ${backup.filename}`}
-              onCheckedChange={on => onToggle(backup.id, on)} /></td>
+              onCheckedChange={(on, { shiftKey }) => onToggle(backup.id, on, shiftKey)} /></td>
             <td className="px-2 py-2.5 text-right font-mono text-[11px] text-zinc-500">{index + 1}</td>
             <td className="px-3 py-2.5">
               <p className="break-all font-medium text-zinc-100">{backup.filename}</p>
@@ -1448,6 +1481,11 @@ function ExportProgress({ run, onDismiss }: { run: BackupExport; onDismiss: () =
     {run.error && <p className="mt-1 text-[11px] text-red-300">{run.error}</p>}
   </div>;
 }
+
+/** Long lists draw only their first rows until asked for more, so the tab opens quickly. */
+const ROW_LIMITS = [{ value: '100', label: 'First 100' }, { value: '250', label: 'First 250' },
+  { value: '500', label: 'First 500' }, { value: 'all', label: 'Show all' }];
+const limitRows = <T,>(rows: T[], limit: string): T[] => limit === 'all' ? rows : rows.slice(0, Number(limit));
 
 type BackupUseFilter = 'all' | 'account' | 'pc' | 'phone' | 'no_account' | 'on_phone' | 'unused';
 const USE_FILTERS: { value: BackupUseFilter; label: string }[] = [
@@ -1570,7 +1608,7 @@ function RestoreManyDialog({ backups: picked, phones, onClose, onStarted }: {
     <div className="space-y-4 text-xs">
       <Field label="Phone">
         <Select value={serial} onValueChange={setSerial} ariaLabel="Phone" contentClassName="z-[400]"
-          options={phones.map(item => ({ value: item.serial, label: item.label }))} />
+          options={phoneOptions(phones)} />
       </Field>
       {blocked && phone && <Alert variant="warning">{blocked}</Alert>}
       {!users && !error && serial && <Spinner label="Loading users" />}
@@ -1655,6 +1693,185 @@ const RESTORE_FILTERS: { value: RestoreFilter; label: string; test: (group: Back
   { value: 'unused', label: 'Unused', test: group => !group.backups[0]?.in_use },
 ];
 
+/** One row per identity with its backups, newest first. Backups with no known identity are listed by file. */
+function groupBackups(backups: OwnBackup[]): BackupGroup[] {
+  const byKey = new Map<string, BackupGroup>();
+  for (const backup of backups) {
+    const key = backup.identity_uid ?? `file:${backup.id}`;
+    const group = byKey.get(key) ?? { key, uid: backup.identity_uid, name: backup.identity_name ?? backup.profile_name, backups: [] };
+    group.name = group.name ?? backup.identity_name ?? backup.profile_name;
+    group.backups.push(backup);
+    byKey.set(key, group);
+  }
+  for (const group of byKey.values()) group.backups.sort((a, b) => b.created - a.created);
+  return [...byKey.values()].sort((a, b) => (a.name ?? '~').localeCompare(b.name ?? '~') || a.key.localeCompare(b.key));
+}
+
+/** The backup an identity is restored from: its newest real backup, before any "Before restore" copy. */
+function bestBackup(group: BackupGroup): OwnBackup {
+  return group.backups.find(backup => backup.kind !== 'before_restore') ?? group.backups[0];
+}
+
+/** From the Android users tab: restore into every ticked user, one after another. Each user gets an
+ * identity of its own; unused identities are filled in to start with, and any can be changed. */
+function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
+  phone: AndroidDevice; users: PhoneIdentityRow[]; phoneUsers: PhoneIdentityRow[];
+  onClose: () => void; onStarted: (status: RestoreManyStatus) => void;
+}) {
+  const [backups, setBackups] = useState<OwnBackup[] | null>(null);
+  // Users taken out of this run.
+  const [removed, setRemoved] = useState<Set<number>>(new Set());
+  const rows = users.filter(user => !removed.has(user.user_id));
+  // Identity (group key) chosen for each user.
+  const [targets, setTargets] = useState<Record<number, string>>({});
+  const [unlink, setUnlink] = useState(false);
+  const [elsewhereOk, setElsewhereOk] = useState(false);
+  const [error, setError] = useState('');
+  const [starting, setStarting] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    fetchOwnBackups().then(found => { if (current) setBackups(found); })
+      .catch(reason => { if (current) setError(errorText(reason, 'Could not load backups')); });
+    return () => { current = false; };
+  }, []);
+
+  const groups = useMemo(() => groupBackups(backups ?? []), [backups]);
+  // One identity per phone: an identity on a user this run doesn't overwrite is not offered.
+  const ticked = new Set(users.map(user => user.user_id));
+  const heldElsewhere = new Set(phoneUsers.filter(user => !ticked.has(user.user_id))
+    .flatMap(user => [user.identity?.uid, user.account?.facebook_uid]).filter((uid): uid is string => !!uid));
+  const offered = groups.filter(group => !group.uid || !heldElsewhere.has(group.uid));
+  const hiddenCount = groups.length - offered.length;
+
+  // To start with, each user gets an identity nobody uses, in name order.
+  const fill = (only: PhoneIdentityRow[], current: Record<number, string>) => {
+    const taken = new Set(Object.values(current).filter(Boolean));
+    const free = offered.filter(group => !!group.uid && !bestBackup(group).in_use && !taken.has(group.key));
+    const next = { ...current };
+    for (const user of only) if (!next[user.user_id]) { const group = free.shift(); if (group) next[user.user_id] = group.key; }
+    return next;
+  };
+  useEffect(() => { if (backups) setTargets(current => fill(users, current)); }, [backups]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const groupOf = (userId: number) => groups.find(group => group.key === targets[userId]) ?? null;
+  const missing = rows.filter(user => !groupOf(user.user_id));
+  const withAccount = rows.filter(user => !!user.account && groupOf(user.user_id)?.uid !== user.account.facebook_uid);
+  // Identities in use on the PC or another phone: restoring them here as well needs a yes.
+  const elsewhere = rows.filter(user => {
+    const group = groupOf(user.user_id);
+    const use = group ? bestBackup(group).in_use : null;
+    return !!use && group?.uid !== user.identity?.uid && use.account?.profile_id !== user.account?.profile_id;
+  });
+  const blocked = phone.state !== 'device' ? 'Connect this phone first.'
+    : phone.connection !== 'usb' ? 'Connect this phone by USB: a restore restarts ADB, which drops Wi-Fi.'
+      : phone.health?.root_available === false ? NO_ROOT : null;
+  const ready = !blocked && !!backups && rows.length > 0 && missing.length === 0
+    && (withAccount.length === 0 || unlink) && (elsewhere.length === 0 || elsewhereOk);
+
+  const start = async () => {
+    setStarting(true);
+    setError('');
+    try {
+      const items = rows.map(user => ({
+        backup_id: bestBackup(groupOf(user.user_id)!).id, user_id: user.user_id, user_serial: user.user_serial!,
+        replace_account: !!user.account && unlink, new_account: null,
+      }));
+      onStarted(await startRestoreMany(phone.serial, items));
+    } catch (reason) {
+      setError(errorText(reason, 'Could not start the restores'));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const describe = (group: BackupGroup) => {
+    const use = bestBackup(group).in_use;
+    return `${group.name ?? (group.uid ? 'Name unknown' : group.backups[0].filename)}${group.uid ? ` · ${group.uid}` : ''}`
+      + (use ? ` · ${use.account ? `${use.account.name}, ` : ''}${use.where ?? 'in use'}` : ' · unused');
+  };
+
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} className="max-w-3xl"
+    title={`Restore into ${rows.length} user${rows.length === 1 ? '' : 's'} on ${phone.label}`}
+    description="Choose an identity for each user. Its newest backup is written into that user, one user after another."
+    footer={<>
+      <Button variant="ghost" onClick={onClose} disabled={starting}>Cancel</Button>
+      <Button variant="danger" onClick={() => void start()} loading={starting} disabled={!ready} title={blocked ?? undefined}>
+        <ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore {rows.length}</Button>
+    </>}>
+    <div className="space-y-4 text-xs">
+      {blocked && <Alert variant="warning">{blocked}</Alert>}
+      {!backups && !error && <Spinner label="Loading backups" />}
+      {backups && groups.length === 0 && <p className="text-zinc-500">No Phone Manager backups yet. Back up a user or import an accounts ZIP first.</p>}
+      {backups && groups.length > 0 && <div className="max-h-80 overflow-y-auto rounded-panel border border-border">
+        <table className="w-full text-left">
+          <thead className="bg-zinc-900 text-[11px] text-zinc-500">
+            <tr><th className="px-3 py-2 font-medium">Android user</th><th className="px-3 py-2 font-medium">Identity to restore</th><th className="w-8 px-1 py-2" /></tr>
+          </thead>
+          <tbody>
+            {rows.map(user => {
+              const taken = new Set(rows.filter(other => other.user_id !== user.user_id).map(other => targets[other.user_id]).filter(Boolean));
+              return <tr key={user.user_id} className="border-t border-zinc-800/70 align-middle">
+                <td className="px-3 py-2">
+                  <p className="text-zinc-100">{userLabel(user)} · User {user.user_id}</p>
+                  <p className="text-[11px] text-zinc-500">{user.account ? `Account ${user.account.name}`
+                    : user.identity?.uid ? `Now ${user.identity.name || user.identity.uid}` : 'Free'}</p>
+                </td>
+                <td className="w-[26rem] px-3 py-2">
+                  <Select value={targets[user.user_id] ?? ''} ariaLabel={`Identity for user ${user.user_id}`} contentClassName="z-[400]"
+                    placeholder="Choose an identity" onValueChange={value => setTargets(current => ({ ...current, [user.user_id]: value }))}
+                    options={offered.filter(group => !taken.has(group.key)).map(group => ({ value: group.key, label: describe(group) }))} />
+                </td>
+                <td className="px-1 py-2 text-right">
+                  <Button size="sm" variant="ghost" disabled={rows.length === 1} aria-label={`Leave out user ${user.user_id}`}
+                    title="Leave this user out of the restore"
+                    onClick={() => { setRemoved(current => new Set(current).add(user.user_id)); setTargets(current => ({ ...current, [user.user_id]: '' })); }}>
+                    <X className="h-3.5 w-3.5" /></Button>
+                </td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>}
+      {backups && missing.length > 0 && <div className="flex flex-wrap items-center gap-2 text-zinc-500">
+        <p className="flex-1">{missing.length} user{missing.length === 1 ? ' has' : 's have'} no identity chosen.</p>
+        <Button size="sm" variant="outline" onClick={() => setTargets(current => fill(missing, current))}>Fill with unused identities</Button>
+        {missing.length < rows.length && <Button size="sm" variant="outline"
+          onClick={() => setRemoved(current => new Set([...current, ...missing.map(user => user.user_id)]))}>
+          <X className="mr-1.5 h-3.5 w-3.5" />Leave them out</Button>}
+      </div>}
+      {removed.size > 0 && <p className="text-[11px] text-zinc-500">
+        {removed.size} user{removed.size === 1 ? '' : 's'} left out.{' '}
+        <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={() => setRemoved(new Set())}>Put them back</button></p>}
+      {hiddenCount > 0 && <p className="text-[11px] text-zinc-500">
+        {hiddenCount} identit{hiddenCount === 1 ? 'y is' : 'ies are'} not listed: already on another user of this phone.</p>}
+      <ul className="list-disc space-y-1 pl-4 text-zinc-400">
+        <li>Each user’s current Facebook data is saved first as a “Before restore” backup, and put back if its restore fails.</li>
+        <li>While the restores run, every account on this phone is offline. They carry on if you close this screen.</li>
+        <li>Facebook is not opened and nothing logs in.</li>
+      </ul>
+      {withAccount.length > 0 && <Alert variant="warning">
+        <p>{withAccount.length === 1 ? 'One user holds an account' : `${withAccount.length} users hold accounts`}: {withAccount.map(user => user.account!.name).join(', ')}.
+          Restoring another identity there unlinks that account and puts it on hold. It is kept, not deleted.</p>
+        <label className="mt-2 flex items-center gap-2 text-zinc-200">
+          <Checkbox checked={unlink} onCheckedChange={setUnlink} ariaLabel="Confirm unlinking the accounts" />
+          Unlink {withAccount.length === 1 ? 'it' : 'them'} and put {withAccount.length === 1 ? 'it' : 'them'} on hold
+        </label>
+      </Alert>}
+      {elsewhere.length > 0 && <Alert variant="warning">
+        <p>{elsewhere.length === 1 ? 'One chosen identity is' : `${elsewhere.length} chosen identities are`} already used elsewhere:{' '}
+          {elsewhere.map(user => { const use = bestBackup(groupOf(user.user_id)!).in_use!; return `${groupOf(user.user_id)!.name ?? 'Name unknown'} (${use.account?.name ?? use.where ?? 'in use'})`; }).join(', ')}.
+          Two devices logged in as one Facebook account can get it checkpointed.</p>
+        <label className="mt-2 flex items-center gap-2 text-zinc-200">
+          <Checkbox checked={elsewhereOk} onCheckedChange={setElsewhereOk} ariaLabel="Restore them here as well" />
+          Restore {elsewhere.length === 1 ? 'it' : 'them'} here as well
+        </label>
+      </Alert>}
+      {error && <Alert variant="warning">{error}</Alert>}
+    </div>
+  </Dialog>;
+}
+
 /** From the Android users tab: pick an identity, then one of its backups, and write it into this
  * user. Whatever the user holds is overwritten (saved first as a "Before restore" backup). */
 function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
@@ -1682,19 +1899,7 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
     return () => { current = false; };
   }, []);
 
-  // One row per identity with its backups, newest first. Backups with no known identity are listed by file.
-  const groups = useMemo(() => {
-    const byKey = new Map<string, BackupGroup>();
-    for (const backup of backups ?? []) {
-      const key = backup.identity_uid ?? `file:${backup.id}`;
-      const group = byKey.get(key) ?? { key, uid: backup.identity_uid, name: backup.identity_name ?? backup.profile_name, backups: [] };
-      group.name = group.name ?? backup.identity_name ?? backup.profile_name;
-      group.backups.push(backup);
-      byKey.set(key, group);
-    }
-    for (const group of byKey.values()) group.backups.sort((a, b) => b.created - a.created);
-    return [...byKey.values()].sort((a, b) => (a.name ?? '~').localeCompare(b.name ?? '~') || a.key.localeCompare(b.key));
-  }, [backups]);
+  const groups = useMemo(() => groupBackups(backups ?? []), [backups]);
   // One identity per phone: identities on another user of this phone are not offered.
   const ownUids = new Set([user.identity?.uid, user.account?.facebook_uid].filter(Boolean));
   const elsewhereOnPhone = useMemo(() => groups.filter(group => !!group.uid && onPhone.has(group.uid) && !ownUids.has(group.uid)),
@@ -1718,8 +1923,7 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
     const group = groups.find(item => item.key === key);
     setUid(key);
     setElsewhereOk(false);
-    // A real backup of the identity is preferred over a "Before restore" copy.
-    setBackupId((group?.backups.find(backup => backup.kind !== 'before_restore') ?? group?.backups[0])?.id ?? '');
+    setBackupId(group ? bestBackup(group).id : '');
   };
 
   useEffect(() => {
@@ -1907,7 +2111,7 @@ function RestoreDialog({ choice, phones, onClose, onStarted }: {
       <div className="grid grid-cols-2 gap-3">
         <Field label="Phone">
           <Select value={serial} onValueChange={setSerial} ariaLabel="Phone" contentClassName="z-[400]"
-            options={phones.map(item => ({ value: item.serial, label: item.label }))} />
+            options={phoneOptions(phones)} />
         </Field>
         <Field label="Android user">
           <Select value={userId} onValueChange={setUserId} ariaLabel="Android user" contentClassName="z-[400]" placeholder={users ? 'Choose a user' : 'Loading…'}
@@ -2014,6 +2218,7 @@ function IdentitiesSection({ active }: { active: boolean }) {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<IdentityFilter>('in_use');
+  const [limit, setLimit] = useState('100');
   const [revealing, setRevealing] = useState<Identity | null>(null);
   const [importJob, setImportJob] = useState<MaintenanceJob | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -2063,12 +2268,17 @@ function IdentitiesSection({ active }: { active: boolean }) {
   };
   const counts = useMemo(() => Object.fromEntries(IDENTITY_FILTERS.map(filter =>
     [filter.value, (rows ?? []).filter(filter.test).length])) as Record<IdentityFilter, number>, [rows]);
-  const shown = useMemo(() => {
-    const needle = search.trim().toLowerCase();
+  // Filtering waits for a pause in typing, so the search box never lags behind the keys.
+  const query = useDeferredValue(search);
+  const matching = useMemo(() => {
+    const needle = query.trim().toLowerCase();
     const test = IDENTITY_FILTERS.find(item => item.value === filter)!.test;
     return (rows ?? []).filter(row => test(row) && (!needle || [row.uid, row.name, ...row.accounts.map(account => account.name)]
       .some(value => value?.toLowerCase().includes(needle))));
-  }, [rows, search, filter]);
+  }, [rows, query, filter]);
+  const shown = useMemo(() => limitRows(matching, limit), [matching, limit]);
+  const shownIds = useMemo(() => shown.map(row => row.uid), [shown]);
+  const windowRows = useWindowedRows(shownIds, 30);
 
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-3">
@@ -2076,8 +2286,10 @@ function IdentitiesSection({ active }: { active: boolean }) {
         placeholder="Search by name, UID or account" aria-label="Search identities" /></div>
       <Select className="w-56" value={filter} onValueChange={value => setFilter(value as IdentityFilter)} ariaLabel="Filter identities"
         options={IDENTITY_FILTERS.map(item => ({ value: item.value, label: `${item.label} (${counts[item.value] ?? 0})` }))} />
+      <Select className="w-32" value={limit} onValueChange={setLimit} ariaLabel="How many identities to show" options={ROW_LIMITS} />
       {rows && <span className="text-[11px] text-zinc-500">
-        {shown.length === rows.length ? rows.length : `${shown.length} of ${rows.length}`} identit{rows.length === 1 ? 'y' : 'ies'}</span>}
+        {shown.length === rows.length ? rows.length : `${shown.length} of ${rows.length}`} identit{rows.length === 1 ? 'y' : 'ies'}
+        {shown.length < matching.length ? ` (${matching.length} match)` : ''}</span>}
       <input ref={picker} type="file" accept=".zip,application/zip" aria-label="Identity export ZIP" hidden
         onChange={event => {
           const file = event.target.files?.[0];
@@ -2110,33 +2322,42 @@ function IdentitiesSection({ active }: { active: boolean }) {
             <th className="px-3 py-2 font-medium">Last seen on</th><th className="px-3 py-2 font-medium">Backups</th>
             <th className="px-3 py-2 font-medium">Saved login</th></tr>
         </thead>
-        <tbody>
-          {shown.map((row, index) => <tr key={row.uid} className="whitespace-nowrap border-t border-zinc-800/70 align-middle">
-            <td className="px-2 py-1 text-right font-mono text-[11px] text-zinc-500">{index + 1}</td>
-            <td className="px-3 py-1 font-medium text-zinc-100">{row.name ?? 'Name unknown'}</td>
-            <td className="px-3 py-1"><CopyUid uid={row.uid} bare /></td>
-            <td className="px-3 py-1 text-zinc-400">
-              {row.accounts.length === 0 ? <span className="text-zinc-500">No account</span>
-                : row.accounts.map(account => <p key={account.profile_id}>{account.name}{account.detached ? ' · unlinked' : ''}</p>)}
-            </td>
-            <td className="px-3 py-1 text-zinc-400">
-              {row.on_users.length === 0 ? <span className="text-zinc-500">Not on a phone</span>
-                : row.on_users.map(user => <p key={`${user.phone}-${user.user_id}`}>{user.phone} · user {user.user_id}
-                  <span className="text-[11px] text-zinc-500"> · {fromUnix(user.at)}</span></p>)}
-            </td>
-            <td className="px-3 py-1 text-zinc-400">{row.backups}</td>
-            <td className="px-3 py-1">
-              {row.has_password || row.has_2fa
-                ? <Button size="sm" variant="ghost" className="min-h-6 px-2 py-0" onClick={() => setRevealing(row)}><Eye className="mr-1.5 h-3.5 w-3.5" />Show</Button>
-                : <span className="text-zinc-500">None saved</span>}
-            </td>
-          </tr>)}
+        <tbody ref={windowRows.bodyRef}>
+          {windowRows.padTop > 0 && <tr aria-hidden="true"><td colSpan={7} style={{ height: windowRows.padTop, padding: 0 }} /></tr>}
+          {shown.slice(windowRows.start, windowRows.end).map((row, offset) => <IdentityRow key={row.uid} row={row}
+            index={windowRows.start + offset} onReveal={setRevealing} rowRef={windowRows.measure(row.uid)} />)}
+          {windowRows.padBottom > 0 && <tr aria-hidden="true"><td colSpan={7} style={{ height: windowRows.padBottom, padding: 0 }} /></tr>}
         </tbody>
       </table>
     </div>}
-    {!!rows?.length && shown.length === 0 && <p className="text-xs text-zinc-500">No identities match “{search}”.</p>}
     {revealing && <CredentialsDialog identity={revealing} onClose={() => setRevealing(null)} />}
   </div>;
 }
+
+/** One row of the identities table; drawn again only when its own identity changes. */
+const IdentityRow = memo(function IdentityRow({ row, index, onReveal, rowRef }: {
+  row: Identity; index: number; onReveal: (row: Identity) => void; rowRef: (element: HTMLElement | null) => void;
+}) {
+  return <tr ref={rowRef} className="whitespace-nowrap border-t border-zinc-800/70 align-middle">
+    <td className="px-2 py-1 text-right font-mono text-[11px] text-zinc-500">{index + 1}</td>
+    <td className="px-3 py-1 font-medium text-zinc-100">{row.name ?? 'Name unknown'}</td>
+    <td className="px-3 py-1"><CopyUid uid={row.uid} bare /></td>
+    <td className="px-3 py-1 text-zinc-400">
+      {row.accounts.length === 0 ? <span className="text-zinc-500">No account</span>
+        : row.accounts.map(account => <p key={account.profile_id}>{account.name}{account.detached ? ' · unlinked' : ''}</p>)}
+    </td>
+    <td className="px-3 py-1 text-zinc-400">
+      {row.on_users.length === 0 ? <span className="text-zinc-500">Not on a phone</span>
+        : row.on_users.map(user => <p key={`${user.phone}-${user.user_id}`}>{user.phone} · user {user.user_id}
+          <span className="text-[11px] text-zinc-500"> · {fromUnix(user.at)}</span></p>)}
+    </td>
+    <td className="px-3 py-1 text-zinc-400">{row.backups}</td>
+    <td className="px-3 py-1">
+      {row.has_password || row.has_2fa
+        ? <Button size="sm" variant="ghost" className="min-h-6 px-2 py-0" onClick={() => onReveal(row)}><Eye className="mr-1.5 h-3.5 w-3.5" />Show</Button>
+        : <span className="text-zinc-500">None saved</span>}
+    </td>
+  </tr>;
+});
 
 /** Fetches one identity's saved login only when opened; nothing is kept after it closes. */
