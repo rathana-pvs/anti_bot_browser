@@ -1,3 +1,11 @@
+# Version 3.0.1
+
+- Includes the Phone Manager and Page Manager changes described below.
+- Fixes the phone-viewer test harness so the signed release build can complete.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.0.0
 
 - **Phone Manager**: a new page for phones, their Android users and
