@@ -13,7 +13,7 @@ import { Select } from '../ui/Select';
 import { formatUtcOffset, phoneTimeReport } from './phoneTime';
 import { Readiness, facebookReadiness } from './phoneReadiness';
 import { SetupStatusLine } from './SetupStatusLine';
-import { API_BASE, fetchAutoWarming, updateAutoWarming } from '../../services/api';
+import { API_BASE, deleteProfile, fetchAutoWarming, updateAutoWarming } from '../../services/api';
 import { writeHostClipboardText } from '../../services/clipboard';
 import { CopyUid } from '../CopyUid';
 import { Alert } from '../ui/Alert';
@@ -510,7 +510,8 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
             switchError={switchError?.serial === device.serial ? switchError : null} onImport={(user) => onImport(device, user)}
             onAdopt={(user) => void adopt(device, user)}
             onSetUp={(user) => void setUp(device, user)} settingUpUserId={settingUp?.startsWith(`${device.serial}:`) ? Number(settingUp.slice(device.serial.length + 1)) : null}
-            onOpenAccount={onOpenAccount} onOpenPage={onOpenPage} onAccountsChanged={onAccountsChanged} />
+            onOpenAccount={onOpenAccount} onOpenPage={onOpenPage} onAccountsChanged={onAccountsChanged}
+            onAccountsRemoved={async () => { await Promise.all([onAccountsChanged?.(), load()]); }} />
         </section>}
         </div>
       </div>
@@ -753,7 +754,7 @@ function DeviceWarnings({ device, profiles, proxies, onSetTimezone }: {
   </div>;
 }
 
-function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUserId, switchError, onImport, onAdopt, onSetUp, settingUpUserId, onOpenAccount, onOpenPage, onAccountsChanged }: {
+function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUserId, switchError, onImport, onAdopt, onSetUp, settingUpUserId, onOpenAccount, onOpenPage, onAccountsChanged, onAccountsRemoved }: {
   device: AndroidDevice;
   /** To show a central proxy by its name (NY-2) instead of the relay address every one shares. */
   proxies: ProxyItem[];
@@ -770,22 +771,88 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   onSetUp: (user: AndroidUserRow) => void; settingUpUserId: number | null;
   onOpenPage?: (pageId: string) => void;
   onAccountsChanged?: () => Promise<void> | void;
+  /** After ticked accounts were removed from this PC: reload the accounts and the phone. */
+  onAccountsRemoved: () => Promise<void>;
 }) {
+  const { showAlert, showConfirm, showToast } = useAppDialog();
   const scan = device.last_scan;
+  // Linked accounts ticked for Remove from this PC, by account id.
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [removing, setRemoving] = useState(false);
+  const linked = (scan?.users ?? []).filter(user => !user.control_user && user.profile_id);
+  const linkedKey = linked.map(user => user.profile_id).join(',');
+  useEffect(() => setTicked(new Set()), [device.serial]);
+  useEffect(() => {
+    // An account no longer on this phone (removed, or a new scan) can't stay ticked.
+    setTicked(current => {
+      const kept = new Set([...current].filter(id => linked.some(user => user.profile_id === id)));
+      return kept.size === current.size ? current : kept;
+    });
+  }, [linkedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const tick = (profileId: string, on: boolean) => setTicked(current => {
+    const next = new Set(current);
+    if (on) next.add(profileId); else next.delete(profileId);
+    return next;
+  });
+  const allTicked = linked.length > 0 && linked.every(user => ticked.has(user.profile_id!));
+
+  const removeTicked = async () => {
+    const targets = linked.filter(user => ticked.has(user.profile_id!));
+    if (!targets.length) return;
+    const names = targets.map(user => user.profile_name || user.profile_id).join(', ');
+    const one = targets.length === 1;
+    const ok = await showConfirm(
+      `Remove ${one ? `“${names}”` : `${targets.length} accounts (${names})`} from this PC? ${one ? 'Its proxy is' : 'Their proxies are'} freed. `
+      + `The phone isn’t changed: Facebook and every app’s data stay on ${one ? 'that Android user' : 'those Android users'}. `
+      + 'To use a user again here, Set up account or Create account on it. This can’t be undone.',
+      { title: one ? 'Remove account from this PC' : 'Remove accounts from this PC', confirmLabel: 'Remove', variant: 'danger' });
+    if (!ok) return;
+    setRemoving(true);
+    const failures: string[] = [];
+    let removed = 0;
+    try {
+      for (const user of targets) {
+        try { await deleteProfile(user.profile_id!, true); removed += 1; }
+        catch (error) { failures.push(`${user.profile_name || user.profile_id}: ${error instanceof Error ? error.message : 'failed'}`); }
+      }
+      setTicked(new Set());
+      await onAccountsRemoved();
+    } finally {
+      setRemoving(false);
+    }
+    if (failures.length) await showAlert(`Removed ${removed} of ${targets.length}. Couldn’t remove: ${failures.join(' · ')}`, { title: 'Some accounts not removed', variant: 'danger' });
+    else showToast(one ? `Removed ${names} from this PC.` : `Removed ${removed} accounts from this PC.`, 'success');
+  };
+
   if (!scan) {
     return <div className="p-4"><EmptyState icon={<ScanLine className="h-6 w-6" />} title="Not scanned yet"
       description={device.state === 'device' ? 'Scan the phone to list its Android users.' : 'Connect the phone, then scan it to list its Android users.'} /></div>;
   }
   const online = device.state === 'device';
   return <div className="p-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
+    {linked.length > 0 && <div className="mb-2 flex shrink-0 items-center justify-end gap-2">
+      {ticked.size > 0 && <span className="text-[11px] text-zinc-400">{ticked.size} of {linked.length} linked {linked.length === 1 ? 'account' : 'accounts'} ticked</span>}
+      <Button size="sm" variant="outline" className="text-red-300 hover:text-red-200" loading={removing}
+        disabled={removing || ticked.size === 0}
+        title={ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Delete the ticked accounts on this PC and free their proxies. The phone is not changed.'}
+        onClick={() => void removeTicked()}>
+        {!removing && <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}Remove from this PC{ticked.size ? ` (${ticked.size})` : ''}</Button>
+    </div>}
     <div className="overflow-x-auto rounded-control border border-zinc-800 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
       <table className="w-full min-w-[44rem] text-left text-xs">
         <thead className="sticky top-0 z-10 bg-zinc-900 text-[11px] text-zinc-500">
-          <tr><th className="px-3 py-2 font-medium">Android user</th><th className="px-3 py-2 font-medium">Facebook</th>
+          <tr><th className="w-8 py-2 pl-3 pr-0">
+              <Checkbox checked={allTicked ? true : ticked.size ? 'indeterminate' : false} disabled={!linked.length || removing}
+                ariaLabel="Tick every linked account" onCheckedChange={on => setTicked(on && !allTicked ? new Set(linked.map(user => user.profile_id!)) : new Set())} />
+            </th><th className="px-3 py-2 font-medium">Android user</th><th className="px-3 py-2 font-medium">Facebook</th>
             <th className="px-3 py-2 font-medium">Page</th><th className="px-3 py-2 font-medium">Network</th><th className="px-3 py-2 font-medium">Linked account</th><th className="px-3 py-2" /></tr>
         </thead>
         <tbody>
           {scan.users.map(user => <tr key={user.user_id} className={cn('border-t border-zinc-800/70', online && user.current && 'bg-emerald-500/5')}>
+            <td className="w-8 py-2.5 pl-3 pr-0">
+              {!user.control_user && user.profile_id && <Checkbox checked={ticked.has(user.profile_id)} disabled={removing}
+                ariaLabel={`Tick ${user.profile_name || 'account'}`} onCheckedChange={on => tick(user.profile_id!, on)} />}
+            </td>
             <td className="px-3 py-2.5">
               <p className="flex items-center gap-2 font-medium text-zinc-100">{user.name && user.name !== 'null' ? user.name : user.user_id === 0 ? 'Owner' : `User ${user.user_id}`}
                 {online && user.current && <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-normal text-emerald-300">
