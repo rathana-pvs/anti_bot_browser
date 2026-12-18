@@ -461,7 +461,7 @@ def own_backups() -> list[dict]:
 def own_backups_revision() -> dict:
     """A fingerprint of what `GET /backups` would return now, so the app can check for changes in
     the background without downloading the whole list."""
-    payload = json.dumps(own_backups(), sort_keys=True, separators=(",", ":"), default=str)
+    payload = json.dumps([own_backups(), library.folders()], sort_keys=True, separators=(",", ":"), default=str)
     return {"revision": hashlib.sha256(payload.encode()).hexdigest()[:32]}
 
 
@@ -557,6 +557,58 @@ def export_status(export_id: str) -> dict:
         if found is None:
             raise HTTPException(status_code=404, detail="Export not found")
         return dict(found)
+
+
+class BackupFolderRequest(BaseModel):
+    name: str = Field(max_length=200)
+
+
+class MoveBackupsRequest(BaseModel):
+    ids: list[str]
+    folder_id: str | None = None
+
+
+@router.get("/backup-folders")
+def backup_folders() -> list[dict]:
+    """Folders the person files Phone Manager backups into, by name, each with its backup count."""
+    return library.folders()
+
+
+@router.post("/backup-folders")
+def create_backup_folder(request: BackupFolderRequest) -> dict:
+    try:
+        return library.create_folder(request.name)
+    except library.FolderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/backup-folders/{folder_id}")
+def rename_backup_folder(folder_id: str, request: BackupFolderRequest) -> dict:
+    try:
+        library.rename_folder(folder_id, request.name)
+    except library.FolderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@router.delete("/backup-folders/{folder_id}")
+def delete_backup_folder(folder_id: str) -> dict:
+    """Removes a folder. Its backups are kept and become unfiled."""
+    try:
+        return {"unfiled": library.delete_folder(folder_id)}
+    except library.FolderError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/backups/move")
+def move_backups(request: MoveBackupsRequest) -> dict:
+    """Files backups into a folder, or takes them out of any (`folder_id` null)."""
+    if not request.ids or len(request.ids) > MAX_BACKUPS_AT_ONCE:
+        raise HTTPException(status_code=400, detail=f"Choose between 1 and {MAX_BACKUPS_AT_ONCE} backups to move.")
+    try:
+        return {"moved": library.move_backups(request.ids, request.folder_id)}
+    except library.FolderError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 class DeleteBackupsRequest(BaseModel):

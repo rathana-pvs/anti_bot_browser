@@ -350,6 +350,8 @@ export interface OwnBackup {
   identity_name: string | null;
   collection: string | null;
   source_filename: string | null;
+  /** The folder the backup is filed in; null when unfiled. */
+  folder_id?: string | null;
   /** Who uses this backup's identity now: the active account that is it (and where), or only the
    * phone user last seen holding it (account null). Null when nothing uses it. */
   in_use?: { account: { profile_id: string; name: string } | null; where: string | null; surface?: 'pc' | 'phone' } | null;
@@ -386,6 +388,30 @@ export const fetchOwnBackups = () => get<OwnBackup[]>('/backups', 'Could not loa
 /** A fingerprint of the backups list: when it is unchanged, the list need not be loaded again. */
 export const fetchOwnBackupsRevision = () =>
   get<{ revision: string }>('/backups/revision', 'Could not check Phone Manager backups').then(result => result.revision);
+
+/** A folder the person files backups into. */
+export interface BackupFolder { id: string; name: string; created: number; backups: number }
+
+export const fetchBackupFolders = () => get<BackupFolder[]>('/backup-folders', 'Could not load the backup folders');
+
+async function send<T>(path: string, method: string, body: unknown, fallback: string): Promise<T> {
+  const res = await fetch(`${BASE()}${path}`, {
+    method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw await apiError(res, fallback);
+  return res.json();
+}
+
+export const createBackupFolder = (name: string) =>
+  send<BackupFolder>('/backup-folders', 'POST', { name }, 'Could not create the folder');
+export const renameBackupFolder = (id: string, name: string) =>
+  send<{ ok: true }>(`/backup-folders/${encodeURIComponent(id)}`, 'PATCH', { name }, 'Could not rename the folder');
+/** Removes a folder; its backups are kept, unfiled. */
+export const deleteBackupFolder = (id: string) =>
+  send<{ unfiled: number }>(`/backup-folders/${encodeURIComponent(id)}`, 'DELETE', undefined, 'Could not delete the folder');
+/** Files backups into a folder, or takes them out of any (null). */
+export const moveOwnBackups = (ids: string[], folderId: string | null) =>
+  send<{ moved: number }>('/backups/move', 'POST', { ids, folder_id: folderId }, 'Could not move the backups');
 
 /** Deletes Phone Manager backups (never Hybrid's), all or none; refused while a restore uses one. */
 export interface BackupExport {

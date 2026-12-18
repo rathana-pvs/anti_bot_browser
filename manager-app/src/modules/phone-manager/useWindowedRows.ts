@@ -4,6 +4,8 @@ import { RefObject, createContext, useCallback, useContext, useEffect, useLayout
 export const ScrollParentContext = createContext<RefObject<HTMLDivElement> | null>(null);
 
 const FIRST_ROWS = 40;
+/** Layout passes allowed before a frame is painted; React's own limit is 50 nested updates. */
+const MAX_PASSES_PER_FRAME = 8;
 
 /** Draws only the rows of a long table that are in view, plus `overscan` pixels above and below.
  * Row heights are measured as rows are drawn (rows may differ in height); rows not yet drawn count
@@ -48,7 +50,18 @@ export function useWindowedRows(keys: string[], estimate: number, overscan = 800
   }, [scrollerRef, overscan]);
 
   // Heights measured while drawing move the rows below them; settle before the browser paints.
+  // A table whose auto layout keeps changing row heights as rows come and go (seen in WebKitGTK when
+  // switching views quickly) would measure and re-range forever, and React then unmounts the whole
+  // page. So only a few passes run per frame; the rest waits for the next scroll, resize or change.
+  const passes = useRef(0);
+  const passReset = useRef(0);
+  useEffect(() => () => window.cancelAnimationFrame(passReset.current), []);
   useLayoutEffect(() => {
+    if (!passReset.current) {
+      passReset.current = window.requestAnimationFrame(() => { passReset.current = 0; passes.current = 0; });
+    }
+    if (passes.current >= MAX_PASSES_PER_FRAME) return;
+    passes.current += 1;
     if (dirty.current) {
       dirty.current = false;
       setMeasured(value => value + 1);

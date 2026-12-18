@@ -146,8 +146,8 @@ export async function importDeviceUser(serial: string, userId: number, name: str
   return res.json();
 }
 
-/** Makes the account of a user that already holds a Facebook login (after a restore or a read), named
- *  after it and on a free proxy, working as its Page when it has one: no new sign-in. */
+/** Makes a local account from the user's known Facebook identity or existing companion label,
+ *  on a free proxy. The caller then starts ordinary account setup. */
 export async function setUpPhoneAccount(serial: string, userId: number): Promise<{ profile: Profile; page_id: string | null }> {
   const res = await fetch(`${API_BASE}/phone-manager/phones/${encodeURIComponent(serial)}/users/${userId}/set-up-account`, { method: 'POST' });
   if (!res.ok) throw await apiError(res, 'Could not set up the account');

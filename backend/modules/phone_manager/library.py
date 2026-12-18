@@ -76,6 +76,12 @@ MIGRATIONS = [
        CREATE INDEX backups_identity ON backups(identity_uid);
        CREATE INDEX backups_sha256 ON backups(sha256);
        ALTER TABLE identity_imports ADD COLUMN result_json TEXT;""",
+    # Folders the person files backups into. A backup is in one folder or none; deleting a folder
+    # leaves its backups unfiled.
+    """CREATE TABLE backup_folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created REAL NOT NULL);
+       CREATE UNIQUE INDEX backup_folders_name ON backup_folders(name COLLATE NOCASE);
+       ALTER TABLE backups ADD COLUMN folder_id TEXT;
+       CREATE INDEX backups_folder ON backups(folder_id);""",
 ]
 
 # How an Android user's identity became known: read from its files, copied by a backup, or written
@@ -545,6 +551,95 @@ def delete_backups(backup_ids: list[str], in_use: set[str] = frozenset()) -> dic
             for backup_id in found:
                 (LIBRARY_DIR / f"{backup_id}.tar.gz").unlink(missing_ok=True)
             return {"deleted": found, "missing": [backup_id for backup_id in wanted if backup_id not in found]}
+        finally:
+            db.close()
+
+
+FOLDER_NAME_MAX = 80
+
+
+class FolderError(ValueError):
+    """A folder name that is empty, too long or taken, or a folder that does not exist."""
+
+
+def _folder_name(name: str) -> str:
+    cleaned = " ".join(name.split())
+    if not cleaned:
+        raise FolderError("Give the folder a name.")
+    if len(cleaned) > FOLDER_NAME_MAX:
+        raise FolderError(f"Folder names can be at most {FOLDER_NAME_MAX} characters.")
+    return cleaned
+
+
+def folders() -> list[dict[str, Any]]:
+    """Every backup folder by name, with how many backups it holds."""
+    with _lock:
+        db = _connect()
+        try:
+            return [dict(row) for row in db.execute(
+                """SELECT f.id, f.name, f.created, COUNT(b.id) AS backups FROM backup_folders f
+                   LEFT JOIN backups b ON b.folder_id = f.id GROUP BY f.id ORDER BY f.name COLLATE NOCASE""")]
+        finally:
+            db.close()
+
+
+def create_folder(name: str) -> dict[str, Any]:
+    cleaned = _folder_name(name)
+    with _lock:
+        db = _connect()
+        try:
+            record = {"id": uuid.uuid4().hex, "name": cleaned, "created": _now()}
+            try:
+                with db:
+                    db.execute("INSERT INTO backup_folders (id, name, created) VALUES (?, ?, ?)", tuple(record.values()))
+            except sqlite3.IntegrityError as exc:
+                raise FolderError(f"A folder named \u201c{cleaned}\u201d already exists.") from exc
+            return {**record, "backups": 0}
+        finally:
+            db.close()
+
+
+def rename_folder(folder_id: str, name: str) -> None:
+    cleaned = _folder_name(name)
+    with _lock:
+        db = _connect()
+        try:
+            try:
+                with db:
+                    changed = db.execute("UPDATE backup_folders SET name = ? WHERE id = ?", (cleaned, folder_id)).rowcount
+            except sqlite3.IntegrityError as exc:
+                raise FolderError(f"A folder named \u201c{cleaned}\u201d already exists.") from exc
+            if not changed:
+                raise FolderError("That folder no longer exists.")
+        finally:
+            db.close()
+
+
+def delete_folder(folder_id: str) -> int:
+    """Removes a folder; its backups stay, unfiled. Returns how many it held."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                moved = db.execute("UPDATE backups SET folder_id = NULL WHERE folder_id = ?", (folder_id,)).rowcount
+                if not db.execute("DELETE FROM backup_folders WHERE id = ?", (folder_id,)).rowcount:
+                    raise FolderError("That folder no longer exists.")
+            return moved
+        finally:
+            db.close()
+
+
+def move_backups(backup_ids: list[str], folder_id: str | None) -> int:
+    """Files the backups into a folder, or takes them out of any (None). Returns how many moved."""
+    wanted = list(dict.fromkeys(backup_ids))
+    with _lock:
+        db = _connect()
+        try:
+            if folder_id is not None and not db.execute("SELECT 1 FROM backup_folders WHERE id = ?", (folder_id,)).fetchone():
+                raise FolderError("That folder no longer exists.")
+            with db:
+                return sum(db.execute("UPDATE backups SET folder_id = ? WHERE id = ?", (folder_id, backup_id)).rowcount
+                           for backup_id in wanted)
         finally:
             db.close()
 

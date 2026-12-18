@@ -11,16 +11,17 @@ UID = "61585519291058"
 @pytest.fixture
 def phone(monkeypatch):
     state = {"linked": None, "held": {"uid": UID, "name": "Baeha Sijabat"}, "owner": None, "pages": [], "imported": [],
-             "working": []}
+             "working": [], "agent": None, "groups": []}
     monkeypatch.setattr(android_devices, "canonical_serial", lambda serial: serial)
     monkeypatch.setattr(android_devices, "load_store", lambda: {"devices": {"PIXEL": {"last_scan": {"users": [
-        {"user_id": 0, "user_serial": 0}, {"user_id": 22, "user_serial": 30}, {"user_id": 23, "user_serial": None}]}}}})
+        {"user_id": 0, "user_serial": 0}, {"user_id": 22, "user_serial": 30, "agent": state["agent"]}, {"user_id": 23, "user_serial": None}]}}}})
     monkeypatch.setattr(jobs, "linked_account", lambda phone, user_id, serial: state["linked"])
     monkeypatch.setattr(identities, "identity_on_user", lambda phone, user_id, serial: state["held"])
     monkeypatch.setattr(identities, "active_account_with", lambda uid, except_profile=None: state["owner"])
 
-    def import_user(serial, user_id, name, *, auto_proxy=False):
+    def import_user(serial, user_id, name, *, auto_proxy=False, group=""):
         state["imported"].append((serial, user_id, name, auto_proxy))
+        state["groups"].append(group)
         return {"id": "profile_100", "name": "Baeha Sijabat"}
     monkeypatch.setattr(android_devices, "import_user", import_user)
     monkeypatch.setattr(page_library, "pages_by_admin", lambda uids: {UID: state["pages"]})
@@ -39,6 +40,27 @@ def test_it_creates_the_account_named_from_facebook_with_a_proxy_and_its_page(ph
 def test_with_several_pages_none_is_picked(phone):
     phone["pages"] = [{"page_id": "1", "name": "A"}, {"page_id": "2", "name": "B"}]
     assert set_up_account.set_up("PIXEL", 22)["page_id"] is None and phone["working"] == []
+
+
+def test_existing_companion_account_can_be_relinked_for_normal_setup(phone):
+    phone["held"] = None
+    phone["agent"] = {"readable": True, "account": {"profile_id": "removed_profile", "name": "PIX01", "group": "Phones"}}
+    result = set_up_account.set_up("PIXEL", 22)
+    assert phone["imported"] == [("PIXEL", 22, "PIX01", True)]
+    assert phone["groups"] == ["Phones"]
+    assert result["page_id"] is None
+    assert phone["working"] == []
+
+
+def test_unreadable_or_empty_companion_data_is_not_an_existing_account(phone):
+    phone["held"] = None
+    phone["agent"] = {"readable": False, "account": {"profile_id": "old", "name": "Old"}}
+    with pytest.raises(jobs.AdmissionRefused, match="No Facebook login"):
+        set_up_account.set_up("PIXEL", 22)
+    phone["agent"] = {"readable": True, "account": {"profile_id": None}}
+    with pytest.raises(jobs.AdmissionRefused, match="No Facebook login"):
+        set_up_account.set_up("PIXEL", 22)
+    assert phone["imported"] == []
 
 
 @pytest.mark.parametrize("change, user_id, message", [

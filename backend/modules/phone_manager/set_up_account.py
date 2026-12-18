@@ -1,5 +1,4 @@
-"""Set up account: make the account of an Android user that already holds a Facebook login, from
-what the phone showed on it, with no new sign-in.
+"""Set up account: make a local account from a known phone identity or saved companion label.
 
 After a backup is restored into a user (or a read found someone logged in), the phone holds the
 identity but no account on this PC is linked to the user. This creates that account: named after the
@@ -17,7 +16,7 @@ from backend.modules.phone_manager import identities, jobs
 from backend.services import android_devices
 
 
-def _scanned_serial(phone: str, user_id: int) -> int | None:
+def _scanned_user(phone: str, user_id: int) -> dict:
     record = android_devices.load_store()["devices"].get(phone)
     if record is None:
         raise jobs.NotFound("Device not found")
@@ -25,34 +24,46 @@ def _scanned_serial(phone: str, user_id: int) -> int | None:
                  if row.get("user_id") == user_id), None)
     if user is None:
         raise jobs.AdmissionRefused("This Android user was not found in the last scan. Scan the phone again.")
-    return user.get("user_serial")
+    return user
 
 
 def set_up(serial: str, user_id: int) -> dict[str, Any]:
-    """Creates the account for the identity the phone last showed on this user; returns
-    {profile, page_id}. Raises AdmissionRefused when nothing is known to be logged in there, the
-    user already has an account, or the identity is already an account."""
+    """Creates the local account for ordinary setup, using a recorded Facebook identity or an
+    existing companion account label. The caller starts setup to initialize the companion again.
+    Returns {profile, page_id}; refuses unknown users and duplicate accounts/identities."""
     phone = android_devices.canonical_serial(serial)
     if user_id == android_devices.CONTROL_USER_ID:
         raise jobs.AdmissionRefused("The phone owner (user 0) is the control user and cannot hold an account.")
-    user_serial = _scanned_serial(phone, user_id)
+    user = _scanned_user(phone, user_id)
+    user_serial = user.get("user_serial")
     if user_serial is None:
         raise jobs.AdmissionRefused("Scan the phone again to verify this Android user first.")
     if jobs.linked_account(phone, user_id, user_serial):
         raise jobs.AdmissionRefused("This Android user already has an account.")
     held = identities.identity_on_user(phone, user_id, user_serial)
-    if not held or not held.get("uid"):
+    # Removing only the PC profile leaves the companion's account label on the phone.
+    # Recreate its local account and let ordinary setup repair/init the companion; requiring
+    # a live companion response here would prevent setup from repairing that very problem.
+    agent = user.get("agent") or {}
+    label = agent.get("account") or {}
+    existing = bool(agent.get("readable") and label.get("profile_id"))
+    uid = (held or {}).get("uid")
+    if not uid and not existing:
         raise jobs.AdmissionRefused("No Facebook login is known on this user. Restore a backup into it or read it first.")
-    refusal = identities.owner_refusal(held["uid"])
+    refusal = identities.owner_refusal(uid) if uid else None
     if refusal:
         raise jobs.AdmissionRefused(refusal)
     try:
-        profile = android_devices.import_user(phone, user_id, "", auto_proxy=True)
+        if uid:
+            profile = android_devices.import_user(phone, user_id, "", auto_proxy=True)
+        else:
+            profile = android_devices.import_user(phone, user_id, label.get("name") or "",
+                                                   group=label.get("group") or "", auto_proxy=True)
     except android_devices.IdentityTaken as error:
         raise jobs.AdmissionRefused(str(error)) from error
     except (ValueError, android_devices.DeviceNotFound) as error:
         raise jobs.AdmissionRefused(str(error)) from error
-    return {"profile": profile, "page_id": _work_as_its_page(profile["id"], held["uid"])}
+    return {"profile": profile, "page_id": _work_as_its_page(profile["id"], uid) if uid else None}
 
 
 def _work_as_its_page(profile_id: str, uid: str) -> str | None:

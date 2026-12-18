@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
-import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
+import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldAlert, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
 import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/device';
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
 import { ProxyItem, proxyAddressLabel } from '../../types/proxy';
-import { adoptDeviceUser, fetchDevices, setUpPhoneAccount, startAccountSetup, forgetDevice, makeDevicePrimary, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
+import { fetchDevices, forgetDevice, makeDevicePrimary, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
 import { PhoneLiveView, SendFilesButton } from './PhoneLiveView';
 import { PhoneDrop, PhoneFilesDialog } from '../accounts/PhoneFilesDialog';
 import { Dialog } from '../ui/Dialog';
@@ -14,7 +14,9 @@ import { Select } from '../ui/Select';
 import { formatUtcOffset, phoneTimeReport } from './phoneTime';
 import { Readiness, facebookReadiness } from './phoneReadiness';
 import { SetupStatusLine } from './SetupStatusLine';
-import { API_BASE, deleteProfile, fetchAutoWarming, updateAutoWarming } from '../../services/api';
+import { API_BASE, fetchAutoWarming, updateAutoWarming } from '../../services/api';
+import { cleanPhoneAccount } from '../../services/phoneAccountClean';
+import { setUpExistingPhoneAccount } from '../../services/phoneAccountSetup';
 import { writeHostClipboardText } from '../../services/clipboard';
 import { CopyUid } from '../CopyUid';
 import { Alert } from '../ui/Alert';
@@ -60,6 +62,15 @@ function stateBadge(device: AndroidDevice) {
 function rootBadge(device: AndroidDevice) {
   if (device.state !== 'device' || !device.health?.adb_root) return null;
   return <Badge variant="warning" title="ADB on this phone runs as root, so its accounts can't be opened, switched or used by queued jobs. Turn off Rooted debugging in Developer options, or reconnect the phone after a backup.">ADB root · accounts paused</Badge>;
+}
+
+/** Whether the phone is rooted, so the list shows it at a glance; nothing when it hasn't been read yet. */
+function rootFact(device: AndroidDevice) {
+  const root = device.health?.root;
+  if (!root) return null;
+  return root.rooted
+    ? <span className="flex items-center gap-1 text-amber-300" title={root.reasons.length ? `Rooted: ${root.reasons.join(', ')}` : 'Rooted'}><ShieldAlert className="h-3 w-3" />Rooted</span>
+    : <span className="flex items-center gap-1" title="No su binary or rooted debugging found"><ShieldCheck className="h-3 w-3" />Not rooted</span>;
 }
 
 function roleBadge(device: AndroidDevice) {
@@ -296,33 +307,58 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
     }
   };
 
-  /** Adds this PC's account for an Android user another PC set up. */
-  const adopt = async (target: AndroidDevice, user: AndroidUserRow) => {
-    try {
-      const profile = await adoptDeviceUser(target.serial, user.user_id);
-      showToast(`${profile.name} added to Accounts`, 'success');
-      await Promise.all([scan(target.serial), onAccountsChanged?.()]);
-      await load();
-    } catch (error) {
-      await showAlert(error instanceof Error ? error.message : 'Could not add the account', { title: 'Account not added', variant: 'danger' });
-    }
-  };
-
-  // A user holding a restored (or read) login gets its account from that login: no sign-in.
+  // Existing companion accounts and restored/read logins all run the normal setup flow.
   const [settingUp, setSettingUp] = useState<string | null>(null);
   const setUp = async (target: AndroidDevice, user: AndroidUserRow) => {
     setSettingUp(`${target.serial}:${user.user_id}`);
     try {
-      const { profile } = await setUpPhoneAccount(target.serial, user.user_id);
-      // Setup runs in the background; the account's row shows its progress.
-      await startAccountSetup(profile.id).catch(() => undefined);
-      showToast(`${profile.name} added to Accounts`, 'success');
-      await Promise.all([scan(target.serial), onAccountsChanged?.()]);
-      await load();
+      const { profile } = await setUpExistingPhoneAccount(target.serial, user.user_id);
+      showToast(`${profile.name}: setup started`, 'success');
     } catch (error) {
       await showAlert(error instanceof Error ? error.message : 'Could not set up the account', { title: 'Account not set up', variant: 'danger' });
     } finally {
+      // The account may have been created even if starting its setup failed.
+      try {
+        await Promise.all([scan(target.serial), onAccountsChanged?.()]);
+        await load();
+      } catch (error) {
+        await showAlert(error instanceof Error ? error.message : 'Could not refresh the phone', { title: 'Refresh failed', variant: 'warning' });
+      }
       setSettingUp(null);
+    }
+  };
+
+  // Several users set up in one go: each account is added and its setup started in turn. The setups
+  // then run one after another on the phone, since each waits for the phone's lock.
+  const [setupBatch, setSetupBatch] = useState<{ serial: string; done: number; total: number; current: string } | null>(null);
+  const setUpMany = async (target: AndroidDevice, users: AndroidUserRow[]) => {
+    if (!users.length) return;
+    const failures: string[] = [];
+    let started = 0;
+    try {
+      for (const [index, user] of users.entries()) {
+        const label = user.facebook_identity?.name || user.agent?.account?.name || user.name || `User ${user.user_id}`;
+        setSetupBatch({ serial: target.serial, done: index, total: users.length, current: label });
+        try {
+          await setUpExistingPhoneAccount(target.serial, user.user_id);
+          started += 1;
+        } catch (error) {
+          failures.push(`${label}: ${error instanceof Error ? error.message : 'could not set up'}`);
+        }
+      }
+    } finally {
+      try {
+        await Promise.all([scan(target.serial), onAccountsChanged?.()]);
+        await load();
+      } catch (error) {
+        failures.push(`Could not refresh the phone: ${error instanceof Error ? error.message : 'refresh failed'}`);
+      }
+      setSetupBatch(null);
+    }
+    if (failures.length) {
+      await showAlert(`Started setup for ${started} of ${users.length}. ${failures.join(' · ')}`, { title: 'Some accounts not set up', variant: 'danger' });
+    } else {
+      showToast(`Setup started for ${started} account${started === 1 ? '' : 's'}. They run one after another on the phone.`, 'success');
     }
   };
 
@@ -517,8 +553,10 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
           <UsersTable device={device} profiles={profiles} proxies={proxies} onView={viewScreen} onSwitch={(user) => void switchTo(device.serial, user)}
             switchingUserId={switching?.serial === device.serial ? switching.userId : null}
             switchError={switchError?.serial === device.serial ? switchError : null} onImport={(user) => onImport(device, user)}
-            onAdopt={(user) => void adopt(device, user)}
-            onSetUp={(user) => void setUp(device, user)} settingUpUserId={settingUp?.startsWith(`${device.serial}:`) ? Number(settingUp.slice(device.serial.length + 1)) : null}
+            onSetUp={(user) => void setUp(device, user)}
+            onSetUpMany={(users) => void setUpMany(device, users)}
+            setupBatch={setupBatch?.serial === device.serial ? setupBatch : null}
+            settingUpUserId={settingUp?.startsWith(`${device.serial}:`) ? Number(settingUp.slice(device.serial.length + 1)) : null}
             onOpenAccount={onOpenAccount} onOpenPage={onOpenPage} onAccountsChanged={onAccountsChanged}
             onAccountsRemoved={async () => { await Promise.all([onAccountsChanged?.(), load()]); }} />
         </section>}
@@ -721,6 +759,7 @@ function DeviceCard({ device, timeIssue, selected, onSelect }: { device: Android
       {device.health?.cpu_percent != null && <span className="flex items-center gap-1"><Cpu className="h-3 w-3" />{device.health.cpu_percent}%</span>}
       {device.health?.memory && <span className="flex items-center gap-1"><MemoryStick className="h-3 w-3" />{gb(device.health.memory.used_mb)} / {gb(device.health.memory.total_mb)} GB</span>}
       <span>{device.profile_count ?? 0} {device.profile_count === 1 ? 'account' : 'accounts'}</span>
+      {rootFact(device)}
       {timeIssue && <span className="text-amber-300">Time mismatch</span>}
     </div>
   </button>;
@@ -763,7 +802,11 @@ function DeviceWarnings({ device, profiles, proxies, onSetTimezone }: {
   </div>;
 }
 
-function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUserId, switchError, onImport, onAdopt, onSetUp, settingUpUserId, onOpenAccount, onOpenPage, onAccountsChanged, onAccountsRemoved }: {
+/** A phone user with a login or companion account but no account on this PC yet: Set up account applies. */
+const canSetUp = (user: AndroidUserRow) => !user.control_user && !user.profile_id
+  && !!(user.agent?.account?.profile_id || user.facebook_identity?.uid);
+
+function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUserId, switchError, onImport, onSetUp, onSetUpMany, setupBatch, settingUpUserId, onOpenAccount, onOpenPage, onAccountsChanged, onAccountsRemoved }: {
   device: AndroidDevice;
   /** To show a central proxy by its name (NY-2) instead of the relay address every one shares. */
   proxies: ProxyItem[];
@@ -775,19 +818,23 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   onSwitch: (user: AndroidUserRow) => void;
   switchingUserId: number | null;
   switchError: { userId: number; message: string } | null;
-  onImport: (user: AndroidUserRow) => void; onAdopt: (user: AndroidUserRow) => void; onOpenAccount: (profileId: string) => void;
+  onImport: (user: AndroidUserRow) => void; onOpenAccount: (profileId: string) => void;
   /** Makes the account from the login the phone showed on the user (after a restore): no sign-in. */
   onSetUp: (user: AndroidUserRow) => void; settingUpUserId: number | null;
+  /** Sets up the ticked users one after another; `setupBatch` says how far it has got. */
+  onSetUpMany: (users: AndroidUserRow[]) => void;
+  setupBatch: { done: number; total: number; current: string } | null;
   onOpenPage?: (pageId: string) => void;
   onAccountsChanged?: () => Promise<void> | void;
-  /** After ticked accounts were removed from this PC: reload the accounts and the phone. */
+  /** After selected phone users were cleaned: reload the accounts and the phone. */
   onAccountsRemoved: () => Promise<void>;
 }) {
   const { showAlert, showConfirm, showToast } = useAppDialog();
   const scan = device.last_scan;
-  // Linked accounts ticked for Remove from this PC, by account id.
+  // Linked accounts selected for cleaning and removal, by account id.
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState(false);
+  const [cleanStatus, setCleanStatus] = useState('');
   const linked = (scan?.users ?? []).filter(user => !user.control_user && user.profile_id);
   const linkedKey = linked.map(user => user.profile_id).join(',');
   useEffect(() => setTicked(new Set()), [device.serial]);
@@ -800,7 +847,32 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   }, [linkedKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // Shift+click ticks every linked account between this one and the last one clicked.
   const tick = useRangeSelect(linked.map(user => user.profile_id!), (ids, on) => setTicked(current => setIds(current, ids, on)));
-  const allTicked = linked.length > 0 && linked.every(user => ticked.has(user.profile_id!));
+  const allLinkedTicked = linked.every(user => ticked.has(user.profile_id!));
+  // Users ready for Set up account, ticked by Android user id.
+  const setupable = (scan?.users ?? []).filter(canSetUp);
+  const setupableKey = setupable.map(user => user.user_id).join(',');
+  const [setupTicked, setSetupTicked] = useState<Set<number>>(new Set());
+  useEffect(() => setSetupTicked(new Set()), [device.serial]);
+  useEffect(() => {
+    // A user that got its account (or left the phone) can't stay ticked for setup.
+    setSetupTicked(current => {
+      const kept = new Set([...current].filter(id => setupable.some(user => user.user_id === id)));
+      return kept.size === current.size ? current : kept;
+    });
+  }, [setupableKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const tickSetup = useRangeSelect(setupable.map(user => user.user_id), (ids, on) => setSetupTicked(current => setIds(current, ids, on)));
+  const tickable = linked.length + setupable.length;
+  const tickedCount = ticked.size + setupTicked.size;
+  const allTicked = tickable > 0 && allLinkedTicked && setupable.every(user => setupTicked.has(user.user_id));
+  const batchRunning = setupBatch !== null;
+  const setupBlocked = device.state !== 'device' ? 'Connect the phone to set up its users first.'
+    : device.health?.adb_root ? 'Turn off rooted ADB before setting up accounts.' : null;
+  const setUpTicked = () => {
+    const users = setupable.filter(user => setupTicked.has(user.user_id));
+    if (!users.length) return;
+    setSetupTicked(new Set());
+    onSetUpMany(users);
+  };
 
   const removeTicked = async () => {
     const targets = linked.filter(user => ticked.has(user.profile_id!));
@@ -808,26 +880,49 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
     const names = targets.map(user => user.profile_name || user.profile_id).join(', ');
     const one = targets.length === 1;
     const ok = await showConfirm(
-      `Remove ${one ? `“${names}”` : `${targets.length} accounts (${names})`} from this PC? ${one ? 'Its proxy is' : 'Their proxies are'} freed. `
-      + `The phone isn’t changed: Facebook and every app’s data stay on ${one ? 'that Android user' : 'those Android users'}. `
-      + 'To use a user again here, Set up account or Create account on it. This can’t be undone.',
-      { title: one ? 'Remove account from this PC' : 'Remove accounts from this PC', confirmLabel: 'Remove', variant: 'danger' });
+      `Clean ${one ? `“${names}”` : `${targets.length} accounts (${names})`} and remove ${one ? 'it' : 'them'} from this PC? `
+      + `Every app’s data in ${one ? 'the selected Android user is' : 'the selected Android users is'} cleared, including Facebook, the companion app and Chrome. Photos and videos are deleted. `
+      + `After cleaning succeeds, ${one ? 'the PC account is' : 'the PC accounts are'} deleted and ${one ? 'its proxy is' : 'their proxies are'} freed. `
+      + 'The Android users remain. Use Create account afterwards for fresh setup. This can’t be undone.',
+      { title: one ? 'Clean and remove account' : 'Clean and remove accounts', confirmLabel: 'Clean and remove', variant: 'danger' });
     if (!ok) return;
     setRemoving(true);
     const failures: string[] = [];
+    const warnings: string[] = [];
+    const completed = new Set<string>();
     let removed = 0;
     try {
-      for (const user of targets) {
-        try { await deleteProfile(user.profile_id!, true); removed += 1; }
-        catch (error) { failures.push(`${user.profile_name || user.profile_id}: ${error instanceof Error ? error.message : 'failed'}`); }
+      for (const [index, user] of targets.entries()) {
+        const name = user.profile_name || user.profile_id!;
+        setCleanStatus(`Cleaning ${name} (${index + 1} of ${targets.length})…`);
+        try {
+          const progress = await cleanPhoneAccount(user.profile_id!, progress => {
+            const step = progress.steps.find(step => step.status === 'running');
+            setCleanStatus(`Cleaning ${name} (${index + 1} of ${targets.length})${step ? ` · ${step.label}${step.detail ? `: ${step.detail}` : ''}` : '…'}`);
+          });
+          if (progress.state !== 'done') {
+            failures.push(`${name}: ${progress.reason || 'Cleaning failed; the account was not removed.'}`);
+            continue;
+          }
+          completed.add(user.profile_id!);
+          removed += 1;
+          if (progress.result?.media_left) warnings.push(`${name}: ${progress.result.media_left} gallery files remain on the phone.`);
+        } catch (error) {
+          failures.push(`${name}: ${error instanceof Error ? error.message : 'Could not check cleaning progress.'}`);
+          // A lost response can mean the clean is still running. Do not start another one.
+          break;
+        }
       }
-      setTicked(new Set());
-      await onAccountsRemoved();
+      setTicked(current => new Set([...current].filter(id => !completed.has(id))));
+      try { await onAccountsRemoved(); }
+      catch (error) { failures.push(`Could not refresh the phone: ${error instanceof Error ? error.message : 'refresh failed'}`); }
     } finally {
       setRemoving(false);
+      setCleanStatus('');
     }
-    if (failures.length) await showAlert(`Removed ${removed} of ${targets.length}. Couldn’t remove: ${failures.join(' · ')}`, { title: 'Some accounts not removed', variant: 'danger' });
-    else showToast(one ? `Removed ${names} from this PC.` : `Removed ${removed} accounts from this PC.`, 'success');
+    if (failures.length) await showAlert(`Cleaned and removed ${removed} of ${targets.length}. ${failures.join(' · ')}${warnings.length ? ` ${warnings.join(' ')}` : ''}`, { title: 'Cleaning did not complete for every account', variant: 'danger' });
+    else if (warnings.length) await showAlert(warnings.join(' '), { title: 'Cleaned with files remaining', variant: 'warning' });
+    else showToast(one ? `Cleaned ${names} and removed it from this PC. Ready for fresh setup.` : `Cleaned and removed ${removed} accounts. Ready for fresh setup.`, 'success');
   };
 
   if (!scan) {
@@ -836,20 +931,40 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   }
   const online = device.state === 'device';
   return <div className="p-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
-    {linked.length > 0 && <div className="mb-2 flex shrink-0 items-center justify-end gap-2">
-      {ticked.size > 0 && <span className="text-[11px] text-zinc-400">{ticked.size} of {linked.length} linked {linked.length === 1 ? 'account' : 'accounts'} ticked</span>}
-      <Button size="sm" variant="outline" className="text-red-300 hover:text-red-200" loading={removing}
-        disabled={removing || ticked.size === 0}
-        title={ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Delete the ticked accounts on this PC and free their proxies. The phone is not changed.'}
+    <Dialog open={removing} onOpenChange={() => {}} title="Cleaning selected phone users"
+      description="The PC account is removed after its phone user has been cleaned. Keep the app open until this finishes.">
+      <p role="status" className="flex items-center gap-2 text-sm text-blue-300">
+        <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />{cleanStatus || 'Starting clean…'}
+      </p>
+      <p className="mt-3 text-xs text-zinc-400">This window closes automatically when cleaning ends.</p>
+    </Dialog>
+    {tickable > 0 && <div className="mb-2 flex shrink-0 items-center justify-end gap-2">
+      {cleanStatus && <span role="status" className="mr-auto text-xs text-blue-300">{cleanStatus}</span>}
+      {setupBatch && <span role="status" className="mr-auto flex items-center gap-1.5 text-xs text-blue-300">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+        Adding {setupBatch.current} ({setupBatch.done + 1} of {setupBatch.total})…</span>}
+      {tickedCount > 0 && <span className="text-[11px] text-zinc-400">{tickedCount} of {tickable} ticked</span>}
+      {setupable.length > 0 && <Button size="sm" variant="outline" loading={batchRunning}
+        disabled={batchRunning || removing || settingUpUserId !== null || setupTicked.size === 0 || !!setupBlocked}
+        title={setupBlocked ?? (setupTicked.size === 0 ? 'Tick users that show Set up account first'
+          : 'Add an account for each ticked user on a free proxy and start its setup. The setups run one after another on the phone.')}
+        onClick={setUpTicked}>Set up selected{setupTicked.size ? ` (${setupTicked.size})` : ''}</Button>}
+      {linked.length > 0 && <Button size="sm" variant="outline" className="text-red-300 hover:text-red-200" loading={removing}
+        disabled={removing || ticked.size === 0 || device.state !== 'device' || !!device.health?.adb_root}
+        title={device.state !== 'device' ? 'Connect the phone to clean its users first.' : device.health?.adb_root ? 'Turn off rooted ADB before cleaning accounts.' : ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Clear every app’s data and media in the selected users, then remove their PC accounts and free their proxies.'}
         onClick={() => void removeTicked()}>
-        {!removing && <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}Remove from this PC{ticked.size ? ` (${ticked.size})` : ''}</Button>
+        {!removing && <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}Clean and remove{ticked.size ? ` (${ticked.size})` : ''}</Button>}
     </div>}
     <div className="overflow-x-auto rounded-control border border-zinc-800 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
       <table className="w-full min-w-[44rem] text-left text-xs">
         <thead className="sticky top-0 z-10 bg-zinc-900 text-[11px] text-zinc-500">
           <tr><th className="w-8 py-2 pl-3 pr-0">
-              <Checkbox checked={allTicked ? true : ticked.size ? 'indeterminate' : false} disabled={!linked.length || removing}
-                ariaLabel="Tick every linked account" onCheckedChange={on => setTicked(on && !allTicked ? new Set(linked.map(user => user.profile_id!)) : new Set())} />
+              <Checkbox checked={allTicked ? true : tickedCount ? 'indeterminate' : false} disabled={!tickable || removing || batchRunning}
+                ariaLabel="Tick every user" onCheckedChange={on => {
+                  const all = on && !allTicked;
+                  setTicked(all ? new Set(linked.map(user => user.profile_id!)) : new Set());
+                  setSetupTicked(all ? new Set(setupable.map(user => user.user_id)) : new Set());
+                }} />
             </th><th className="px-3 py-2 font-medium">Android user</th><th className="px-3 py-2 font-medium">Facebook</th>
             <th className="px-3 py-2 font-medium">Page</th><th className="px-3 py-2 font-medium">Network</th><th className="px-3 py-2 font-medium">Linked account</th><th className="px-3 py-2" /></tr>
         </thead>
@@ -858,6 +973,9 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
             <td className="w-8 py-2.5 pl-3 pr-0">
               {!user.control_user && user.profile_id && <Checkbox checked={ticked.has(user.profile_id)} disabled={removing}
                 ariaLabel={`Tick ${user.profile_name || 'account'}`} onCheckedChange={(on, { shiftKey }) => tick(user.profile_id!, on, shiftKey)} />}
+              {canSetUp(user) && <Checkbox checked={setupTicked.has(user.user_id)} disabled={batchRunning}
+                ariaLabel={`Tick ${user.name || `user ${user.user_id}`} for setup`}
+                onCheckedChange={(on, { shiftKey }) => tickSetup(user.user_id, on, shiftKey)} />}
             </td>
             <td className="px-3 py-2.5">
               <p className="flex items-center gap-2 font-medium text-zinc-100">{user.name && user.name !== 'null' ? user.name : user.user_id === 0 ? 'Owner' : `User ${user.user_id}`}
@@ -890,11 +1008,9 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
                     <UserRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{user.profile_name}</span></button>
                   {(() => { const profile = profiles.find(p => p.id === user.profile_id); return profile && <SetupStatusLine profile={profile} onChanged={onAccountsChanged} />; })()}
                 </>
-                  : user.agent?.account?.profile_id
-                    ? <Button size="sm" variant="outline" onClick={() => onAdopt(user)}>Add {user.agent.account.name || 'account'}</Button>
-                    : user.facebook_identity?.uid
-                      ? <Button size="sm" variant="outline" loading={settingUpUserId === user.user_id} disabled={settingUpUserId !== null}
-                          title={`Create the account of ${user.facebook_identity.name ?? 'this login'} from the phone, on a free proxy: no sign-in`}
+                  : user.agent?.account?.profile_id || user.facebook_identity?.uid
+                      ? <Button size="sm" variant="outline" loading={settingUpUserId === user.user_id} disabled={settingUpUserId !== null || batchRunning}
+                          title="Set up this phone account: initialize the companion app and account settings on a free proxy."
                           onClick={() => onSetUp(user)}>Set up account</Button>
                       : <Button size="sm" variant="outline" onClick={() => onImport(user)}>Create account</Button>}
             </td>
