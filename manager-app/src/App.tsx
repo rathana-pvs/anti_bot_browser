@@ -34,6 +34,8 @@ import { SetupCenter } from './components/SetupCenter';
 import { SettingsModal } from './components/SettingsModal';
 import { RetainedPage } from './components/RetainedPage';
 import { NavRail, AppPage } from './components/NavRail';
+import { useAvailableUpdate } from './hooks/useAvailableUpdate';
+import { openAppUpdates } from './services/appUpdates';
 import { AccountsPage } from './components/accounts/AccountsPage';
 import { DevicesPage } from './components/devices/DevicesPage';
 import { PhoneManagerPage } from './modules/phone-manager/PhoneManagerPage';
@@ -95,6 +97,7 @@ export const App: React.FC = () => {
   const [phonePreset, setPhonePreset] = useState<{ serial: string; userId: number } | null>(null);
   const { devices, reload: reloadDevices } = useDevices();
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const updateVersion = useAvailableUpdate();
   const [moveTargets, setMoveTargets] = useState<Profile[] | null>(null);
   // Settles the bulk "Move to folder" request: true once moved, false when the dialog is cancelled.
   const moveDone = React.useRef<((moved: boolean) => void) | null>(null);
@@ -585,6 +588,7 @@ export const App: React.FC = () => {
             if (fromPhones || (next === 'accounts' && page === 'accounts')) setOpenAccount(null);
           }}
           onOpenSettings={() => setIsSettingsOpen(true)}
+          updateVersion={updateVersion} onOpenUpdates={openAppUpdates}
           badges={{ accounts: accountsAttention, queue: campaignAttention }}
           statusOpen={statusPanel.place !== 'hidden'} onToggleStatus={statusPanel.toggle} />
 

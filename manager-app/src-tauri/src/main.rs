@@ -1405,6 +1405,7 @@ fn main() {
             app_updates::download_app_update,
             app_updates::install_app_update,
             app_updates::app_update_version,
+            app_updates::latest_app_version,
             mini_window::open_mini_window,
             mini_window::show_main_window,
             mini_window::dock_mini_window,

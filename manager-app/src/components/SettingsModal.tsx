@@ -9,6 +9,7 @@ import { WebsiteConnectionsSettings } from './WebsiteConnectionsSettings';
 import { WebAccessSettings } from './WebAccessSettings';
 import { CentralServerSettings } from './CentralServerSettings';
 import { MANAGE_WEBSITE_CONNECTIONS } from '../services/websites';
+import { OPEN_APP_UPDATES } from '../services/appUpdates';
 import { GEMINI_MODELS, MAX_KEYS, loadAISettings, newKeyRow, providerConfig, saveAISettings, type AISettings, type GeminiKey, type GeminiKeyStatus } from '../services/aiSettings';
 import { reelApi } from '../services/reelCreator';
 import { Check, CircleAlert, Cpu, Eye, EyeOff, Globe, HardDrive, KeyRound, Loader2, MonitorSmartphone, Plus, Server, Settings, Trash2, X } from 'lucide-react';
@@ -141,8 +142,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
   useEffect(() => {
     const open = () => { setSection('websites'); onRequestOpen?.(); };
+    const openUpdates = () => { setSection('updates'); onRequestOpen?.(); };
     window.addEventListener(MANAGE_WEBSITE_CONNECTIONS, open);
-    return () => window.removeEventListener(MANAGE_WEBSITE_CONNECTIONS, open);
+    window.addEventListener(OPEN_APP_UPDATES, openUpdates);
+    return () => { window.removeEventListener(MANAGE_WEBSITE_CONNECTIONS, open); window.removeEventListener(OPEN_APP_UPDATES, openUpdates); };
   }, [onRequestOpen]);
 
   useEffect(() => {

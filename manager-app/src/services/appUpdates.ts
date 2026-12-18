@@ -16,3 +16,8 @@ export const downloadAppUpdate = () => invoke<void>('download_app_update');
 export const installAppUpdate = () => invoke<void>('install_app_update');
 export const listenToAppUpdateProgress = (callback: (progress: AppUpdateProgress) => void) =>
   listen<AppUpdateProgress>('app-update-progress', event => callback(event.payload));
+/** The newest published version when it is newer than this app, else null. Changes nothing. */
+export const latestAppVersion = () => invoke<string | null>('latest_app_version');
+/** Opens Settings at App updates. */
+export const OPEN_APP_UPDATES = 'open-app-updates';
+export const openAppUpdates = () => window.dispatchEvent(new Event(OPEN_APP_UPDATES));

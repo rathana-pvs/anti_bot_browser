@@ -300,6 +300,21 @@ pub async fn install_app_update(
     app.restart();
 }
 
+/// The newest published version when it is newer than this app, for the update badge.
+/// Read-only: it leaves the update chosen in Settings and any download untouched.
+#[tauri::command]
+pub async fn latest_app_version(app: AppHandle) -> Result<Option<String>, String> {
+    let update = app
+        .updater_builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(update.map(|u| u.version))
+}
+
 #[tauri::command]
 pub fn app_update_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
