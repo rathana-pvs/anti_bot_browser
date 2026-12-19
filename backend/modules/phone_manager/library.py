@@ -82,12 +82,15 @@ MIGRATIONS = [
        CREATE UNIQUE INDEX backup_folders_name ON backup_folders(name COLLATE NOCASE);
        ALTER TABLE backups ADD COLUMN folder_id TEXT;
        CREATE INDEX backups_folder ON backups(folder_id);""",
+    # The email Update email added and confirmed on the identity's Facebook account (Unix seconds).
+    """ALTER TABLE identities ADD COLUMN email TEXT NOT NULL DEFAULT '';
+       ALTER TABLE identities ADD COLUMN email_confirmed REAL;""",
 ]
 
 # How an Android user's identity became known: read from its files, copied by a backup, or written
 # by a restore (verified file by file). All three come from the phone itself.
 READ, CAPTURED, RESTORED = "read", "captured", "restored"
-_IDENTITY_PUBLIC = ("uid", "name", "notes", "created", "updated", "source")
+_IDENTITY_PUBLIC = ("uid", "name", "notes", "created", "updated", "source", "email", "email_confirmed")
 
 KIND_BACKUP = "backup"
 KIND_BEFORE_RESTORE = "before_restore"
@@ -307,6 +310,58 @@ def upsert_identity(uid: str, name: str | None, source: str, *, password: str | 
             db.close()
 
 
+MAX_NOTES = 2000
+
+
+def clean_notes(notes: str | None) -> str:
+    return (notes or "").strip()[:MAX_NOTES]
+
+
+def identity_notes(uid: str) -> str:
+    """The note kept about this Facebook identity; "" when none or the identity is unknown."""
+    with _lock:
+        db = _connect()
+        try:
+            row = db.execute("SELECT notes FROM identities WHERE uid = ?", (uid,)).fetchone()
+        finally:
+            db.close()
+    return row["notes"] if row else ""
+
+
+def set_identity_notes(uid: str, notes: str | None, *, only_if_empty: bool = False) -> bool:
+    """Keeps a note about this Facebook identity, adding the identity if it is new. The note is
+    the person's, not one account's: it stays when an account is deleted and shows on every backup
+    of the identity. `only_if_empty` keeps a note already written. True when the note changed."""
+    notes = clean_notes(notes)
+    if only_if_empty and not notes:
+        return False
+    upsert_identity(uid, None, "note")
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                query = "UPDATE identities SET notes = ?, updated = ? WHERE uid = ? AND notes != ?"
+                changed = db.execute(query + (" AND notes = ''" if only_if_empty else ""),
+                                     (notes, _now(), uid, notes)).rowcount
+        finally:
+            db.close()
+    return bool(changed)
+
+
+def set_email(uid: str, email: str, name: str | None = None) -> None:
+    """Records the email confirmed on this identity's Facebook account, adding the identity if it is new."""
+    upsert_identity(uid, name, "email_update")
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                now = _now()
+                db.execute("UPDATE identities SET email = ?, email_confirmed = ?, updated = ? WHERE uid = ?",
+                           (email, now, now, uid))
+        finally:
+            db.close()
+
+
 class ImportConflict(ValueError):
     """The ZIP cannot be filed as it is; nothing was filed."""
 
@@ -436,7 +491,8 @@ def identities() -> list[dict[str, Any]]:
 
 
 def credentials(uid: str) -> dict[str, Any] | None:
-    """One identity's saved credentials, for the desktop's reveal action only."""
+    """One identity's saved credentials: for the desktop's reveal action, and for Update email, which
+    types the password only when Facebook asks for it while adding an email."""
     with _lock:
         db = _connect()
         try:
@@ -524,7 +580,8 @@ def listing() -> list[dict[str, Any]]:
         db = _connect()
         try:
             return [dict(row) for row in db.execute(
-                """SELECT b.*, i.name AS identity_name FROM backups b LEFT JOIN identities i ON i.uid = b.identity_uid
+                """SELECT b.*, i.name AS identity_name, COALESCE(i.notes, '') AS identity_notes
+                   FROM backups b LEFT JOIN identities i ON i.uid = b.identity_uid
                    ORDER BY b.created DESC""")]
         finally:
             db.close()

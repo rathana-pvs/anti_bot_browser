@@ -42,9 +42,23 @@ type AccountSortKey = 'name' | 'page' | 'followers' | 'device' | 'status' | 'net
 const ANY_PAGE = '__any__';
 const NO_PAGE = '__none__';
 
-/** The Page Manager Page the account works as, if it has one that still exists. */
-const workingPage = (profile: Profile, pages: Map<string, PageName>) =>
-  profile.account?.page_id ? pages.get(profile.account.page_id) ?? null : null;
+type AccountPage = PageName & { adminOnly?: boolean };
+
+/** The Page Manager Page the account works as, if it has one that still exists; otherwise a Page its
+ *  Facebook identity is listed as an admin of (active Pages first), marked `adminOnly`. */
+const workingPage = (profile: Profile, pages: Map<string, PageName>): AccountPage | null => {
+  const works = profile.account?.page_id ? pages.get(profile.account.page_id) : undefined;
+  if (works) return works;
+  const uid = profile.account?.facebook_uid;
+  if (!uid) return null;
+  let found: PageName | undefined;
+  for (const page of pages.values()) {
+    if (!page.admins?.includes(uid)) continue;
+    if (page.status === 'active') { found = page; break; }
+    found ??= page;
+  }
+  return found ? { ...found, adminOnly: true } : null;
+};
 
 function accountSortValue(profile: Profile, key: AccountSortKey,
   ctx: { devices: AndroidDevice[]; proxies: ProxyItem[]; activity: Map<string, AccountActivity>; pages: Map<string, PageName> }): string | number | null {
@@ -405,7 +419,7 @@ function Signal({ signal, onOpenQueue }: { signal: HealthSignal; onOpenQueue?: (
 function AccountRow({ profile, devices, workingPage: worksAs, onOpenDevice, network, proxyShare, activity, stage, selected, busy, onToggle, onOpen, onOpenQueue, onDragStart, menuItems, onContextMenu, onMenuKey }: {
   profile: Profile; devices: AndroidDevice[];
   /** The Page Manager Page this account works as, if any. */
-  workingPage: PageName | null;
+  workingPage: AccountPage | null;
   /** Opens the account's device on the Devices page. */
   onOpenDevice: () => void; network: HealthSignal; proxyShare: React.ReactNode; activity: AccountActivity; stage: StageView; selected: boolean; busy: boolean;
   onToggle: (shiftKey?: boolean) => void; onOpen: () => void; onOpenQueue: () => void; onDragStart: (event: React.DragEvent) => void; menuItems: () => ReturnType<typeof accountMenu>;
@@ -436,8 +450,8 @@ function AccountRow({ profile, devices, workingPage: worksAs, onOpenDevice, netw
     </div>
     {worksAs
       ? <div className="flex min-w-0 items-center gap-1 text-[11px] text-zinc-300"
-        title={`Works as ${worksAs.name} (Page ID ${worksAs.page_id}) in Pages.${page.sortName ? ` Last read on Facebook: ${page.page}.` : ''}`}>
-        <Flag className="h-3 w-3 shrink-0 text-blue-400" aria-label="Working Page" /><span className="truncate">{worksAs.name}</span></div>
+        title={`${worksAs.adminOnly ? 'Admin of' : 'Works as'} ${worksAs.name} (Page ID ${worksAs.page_id}) in Pages.${page.sortName ? ` Last read on Facebook: ${page.page}.` : ''}`}>
+        <Flag className={cn('h-3 w-3 shrink-0', worksAs.adminOnly ? 'text-zinc-500' : 'text-blue-400')} aria-label={worksAs.adminOnly ? 'Admin of Page' : 'Working Page'} /><span className="truncate">{worksAs.name}</span></div>
       : <div className="min-w-0 truncate text-[11px] text-zinc-300" title={page.pageHint}>{page.page}</div>}
     <div className="text-[11px] tabular-nums text-zinc-300" title={page.followersHint}>{page.followers}</div>
     <div className="min-w-0"><DeviceChip profile={profile} devices={devices} onClick={onOpenDevice} /></div>

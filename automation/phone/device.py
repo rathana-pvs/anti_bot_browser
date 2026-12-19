@@ -57,6 +57,19 @@ JUDGED_MAX_AGE_S = 120.0
 AWAKE_CHECK_S = 30.0
 # Mean grey-level change (0-255, on a small copy) above which the live screen differs from it.
 SCREEN_CHANGED = 2.0
+# A screen under an app's dim overlay (a sheet or menu still opening, or one that hangs) has almost no
+# bright pixels between the status and navigation bars: white text and backgrounds drop to grey.
+DIM_BRIGHT = 200
+DIM_MAX_BRIGHT_SHARE = 0.002
+
+
+def is_dimmed(image: np.ndarray) -> bool:
+    """The frame sits under a dim overlay: nearly no pixel below the status bar and above the navigation
+    bar is bright. A normal light or dark screen has white backgrounds or white text there."""
+    grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    height = grey.shape[0]
+    content = grey[int(height * 0.08):int(height * 0.88)]
+    return float((content > DIM_BRIGHT).mean()) < DIM_MAX_BRIGHT_SHARE
 
 
 def screen_change(first: np.ndarray, second: np.ndarray) -> float:
@@ -199,6 +212,11 @@ class PhoneDevice:
     def find_icon(self, name: str, below: float | None = None) -> Point | None:
         image = self._judge()
         return None if image is None else find_template(image, self.templates[name], below, ICON_SPREAD.get(name, 0.06))
+
+    def dimmed(self) -> bool:
+        """The screen is under an app's dim overlay (see `is_dimmed`)."""
+        image = self._judge()
+        return image is not None and is_dimmed(image)
 
     def snapshot(self, name: str) -> str | None:
         """Save the frame the last decision was made on. When the live screen has changed since, it
@@ -369,6 +387,12 @@ class PhoneDevice:
             if status.get("state") == "saved":
                 return status["uri"]
             if status.get("state") == "failed":
+                # On a phone with many Android users the gallery can run out of room for its per-user
+                # marker: the error is then only "custom scalar function", the phone's log says why.
+                if "custom scalar function" in str(status.get("error")):
+                    from backend.services import android_files
+                    if android_files.gallery_markers_full(android_files._read_gallery_log(self.client, self.serial)):
+                        raise PhoneError(android_files.MARKERS_FULL)
                 raise PhoneError(f"The companion app could not save the media: {status.get('error')}")
             time.sleep(0.5)
         raise PhoneError("The companion app did not finish saving the media")

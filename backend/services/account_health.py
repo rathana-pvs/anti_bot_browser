@@ -126,6 +126,16 @@ def _entry(execution: dict, kind: str) -> dict | None:
     return entry
 
 
+def history_kind(post: dict) -> str | None:
+    """The item's kind in the history. Update email and Create Page run as warming items in the queue but
+    browse nothing, so they are never counted as warm-up visits."""
+    if post.get("type") == "warming" and (post.get("warming_options") or {}).get("add_email"):
+        return "email_update"
+    if post.get("type") == "warming" and (post.get("warming_options") or {}).get("create_page"):
+        return "page_create"
+    return post.get("type")
+
+
 def sync_history(queue: dict, now: datetime | None = None) -> dict:
     """Copy finished queue executions into the history and return it by profile."""
     now = now or datetime.now(timezone.utc)
@@ -137,7 +147,7 @@ def sync_history(queue: dict, now: datetime | None = None) -> dict:
             for post in batch.get("posts") or []:
                 for execution in post.get("executions") or []:
                     profile_id, execution_id = execution.get("profile_id"), execution.get("execution_id")
-                    entry = _entry(execution, post.get("type"))
+                    entry = _entry(execution, history_kind(post))
                     if not (profile_id and execution_id and entry):
                         continue
                     entries = history.setdefault(profile_id, {})

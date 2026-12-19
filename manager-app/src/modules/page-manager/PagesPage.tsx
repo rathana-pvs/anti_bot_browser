@@ -6,6 +6,7 @@ import {
   exportPages, importPages, fetchRestoreOptions, isLocalPage, readPcIdentities, restorePageAdmin, setWorkingPage, updatePage,
 } from '../../services/pageManager';
 import { FollowersChart } from './FollowersChart';
+import { CreatePageOnPhoneDialog } from './CreatePageOnPhoneDialog';
 import { CredentialsDialog } from '../phone-manager/CredentialsDialog';
 import { CopyUid } from '../../components/CopyUid';
 import { Alert } from '../../components/ui/Alert';
@@ -58,6 +59,7 @@ export function PagesPage({ active, focus, onOpenAccount }: {
   const [transferring, setTransferring] = useState<'export' | 'import' | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const [creating, setCreating] = useState<Partial<NewPage> | null>(null);
+  const [creatingOnPhone, setCreatingOnPhone] = useState(false);
   // The dialog to open on the Page selected next: an unlinked Page just saved to add an admin to.
   const [openAdding, setOpenAdding] = useState<'account' | 'admin' | null>(null);
 
@@ -227,6 +229,10 @@ export function PagesPage({ active, focus, onOpenAccount }: {
       <Button size="sm" variant="outline" onClick={() => void load()} loading={loading}>
         <RefreshCw className="mr-1.5 h-3.5 w-3.5" />Refresh
       </Button>
+      <Button size="sm" variant="outline" onClick={() => setCreatingOnPhone(true)}
+        title="A phone account creates a new Facebook Page and switches into it">
+        <Smartphone className="mr-1.5 h-3.5 w-3.5" />Create on phone
+      </Button>
       <Button size="sm" onClick={() => setCreating({})}><Plus className="mr-1.5 h-3.5 w-3.5" />Add Page</Button>
     </header>
     {loadError && <Alert variant="warning" className="m-5 mb-0">{loadError}</Alert>}
@@ -275,6 +281,8 @@ export function PagesPage({ active, focus, onOpenAccount }: {
             description="Each Page lists its admins by Facebook UID, and where each one is: a live account, on hold, or only in a backup." />}
       </section>
     </div>}
+    {creatingOnPhone && <CreatePageOnPhoneDialog onClose={() => setCreatingOnPhone(false)}
+      onQueued={message => { setCreatingOnPhone(false); showToast(message, 'success'); }} />}
     {creating && <PageDialog initial={creating} onClose={() => setCreating(null)}
       onSaved={page => { setCreating(null); setSelected(page.page_id); void load(); }} />}
   </div>;

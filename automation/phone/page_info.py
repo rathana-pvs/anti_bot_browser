@@ -35,11 +35,14 @@ EDIT_PAGE_SCROLLS = 10  # swipes from the top of Edit Page to its end
 # 1080-wide px under a label where a filled field shows its value; the next row starts about 116 below.
 VALUE_BELOW = (15, 85)
 GALLERY_CELL = (180, 243)     # the newest photo: x, and its height under the picker's "Gallery" title
-TOP_BAR_PENCIL = (800, 206)  # 1080-wide px: Edit profile's pencil in a Page profile's top bar
+# 1080-wide px: Edit profile's pencil in a Page profile's top bar. It sits lower under a white status bar
+# and higher when the cover runs up under the status bar (new Pages, December 2026); each try takes the
+# next one, and a tap that lands on the cover only opens the cover sheet, which is closed again.
+TOP_BAR_PENCILS = ((800, 206), (800, 137))
 # The top bar (and its pencil) shows only with the whole cover in view. There the followers line sits
 # about 1126 px down; with the cover half scrolled away it is near 900, and the pencil's spot is cover.
 FOLLOWERS_AT_TOP_Y = 1040
-OPEN_TRIES = 3
+OPEN_TRIES = 4  # two tries at each top-bar pencil height
 # A tap that hit the cover instead of the pencil opens this sheet.
 COVER_SHEET = ("Upload photo", "Choose cover photo")
 SAVE_WAIT_S = 30
@@ -74,6 +77,13 @@ def city_result(lines: list[Line], city: str, region: str) -> Line | None:
         if contained is None and name and (name in want_city or want_city in name):
             contained = line
     return contained
+
+
+def first_result(lines: list[Line]) -> Line | None:
+    """The top "Place, Region" result: taken when none names the planned city (Facebook lists the plan's
+    "Washington, District of Columbia" as "Washington D.C., Washington D.C.")."""
+    results = [line for line in lines if "," in line.text and squash(line.text.partition(",")[0])]
+    return min(results, key=lambda line: line.point[1]) if results else None
 
 
 class Pictures(NamedTuple):
@@ -157,8 +167,9 @@ class PageEditor:
             button = match(await dev.read(), "Edit profile", whole=True)
             if not button:
                 # Some Pages show Edit profile only as the pencil in the top bar, left of Search.
-                self.log(event="page_info", action="tap the top bar's pencil", attempt=attempt)
-                button = dev.pt(*TOP_BAR_PENCIL)
+                spot = TOP_BAR_PENCILS[(attempt - 1) % len(TOP_BAR_PENCILS)]
+                self.log(event="page_info", action="tap the top bar's pencil", attempt=attempt, spot=spot)
+                button = dev.pt(*spot)
             await dev.tap(button)
             try:
                 found, _, lines = await flows.wait_for("edit page", [EDIT_TITLE, "Edit profile", *COVER_SHEET],
@@ -228,10 +239,22 @@ class PageEditor:
         raise StepFailed(f"edit page: could not reach its top; {texts(lines)}")
 
     async def find_row(self, label: str) -> tuple[Line, list[Line]] | None:
-        """The label's line, scrolled onto the screen, or None when Edit Page has no such label."""
+        """The label's line, scrolled onto the screen, or None when Edit Page has no such label.
+
+        The search starts where Edit Page already is and goes down: fields are filled in page order, so
+        the next one is usually below. Only when it reaches the end without the label does it go back to
+        the top and search the whole page once."""
+        lines = await self.dev.read()
+        if match(lines, EDIT_TITLE, exact=True):
+            found = await self._search_down(label, lines)
+            if found or match(lines, "Intro", exact=True):
+                return found  # searched from the top already: the label is not on Edit Page
+            self.log(event="page_info", action="row not below, from the top", label=label)
+        return await self._search_down(label, await self.to_top())
+
+    async def _search_down(self, label: str, lines: list[Line]) -> tuple[Line, list[Line]] | None:
         dev = self.dev
         top, bottom = dev.pt(0, 260)[1], dev.pt(0, 2150)[1]
-        lines = await self.to_top()
         for _ in range(EDIT_PAGE_SCROLLS):
             found = [line for line in _lines_whole(lines, label) if top < line.point[1] < bottom]
             if found:
@@ -403,14 +426,30 @@ class PageEditor:
         await flows._enter_text(f"{address['city']}, {region}" if region else address["city"], "city")
         deadline = dev.now() + 15
         choice = None
+        fallback, shown = None, None
         while dev.now() < deadline and not choice:
             await dev.settle(timeout=1.5)
             lines = await dev.read()
             # The search box itself now reads "City, Region" too: only a result below it counts.
             below = max(search[1], dev.pt(0, 300)[1]) + dev.pt(0, 60)[1]
-            choice = city_result([line for line in lines if line.point[1] > below], address["city"], region)
+            results = [line for line in lines if line.point[1] > below]
+            choice = city_result(results, address["city"], region)
+            if choice is None:
+                # No result names the city: the top one, once the list has stopped changing (an
+                # earlier read can still show results for part of the typed text).
+                # Only the "Place, Region" titles: OCR of the keyboard below them differs from read to read.
+                listed = [line.text for line in results if "," in line.text]
+                top = first_result(results)
+                fallback = top or fallback  # also taken when the 15 s run out with results showing
+                if top is not None and listed == shown:
+                    break
+                shown = listed
+        if not choice and fallback is not None:
+            self.log(event="page_info", action="no result names the city; the first one",
+                     planned=f"{address['city']}, {region}", chosen=fallback.text)
+            choice = fallback
         if not choice:
-            raise StepFailed(f"city search: no {address['city']}, {address.get('region')} among {texts(lines)}")
+            raise StepFailed(f"city search: no result for {address['city']}, {address.get('region')} among {texts(lines)}")
         await dev.tap(choice.point)
         _, _, lines = await flows.wait_for("address editor", ["ZIP"], exact=True, timeout=15)
         if address.get("zip"):
@@ -419,18 +458,13 @@ class PageEditor:
         await self.save()
         return "filled"
 
-    async def _picture_state(self) -> tuple[Pictures, np.ndarray]:
-        lines = await self.to_top()
+    async def _picture_state(self, scroll: bool = True) -> tuple[Pictures, np.ndarray]:
+        """The pictures at the top of Edit Page. `scroll=False` looks again where it already is, for a
+        second look with no tap since the first (which left the whole top in view)."""
         dev = self.dev
-        # Intro in view is not the very top: the pictures can still be half scrolled away.
-        for _ in range(3):
-            await self.flows.scroll(dev.pt(540, 700), dev.pt(540, 1900))
-            await dev.settle(timeout=1.5)
-            after = await dev.read()
-            moved = not same_screen(lines, after)
-            lines = after
-            if not moved:
-                break
+        lines = await dev.read()
+        if scroll or not (match(lines, "Intro", exact=True) and match(lines, EDIT_TITLE, exact=True)):
+            lines = await self._to_pictures()
         intro = next(iter(_lines_whole(lines, "Intro")))
         title = match(lines, EDIT_TITLE, exact=True)
         image = dev.judged_image()
@@ -442,6 +476,20 @@ class PageEditor:
             self.dev.snapshot(f"page_info_no_pictures_{int(time.time())}")
             raise StepFailed("edit page: could not find the profile picture above Intro")
         return pictures, image
+
+    async def _to_pictures(self) -> list[Line]:
+        lines = await self.to_top()
+        dev = self.dev
+        # Intro in view is not the very top: the pictures can still be half scrolled away.
+        for _ in range(3):
+            await self.flows.scroll(dev.pt(540, 700), dev.pt(540, 1900))
+            await dev.settle(timeout=1.5)
+            after = await dev.read()
+            moved = not same_screen(lines, after)
+            lines = after
+            if not moved:
+                break
+        return lines
 
     @staticmethod
     def _default_profile(pictures: Pictures, image: np.ndarray) -> bool:
@@ -470,7 +518,7 @@ class PageEditor:
         if not self._default_profile(pictures, image):
             return "already_set"
         await dev.settle(timeout=3.0)  # a picture still loading looks flat: judge it again once it has drawn
-        pictures, image = await self._picture_state()
+        pictures, image = await self._picture_state(scroll=False)
         if not self._default_profile(pictures, image):
             return "already_set"
         media.append(await asyncio.to_thread(dev.put_media, path, _media_name(path)))
@@ -480,7 +528,11 @@ class PageEditor:
             await dev.tap(point)
         await self._pick_newest("profile picture")
         await flows.wait_for("profile picture preview", ["Preview"], timeout=20)
+        await dev.settle(timeout=2.0)
+        dev.snapshot("page_info_profile_preview")
         await self.save(PHOTO_SAVE_WAIT_S)
+        await dev.settle(timeout=3.0)
+        dev.snapshot("page_info_profile_saved")
         return "filled"
 
     async def fill_cover_photo(self, path: str, media: list[str]) -> str:
@@ -489,7 +541,7 @@ class PageEditor:
         if not default_cover(image, pictures.cover_box):
             return "already_set"
         await dev.settle(timeout=3.0)  # a cover still loading is plain grey too: judge it again
-        pictures, image = await self._picture_state()
+        pictures, image = await self._picture_state(scroll=False)
         if not default_cover(image, pictures.cover_box):
             return "already_set"
         if pictures.cover_badge is None:
@@ -505,10 +557,10 @@ class PageEditor:
         await self.save(PHOTO_SAVE_WAIT_S)
         return "filled"
 
-    async def still_empty(self, field: str) -> bool:
+    async def still_empty(self, field: str, scroll: bool = True) -> bool:
         if field in LABELS:
             return await self.empty_row(field) is not None
-        pictures, image = await self._picture_state()
+        pictures, image = await self._picture_state(scroll)
         if field == "profile_photo":
             return self._default_profile(pictures, image)
         return default_cover(image, pictures.cover_box)
@@ -573,8 +625,14 @@ async def run_page_info(device, values: dict, log: Callable[..., None], dry_run:
         result["stage"] = "verify"
         saved = [field for field, outcome in result["fields"].items() if outcome == "filled"]
         still = await editor.survey() if any(field in LABELS for field in saved) else set()
+        looked = False  # the second photo is judged where the first one left Edit Page: no tap between
         for field in saved:
-            if field in still if field in LABELS else await editor.still_empty(field):
+            if field not in LABELS:
+                empty_now = await editor.still_empty(field, scroll=not looked)
+                looked = True
+            else:
+                empty_now = field in still
+            if empty_now:
                 result["fields"][field] = "failed: still empty after saving"
                 log(event="page_info", field=field, outcome="still empty after saving")
         device.snapshot("page_info_done")

@@ -1,4 +1,4 @@
-import { Copy, Download, Eye, Eraser, Shuffle, FolderInput, FolderMinus, FolderPlus, Hand, ImagePlus, Pause, PencilLine, Play, Square, Trash2, ExternalLink, Wand2 } from 'lucide-react';
+import { Copy, Download, Eye, Eraser, Shuffle, FolderInput, FolderMinus, FolderPlus, Hand, ImagePlus, Mail, Pause, PencilLine, Play, Square, Trash2, ExternalLink, Wand2 } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import type { ActionMenuItem } from '../ui/ActionMenu';
 import { isAndroid, type AccountTab } from './accountModel';
@@ -24,12 +24,14 @@ export interface AccountHandlers {
   /** Change: move the account to another proxy already in the pool. */
   changeProxy: (profile: Profile) => void;
   /** PC accounts: save as one file to import on another PC. */
-  exportAccounts: (profiles: Profile[]) => void;
+  exportAccounts: (profiles: Profile[]) => Promise<boolean> | void;
   /** Copy files by hand to the account, starting with any files dropped on its screen: photos and
    * videos into a phone account's gallery, any file into a PC account's browser Downloads folder. */
   phoneFiles: (profile: Profile, files?: PhoneDrop[]) => void;
   /** Phone accounts: fill the empty About fields and photos of their Facebook Pages. */
-  fillPageInfo: (profiles: Profile[]) => void;
+  fillPageInfo: (profiles: Profile[]) => Promise<boolean> | void;
+  /** Phone accounts: add a new email in Accounts Center, confirmed with the code from the Yandex mailbox. */
+  updateEmail: (profiles: Profile[]) => Promise<boolean> | void;
   /** Phone accounts: wipe the Android user back to empty and delete the account. */
   cleanPhone: (profile: Profile) => Promise<boolean>;
 }
@@ -71,6 +73,9 @@ export function accountMenu(profile: Profile, handlers: AccountHandlers, { inclu
       { label: 'Fill Page info…', icon: <Wand2 className={icon} />, divider: includeOpen && !onScreen,
         hint: 'Bio, website, email, address and photos for the empty fields of this account’s Page.',
         onSelect: () => handlers.fillPageInfo([profile]) },
+      { label: 'Update email…', icon: <Mail className={icon} />,
+        hint: 'Add a new email from the Yandex mailbox to this Facebook account and confirm it with the mailed code.',
+        onSelect: () => handlers.updateEmail([profile]) },
       changeProxyItem(profile, handlers),
       renameItem(profile, handlers),
       { label: 'Move to folder…', icon: <FolderInput className={icon} />, onSelect: () => handlers.moveToGroup([profile]) },
@@ -123,23 +128,27 @@ const countLabel = (verb: string, count: number) => count ? `${verb} ${count} ac
 /** `onDone` runs after an action has finished, not when it was cancelled, so the caller can clear its selection. */
 export function bulkMenu(profiles: Profile[], handlers: AccountHandlers, onDone: () => void = () => {}): ActionMenuItem[] {
   const count = profiles.length;
-  const then = (action: Promise<boolean>) => { void action.then(done => { if (done) onDone(); }); };
+  const then = (action: Promise<boolean> | void) => { void action?.then(done => { if (done) onDone(); }); };
   const startable = profiles.filter(p => !isAndroid(p) && (p.status === 'stopped' || p.status === 'error'));
   const stoppable = profiles.filter(p => !isAndroid(p) && (p.status === 'running' || p.status === 'paused'));
   // Phone accounts are removed one at a time with Clean phone user, which also wipes their Android user.
   const deletable = profiles.filter(p => !isAndroid(p));
   // Only a stopped PC account's login is saved completely; phone accounts stay on their phone.
   const exportable = profiles.filter(p => !isAndroid(p) && !browserOpen(p));
+  const phones = profiles.filter(p => isAndroid(p));
   return [
     { label: countLabel('Start', startable.length), icon: <Play className={icon} />, disabled: !startable.length, onSelect: () => then(handlers.run(startable, 'start')) },
     { label: countLabel('Stop', stoppable.length), icon: <Square className={icon} />, disabled: !stoppable.length, onSelect: () => then(handlers.run(stoppable, 'stop')) },
     { label: `${countLabel('Fill Page info for', count)}…`, icon: <Wand2 className={icon} />, divider: true,
       hint: 'Bio, website, email, phone, address and photos for the empty fields of each Page, on phones and PC.',
-      onSelect: () => handlers.fillPageInfo(profiles) },
+      onSelect: () => then(handlers.fillPageInfo(profiles)) },
+    { label: `${countLabel('Update email for', phones.length)}…`, icon: <Mail className={icon} />, disabled: !phones.length,
+      hint: phones.length < count ? 'Phone accounts only for now; PC accounts are left out.' : 'Add and confirm a new email from the Yandex mailbox.',
+      onSelect: () => then(handlers.updateEmail(phones)) },
     { label: `Move ${count} to folder…`, icon: <FolderInput className={icon} />, onSelect: () => then(handlers.moveToGroup(profiles)) },
     { label: `${countLabel('Export', exportable.length)} to another PC…`, icon: <Download className={icon} />, disabled: !exportable.length,
       hint: exportable.length < count ? 'Accounts with the browser open, and phone accounts, are left out.' : 'Save each login, fingerprint and proxy as its own file.',
-      onSelect: () => handlers.exportAccounts(exportable) },
+      onSelect: () => then(handlers.exportAccounts(exportable)) },
     { label: countLabel('Delete', deletable.length), icon: <Trash2 className={icon} />, danger: true, divider: true, disabled: !deletable.length,
       hint: deletable.length < count ? 'Phone accounts are removed with Clean phone user, one at a time.' : undefined,
       onSelect: () => then(handlers.remove(deletable)) },

@@ -7,12 +7,14 @@ import { PostingPlanControl } from './PostingPlanControl';
 import { StorageControl } from './StorageControl';
 import { WebsiteConnectionsSettings } from './WebsiteConnectionsSettings';
 import { WebAccessSettings } from './WebAccessSettings';
+import { MailboxSettings } from './MailboxSettings';
 import { CentralServerSettings } from './CentralServerSettings';
 import { MANAGE_WEBSITE_CONNECTIONS } from '../services/websites';
 import { OPEN_APP_UPDATES } from '../services/appUpdates';
+import { OPEN_MAILBOX_SETTINGS } from '../services/emailUpdate';
 import { GEMINI_MODELS, MAX_KEYS, loadAISettings, newKeyRow, providerConfig, saveAISettings, type AISettings, type GeminiKey, type GeminiKeyStatus } from '../services/aiSettings';
 import { reelApi } from '../services/reelCreator';
-import { Check, CircleAlert, Cpu, Eye, EyeOff, Globe, HardDrive, KeyRound, Loader2, MonitorSmartphone, Plus, Server, Settings, Trash2, X } from 'lucide-react';
+import { Check, CircleAlert, Cpu, Eye, EyeOff, Globe, HardDrive, KeyRound, Loader2, Mail, MonitorSmartphone, Plus, Server, Settings, Trash2, X } from 'lucide-react';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -21,7 +23,7 @@ interface SettingsModalProps {
   onRequestOpen?: () => void;
 }
 
-type Section = 'api-keys' | 'central' | 'updates' | 'resources' | 'storage' | 'websites' | 'web-access';
+type Section = 'api-keys' | 'central' | 'updates' | 'resources' | 'storage' | 'websites' | 'mailboxes' | 'web-access';
 
 const SECTION_COPY: Record<Section, { title: string; description: string }> = {
   'api-keys': { title: 'AI models', description: 'Your Gemini keys, used in turn: when one hits a limit, the next one takes over.' },
@@ -29,6 +31,7 @@ const SECTION_COPY: Record<Section, { title: string; description: string }> = {
   updates: { title: 'App updates', description: 'Check published versions and update the whole app.' },
   resources: { title: 'Resources', description: 'Control how much automation runs at once and which OCR engine it uses.' },
   websites: { title: 'Websites', description: 'Connect websites once, then select them when posting.' },
+  mailboxes: { title: 'Mailboxes', description: 'Yandex mailboxes that receive Facebook confirmation codes for Update email.' },
   storage: { title: 'Storage', description: 'What uses disk space, and housekeeping that keeps it from growing.' },
   'web-access': { title: 'Web access', description: 'Use this app from your phone or another computer through Tailscale.' },
 };
@@ -143,9 +146,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
   useEffect(() => {
     const open = () => { setSection('websites'); onRequestOpen?.(); };
     const openUpdates = () => { setSection('updates'); onRequestOpen?.(); };
+    const openMailboxes = () => { setSection('mailboxes'); onRequestOpen?.(); };
     window.addEventListener(MANAGE_WEBSITE_CONNECTIONS, open);
     window.addEventListener(OPEN_APP_UPDATES, openUpdates);
-    return () => { window.removeEventListener(MANAGE_WEBSITE_CONNECTIONS, open); window.removeEventListener(OPEN_APP_UPDATES, openUpdates); };
+    window.addEventListener(OPEN_MAILBOX_SETTINGS, openMailboxes);
+    return () => {
+      window.removeEventListener(MANAGE_WEBSITE_CONNECTIONS, open);
+      window.removeEventListener(OPEN_APP_UPDATES, openUpdates);
+      window.removeEventListener(OPEN_MAILBOX_SETTINGS, openMailboxes);
+    };
   }, [onRequestOpen]);
 
   useEffect(() => {
@@ -231,6 +240,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             <button type="button" onClick={() => setSection('websites')} className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${section === 'websites' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}`}>
               <Globe className="h-4 w-4" /> Websites
             </button>
+            <button type="button" onClick={() => setSection('mailboxes')} className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${section === 'mailboxes' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}`}>
+              <Mail className="h-4 w-4" /> Mailboxes
+            </button>
             <button type="button" onClick={() => setSection('resources')} className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${section === 'resources' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}`}>
               <Cpu className="h-4 w-4" /> Resources
             </button>
@@ -290,7 +302,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
                 </div>
               </div>
             ) : section === 'central' ? <CentralServerSettings onGeminiLinked={(next) => { setApiKeys(next); setSaved(false); }} />
-            : section === 'websites' ? <WebsiteConnectionsSettings /> : section === 'resources' ? (
+            : section === 'websites' ? <WebsiteConnectionsSettings /> : section === 'mailboxes' ? <MailboxSettings /> : section === 'resources' ? (
               <div className="max-w-xl space-y-4">
                 <p className="text-xs leading-5 text-zinc-400">Resource mode sets how many browsers can run, warm up, and post at the same time. Auto picks a level from this computer’s memory and CPU.</p>
                 <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4"><ResourceModeControl /></div>

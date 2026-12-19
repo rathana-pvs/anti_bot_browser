@@ -108,7 +108,7 @@ export interface AdminCandidate {
   /** Every phone it is on now or was seen on or backed up from. */
   phones: { serial: string; label: string; now: boolean; connected: boolean }[];
 }
-export interface AccountChoice { profile_id: string; name: string; uid: string | null; page_id: string | null; state: string; where: string }
+export interface AccountChoice { profile_id: string; name: string; uid: string | null; page_id: string | null; state: string; where: string; surface: 'pc' | 'phone' }
 
 /** Whether a Page ID is the local one of a Page whose link (Facebook's ID) is not known yet. */
 export const isLocalPage = (pageId: string | null | undefined) => !!pageId && /^unlinked-[0-9a-f]{12}$/.test(pageId);
@@ -138,7 +138,11 @@ async function send<T>(path: string, method: string, body: unknown, fallback: st
 const get = <T>(path: string, fallback: string) => send<T>(path, 'GET', undefined, fallback);
 const page = (pageId: string) => `/pages/${encodeURIComponent(pageId)}`;
 
-export interface PageName { page_id: string; name: string; status: 'active' | 'archived' }
+export interface PageName {
+  page_id: string; name: string; status: 'active' | 'archived';
+  /** UIDs of its current admins. */
+  admins?: string[];
+}
 export const fetchPageNames = () => get<PageName[]>('/pages/names', 'Could not load Page names');
 export const fetchPages = () => get<PagesOverview>('/pages', 'Could not load Pages');
 export const fetchAdminCandidates = () => get<AdminCandidate[]>('/candidates', 'Could not load identities');
@@ -189,3 +193,30 @@ export interface PagesImportResult {
 /** Adds and fills Pages from a Page export's .csv text. Nothing is removed. */
 export const importPages = (csv: string) =>
   send<PagesImportResult>('/pages/import', 'POST', { csv }, 'Could not import the Pages');
+
+/** How generated Page names look: NTN, NTN News, or Daily Lens News. */
+export type PageNameStyle = 'letters' | 'letters_word' | 'words';
+/** New Page names from Gemini, none already in Page Manager or in `avoid`. */
+export const suggestPageNames = (request: { ai: unknown; count: number; style: PageNameStyle; topic: string; avoid: string[] }) =>
+  send<{ names: string[] }>('/create-on-phone/names', 'POST', request, 'Could not get names from Gemini');
+
+/** A phone account's last Create Page run. `unknown`: a queued run ended without reporting back. */
+export interface CreateOnPhoneState {
+  profile_id: string;
+  account_name: string;
+  name: string;
+  category: string;
+  status: 'none' | 'queued' | 'running' | 'created' | 'rehearsed' | 'failed' | 'uncertain' | 'unknown';
+  /** The run queued last was a rehearsal: every screen up to Create, nothing made. */
+  rehearse: boolean;
+  page_id: string | null;
+  switched: boolean | null;
+  last_run: { at: string; outcome: string | null; stage: string | null; error: string | null } | null;
+  /** Why another run cannot start now; null when it can. */
+  blocked_reason: string | null;
+}
+export const fetchCreateOnPhone = (profileId: string) =>
+  get<CreateOnPhoneState>(`/create-on-phone/${encodeURIComponent(profileId)}`, "Could not read the account's last run");
+/** Queues the run: the phone account creates the Page and switches into it; Page Manager gets the Page when it is made. */
+export const createOnPhone = (request: { profile_id: string; name: string; category: string; confirm_retry?: boolean; rehearse?: boolean }) =>
+  send<{ profile_id: string; execution_id: string; name: string; category: string; rehearse: boolean }>('/create-on-phone', 'POST', request, 'Could not queue the Page');

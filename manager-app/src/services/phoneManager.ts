@@ -200,6 +200,10 @@ export interface Identity {
   updated: number;
   has_password: boolean;
   has_2fa: boolean;
+  /** The email Update email added and confirmed on this Facebook account, if any. */
+  email?: string;
+  /** Unix seconds. */
+  email_confirmed?: number | null;
   backups: number;
   on_users: { phone: string; user_id: number; user_serial: number | null; how: string; at: number }[];
   accounts: { profile_id: string; name: string; detached: boolean }[];
@@ -348,6 +352,8 @@ export interface OwnBackup {
   note: string | null;
   identity_uid: string | null;
   identity_name: string | null;
+  /** The note kept about the backup's Facebook identity; "" when none. */
+  identity_notes?: string;
   collection: string | null;
   source_filename: string | null;
   /** The folder the backup is filed in; null when unfiled. */
@@ -477,6 +483,10 @@ export async function startRestore(serial: string, userId: number, userSerial: n
   return res.json();
 }
 
+/** Keeps a note about a Facebook identity: shown on its backups and copied to each account that is it. */
+export const saveIdentityNotes = (uid: string, notes: string) =>
+  send<{ uid: string; notes: string; accounts: string[] }>(`/identities/${encodeURIComponent(uid)}/notes`, 'PUT', { notes },
+    'Could not save the note');
 export const fetchIdentities = () => get<Identity[]>('/identities', 'Could not load identities');
 
 /** A phone user still logged in to Facebook although no account is on it (its account was deleted). */

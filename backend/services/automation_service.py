@@ -1131,6 +1131,36 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     if android_jobs.phone_of(profile_id):
         return await android_jobs.execute_queue_phone(claim_res)
 
+    if target_post.get("type") == "warming" and (target_post.get("warming_options") or {}).get("add_email"):
+        # Update email has only a phone flow so far; never let it fall through to a plain PC warm-up.
+        reason = "Update email runs on phone accounts only for now."
+        queue = load_posting_queue()
+        match = find_queue_execution(queue, execution_id)
+        if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+            match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
+                                      ended_at=datetime.now(timezone.utc).isoformat())
+            release_execution_lease(match["execution"], lease_id)
+            save_posting_queue(queue)
+        from backend.services import email_update
+        email_update.record_result(profile_id, execution_id, "skipped_unsupported", None, reason)
+        asyncio.create_task(_delayed_dispatch(100))
+        return {"success": False, "status": "skipped_unsupported", "error": reason}
+
+    if target_post.get("type") == "warming" and (target_post.get("warming_options") or {}).get("create_page"):
+        # Create Page has only a phone flow; never let it fall through to a plain PC warm-up.
+        reason = "Create Page runs on phone accounts only."
+        queue = load_posting_queue()
+        match = find_queue_execution(queue, execution_id)
+        if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+            match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
+                                      ended_at=datetime.now(timezone.utc).isoformat())
+            release_execution_lease(match["execution"], lease_id)
+            save_posting_queue(queue)
+        from backend.services import page_create
+        page_create.record_result(profile_id, execution_id, "skipped_unsupported", None, reason)
+        asyncio.create_task(_delayed_dispatch(100))
+        return {"success": False, "status": "skipped_unsupported", "error": reason}
+
     if target_post.get("type") == "live":
         from backend.services.live_service import execute_queue_live
         return await execute_queue_live(claim_res)

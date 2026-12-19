@@ -47,6 +47,8 @@ import { AccountPage } from './components/accounts/AccountPage';
 import { MoveToGroupDialog } from './components/accounts/MoveToGroupDialog';
 import { ChangeProxyDialog } from './components/accounts/ChangeProxyDialog';
 import { PageInfoDialog } from './components/accounts/PageInfoDialog';
+import { EmailUpdateDialog } from './components/accounts/EmailUpdateDialog';
+import { OPEN_EMAIL_UPDATE } from './services/emailUpdate';
 import { ExportAccountDialog, ImportAccountDialog } from './components/accounts/AccountTransferDialogs';
 import { CleanPhoneDialog } from './components/accounts/CleanPhoneDialog';
 import { PhoneDrop, PhoneFilesDialog } from './components/accounts/PhoneFilesDialog';
@@ -102,9 +104,31 @@ export const App: React.FC = () => {
   // Settles the bulk "Move to folder" request: true once moved, false when the dialog is cancelled.
   const moveDone = React.useRef<((moved: boolean) => void) | null>(null);
   const settleMove = (moved: boolean) => { moveDone.current?.(moved); moveDone.current = null; };
+  // Fill Page info, Update email and Export resolve once their dialog queues work (true) or closes (false),
+  // so the accounts list can clear its ticks.
+  const dialogDone = React.useRef<((done: boolean) => void) | null>(null);
+  const settleDialog = (done: boolean) => { dialogDone.current?.(done); dialogDone.current = null; };
+  const openForResult = (open: () => void) => {
+    settleDialog(false);
+    open();
+    return new Promise<boolean>((resolve) => { dialogDone.current = resolve; });
+  };
   const [folderDialog, setFolderDialog] = useState<FolderDialogState>(null);
   const [changeProxyFor, setChangeProxyFor] = useState<Profile | null>(null);
   const [pageInfoFor, setPageInfoFor] = useState<Profile[] | null>(null);
+  const [emailFor, setEmailFor] = useState<Profile[] | null>(null);
+  const profilesRef = React.useRef(profiles);
+  profilesRef.current = profiles;
+  useEffect(() => {
+    // The phone page opens Update email for its ticked users.
+    const open = (event: Event) => {
+      const ids = new Set((event as CustomEvent<string[]>).detail ?? []);
+      const chosen = profilesRef.current.filter(p => ids.has(p.id));
+      if (chosen.length) setEmailFor(chosen);
+    };
+    window.addEventListener(OPEN_EMAIL_UPDATE, open);
+    return () => window.removeEventListener(OPEN_EMAIL_UPDATE, open);
+  }, []);
   const [exportFor, setExportFor] = useState<Profile[] | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [cleaning, setCleaning] = useState<{ profile: Profile; initial: CleanProgress } | null>(null);
@@ -448,8 +472,9 @@ export const App: React.FC = () => {
     toggleHold: (profile) => { void toggleHold(profile); },
     cleanPhone,
     changeProxy: setChangeProxyFor,
-    fillPageInfo: setPageInfoFor,
-    exportAccounts: setExportFor,
+    fillPageInfo: (profiles) => openForResult(() => setPageInfoFor(profiles)),
+    updateEmail: (profiles) => openForResult(() => setEmailFor(profiles)),
+    exportAccounts: (profiles) => openForResult(() => setExportFor(profiles)),
     phoneFiles: (profile, files) => setPhoneFilesFor({ profile, files }),
     openQueue,
     clearFailures: (profile, before) => { void clearFailures(profile, before); },
@@ -713,11 +738,13 @@ export const App: React.FC = () => {
         profile={cleaning.profile} initial={cleaning.initial} onClose={() => setCleaning(null)} onFinished={cleanFinished} />}
       {changeProxyFor && <ChangeProxyDialog profile={changeProxyFor} onClose={() => setChangeProxyFor(null)}
         onChanged={(message) => { showToast(message, 'success'); refreshAccountHealth(); void loadData(); }} />}
-      {pageInfoFor && <PageInfoDialog profiles={pageInfoFor} onClose={() => setPageInfoFor(null)}
-        onQueued={(message) => { showToast(message, 'success'); void loadData(); }} />}
+      {pageInfoFor && <PageInfoDialog profiles={pageInfoFor} onClose={() => { settleDialog(false); setPageInfoFor(null); }}
+        onQueued={(message) => { settleDialog(true); showToast(message, 'success'); void loadData(); }} />}
+      {emailFor && <EmailUpdateDialog profiles={emailFor} onClose={() => { settleDialog(false); setEmailFor(null); }}
+        onQueued={(message) => { settleDialog(true); showToast(message, 'success'); void loadData(); }} />}
 
-      {exportFor && <ExportAccountDialog profiles={exportFor} onClose={() => setExportFor(null)}
-        onExported={(message) => { showToast(message, 'success'); refreshAccountHealth(); void loadData(); }} />}
+      {exportFor && <ExportAccountDialog profiles={exportFor} onClose={() => { settleDialog(false); setExportFor(null); }}
+        onExported={(message) => { settleDialog(true); showToast(message, 'success'); refreshAccountHealth(); void loadData(); }} />}
       {importOpen && <ImportAccountDialog onClose={() => setImportOpen(false)}
         onImported={(profile) => { showToast(`Imported ${profile.name} as ${profile.id}.`, 'success'); void loadData(); }} />}
 

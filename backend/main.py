@@ -44,6 +44,7 @@ from backend.routers import (
     storage,
     websites,
     page_info as page_info_router,
+    email_update as email_update_router,
     web_access as web_access_router,
 )
 
@@ -168,6 +169,7 @@ app.include_router(reel_creator.router)
 app.include_router(storage.router)
 app.include_router(websites.router)
 app.include_router(page_info_router.router)
+app.include_router(email_update_router.router)
 app.include_router(web_access_router.router)
 
 # Mini app modules: each module's routes are guarded by its declared access level.

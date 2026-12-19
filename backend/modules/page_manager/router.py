@@ -50,6 +50,16 @@ class WorkingPage(BaseModel):
     page_id: Optional[str] = None
 
 
+class CreateOnPhone(BaseModel):
+    profile_id: str
+    name: str
+    category: str
+    # The person checked the phone after an uncertain run and no Page was made.
+    confirm_retry: bool = False
+    # Every screen up to Create, then out again: nothing is made.
+    rehearse: bool = False
+
+
 def _refused(error: PageError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(error))
 
@@ -62,8 +72,11 @@ def list_pages() -> dict:
 
 @router.get("/pages/names")
 def page_names() -> list[dict]:
-    """Each Page's ID, name and status only: cheap, for labelling accounts with their working Page."""
-    return [{"page_id": page["page_id"], "name": page["name"], "status": page["status"]} for page in library.pages()]
+    """Each Page's ID, name, status and current admin UIDs: cheap, for labelling accounts with their
+    working Page, or with a Page they are an admin of when they work as none."""
+    return [{"page_id": page["page_id"], "name": page["name"], "status": page["status"],
+             "admins": [row["uid"] for row in page["admin_rows"] if row["removed_at"] is None]}
+            for page in library.pages()]
 
 
 @router.post("/pages/export")
@@ -189,7 +202,8 @@ def list_candidates() -> list[dict]:
 @router.get("/accounts")
 def list_accounts() -> list[dict]:
     """Active accounts with their UID and working Page, to choose from when adding one to a Page."""
-    return [{key: entry[key] for key in ("profile_id", "name", "uid", "page_id", "state")} | {"where": entry["where"]["label"]}
+    return [{key: entry[key] for key in ("profile_id", "name", "uid", "page_id", "state")}
+            | {"where": entry["where"]["label"], "surface": entry["where"]["surface"]}
             for entry in pages.accounts()]
 
 
@@ -199,3 +213,79 @@ def set_working_page(profile_id: str, body: WorkingPage) -> dict:
         return pages.set_working_page(profile_id, body.page_id)
     except PageError as error:
         raise _refused(error) from error
+
+
+class NameRequest(BaseModel):
+    ai: dict
+    count: int = 1
+    # letters (NTN), letters_word (NTN News) or words (Daily Lens News).
+    style: str = "letters_word"
+    topic: str = "news"
+    # Names already chosen in the dialog, never suggested again.
+    avoid: list[str] = []
+
+
+@router.post("/create-on-phone/names")
+async def suggest_page_names(body: NameRequest) -> dict:
+    """New Page names from Gemini, none already in Page Manager."""
+    import asyncio
+
+    from backend.services import page_create
+    from backend.services.ai.request import AIConfig
+    try:
+        ai = AIConfig.model_validate(body.ai)
+        names = await asyncio.to_thread(page_create.suggest_names, ai, body.count, body.style, body.topic, body.avoid[:200])
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    except Exception as error:  # Gemini down, out of quota, or unreachable
+        raise HTTPException(status_code=502, detail=f"Gemini did not answer: {error}"[:300]) from None
+    return {"names": names}
+
+
+@router.get("/create-on-phone/{profile_id}")
+def create_on_phone_state(profile_id: str) -> dict:
+    """The account's last Create Page run, and why another cannot start now (None when it can)."""
+    from backend.services import page_create
+    from backend.services.queue_service import load_posting_queue
+    queue = load_posting_queue()
+    return {**page_create.view(profile_id, queue), "blocked_reason": page_create.ready_reason(profile_id, queue)}
+
+
+@router.post("/create-on-phone")
+async def create_on_phone(body: CreateOnPhone) -> dict:
+    """Queues one Create Page run: the phone account makes the Page and switches into it. The Page joins
+    Page Manager when the run reports it made."""
+    import asyncio
+    from datetime import datetime, timezone
+
+    from backend.services import page_create
+    from backend.services.automation_service import dispatch_pending_queue
+    from backend.services.queue_service import load_posting_queue, save_posting_queue, with_queue_claim_lock
+
+    try:
+        name, category = page_create.clean_values(body.name, body.category)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+
+    def enqueue() -> dict:
+        queue = load_posting_queue()
+        reason = page_create.ready_reason(body.profile_id, queue, body.confirm_retry)
+        if reason:
+            raise HTTPException(status_code=400, detail=reason)
+        execution = page_create.add_run(queue, body.profile_id, datetime.now(timezone.utc))
+        if not save_posting_queue(queue):
+            raise HTTPException(status_code=500, detail="Could not save the queue")
+        page_create.mark_queued(body.profile_id, execution["execution_id"], name, category, body.rehearse)
+        return execution
+
+    for attempt in range(10):
+        try:
+            execution = with_queue_claim_lock(enqueue)
+            break
+        except RuntimeError as error:
+            if str(error) != "queue_claim_in_progress" or attempt == 9:
+                raise HTTPException(status_code=503, detail="The queue is busy; try again in a moment.") from error
+            await asyncio.sleep(0.3)
+    asyncio.create_task(dispatch_pending_queue())
+    return {"profile_id": body.profile_id, "execution_id": execution["execution_id"], "name": name, "category": category,
+            "rehearse": body.rehearse}

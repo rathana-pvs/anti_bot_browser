@@ -2142,3 +2142,20 @@ class JobTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_location_prompt_is_always_refused():
+    from phone.screen import Line, interruption
+
+    def on(*texts):
+        return [Line(text, (300.0, 600.0 + 80 * i)) for i, text in enumerate(texts)]
+
+    kind, action, point = interruption(on("Allow Facebook to access this device’s location?",
+                                          "While using the app", "Only this time", "Don’t allow"))
+    assert (kind, action, point) == ("location prompt", "tap", (300.0, 840.0))
+    kind, action, point = interruption(on("Turn on Location Services", "Settings", "Cancel"))
+    assert (kind, action, point) == ("location prompt", "tap", (300.0, 760.0))
+    # No refusing button read: Back, never Allow.
+    assert interruption(on("Allow location access", "Allow", "Continue")) == ("location prompt", "back", None)
+    # A post that only mentions a location is no prompt.
+    assert interruption(on("If you'll be voting in a new location", "Change state")) is None

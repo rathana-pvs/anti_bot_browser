@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
-import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldAlert, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
+import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, Mail, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldAlert, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
 import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/device';
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
@@ -22,10 +22,13 @@ import { CopyUid } from '../CopyUid';
 import { Alert } from '../ui/Alert';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { openEmailUpdate } from '../../services/emailUpdate';
+import { CreatePageOnPhoneDialog } from '../../modules/page-manager/CreatePageOnPhoneDialog';
 import { EmptyState } from '../ui/EmptyState';
 import { IconButton } from '../ui/IconButton';
 import { useAppDialog } from '../ui/AppDialogProvider';
 import { cn } from '../ui/cn';
+import { SortButton, SortState, sortRows, useSort } from '../ui/sort';
 import { STATUS_LABEL, STATUS_TONE, isAndroid } from '../accounts/accountModel';
 import { setVisibleInterval } from '../../services/visibleInterval';
 import { isDesktopApp } from '../../services/desktopEnvironment';
@@ -835,7 +838,12 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState(false);
   const [cleanStatus, setCleanStatus] = useState('');
-  const linked = (scan?.users ?? []).filter(user => !user.control_user && user.profile_id);
+  // The ticked accounts Create Page is open for.
+  const [creatingPages, setCreatingPages] = useState<{ profile_id: string; name: string }[] | null>(null);
+  // A clicked header sorts the users; the control user (Owner) stays on top. Ticking ranges follow this order.
+  const { sort: userSort, toggle: sortUsersBy } = useSort<UserSortKey>();
+  const users = sortUsers(scan?.users ?? [], userSort, proxies);
+  const linked = users.filter(user => !user.control_user && user.profile_id);
   const linkedKey = linked.map(user => user.profile_id).join(',');
   useEffect(() => setTicked(new Set()), [device.serial]);
   useEffect(() => {
@@ -849,7 +857,7 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   const tick = useRangeSelect(linked.map(user => user.profile_id!), (ids, on) => setTicked(current => setIds(current, ids, on)));
   const allLinkedTicked = linked.every(user => ticked.has(user.profile_id!));
   // Users ready for Set up account, ticked by Android user id.
-  const setupable = (scan?.users ?? []).filter(canSetUp);
+  const setupable = users.filter(canSetUp);
   const setupableKey = setupable.map(user => user.user_id).join(',');
   const [setupTicked, setSetupTicked] = useState<Set<number>>(new Set());
   useEffect(() => setSetupTicked(new Set()), [device.serial]);
@@ -931,6 +939,8 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   }
   const online = device.state === 'device';
   return <div className="p-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
+    {creatingPages && <CreatePageOnPhoneDialog accounts={creatingPages} onClose={() => setCreatingPages(null)}
+      onQueued={message => { setCreatingPages(null); showToast(message, 'success'); }} />}
     <Dialog open={removing} onOpenChange={() => {}} title="Cleaning selected phone users"
       description="The PC account is removed after its phone user has been cleaned. Keep the app open until this finishes.">
       <p role="status" className="flex items-center gap-2 text-sm text-blue-300">
@@ -949,6 +959,15 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
         title={setupBlocked ?? (setupTicked.size === 0 ? 'Tick users that show Set up account first'
           : 'Add an account for each ticked user on a free proxy and start its setup. The setups run one after another on the phone.')}
         onClick={setUpTicked}>Set up selected{setupTicked.size ? ` (${setupTicked.size})` : ''}</Button>}
+      {linked.length > 0 && <Button size="sm" variant="outline" disabled={removing || batchRunning || ticked.size === 0}
+        title={ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Add and confirm a new email for each ticked account.'}
+        onClick={() => openEmailUpdate([...ticked])}>
+        <Mail className="h-3.5 w-3.5" aria-hidden="true" />Update email{ticked.size ? ` (${ticked.size})` : ''}</Button>}
+      {linked.length > 0 && <Button size="sm" variant="outline" disabled={removing || batchRunning || ticked.size === 0}
+        title={ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Each ticked account creates a new Facebook Page and switches into it; Page Manager lists each Page once it is made.'}
+        onClick={() => setCreatingPages(linked.filter(user => ticked.has(user.profile_id!))
+          .map(user => ({ profile_id: user.profile_id!, name: user.profile_name || user.profile_id! })))}>
+        <Flag className="h-3.5 w-3.5" aria-hidden="true" />Create Page{ticked.size ? ` (${ticked.size})` : ''}</Button>}
       {linked.length > 0 && <Button size="sm" variant="outline" className="text-red-300 hover:text-red-200" loading={removing}
         disabled={removing || ticked.size === 0 || device.state !== 'device' || !!device.health?.adb_root}
         title={device.state !== 'device' ? 'Connect the phone to clean its users first.' : device.health?.adb_root ? 'Turn off rooted ADB before cleaning accounts.' : ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Clear every app’s data and media in the selected users, then remove their PC accounts and free their proxies.'}
@@ -965,11 +984,13 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
                   setTicked(all ? new Set(linked.map(user => user.profile_id!)) : new Set());
                   setSetupTicked(all ? new Set(setupable.map(user => user.user_id)) : new Set());
                 }} />
-            </th><th className="px-3 py-2 font-medium">Android user</th><th className="px-3 py-2 font-medium">Facebook</th>
-            <th className="px-3 py-2 font-medium">Page</th><th className="px-3 py-2 font-medium">Network</th><th className="px-3 py-2 font-medium">Linked account</th><th className="px-3 py-2" /></tr>
+            </th>
+            {USER_COLUMNS.map(([key, label]) => <th key={key} className="px-3 py-2 font-medium">
+              <SortButton label={label} column={key} sort={userSort} onToggle={sortUsersBy} /></th>)}
+            <th className="px-3 py-2" /></tr>
         </thead>
         <tbody>
-          {scan.users.map(user => <tr key={user.user_id} className={cn('border-t border-zinc-800/70', online && user.current && 'bg-emerald-500/5')}>
+          {users.map(user => <tr key={user.user_id} className={cn('border-t border-zinc-800/70', online && user.current && 'bg-emerald-500/5')}>
             <td className="w-8 py-2.5 pl-3 pr-0">
               {!user.control_user && user.profile_id && <Checkbox checked={ticked.has(user.profile_id)} disabled={removing}
                 ariaLabel={`Tick ${user.profile_name || 'account'}`} onCheckedChange={(on, { shiftKey }) => tick(user.profile_id!, on, shiftKey)} />}
@@ -987,7 +1008,8 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
               {user.control_user ? <span className="text-zinc-500">—</span>
                 : user.facebook_installed == null ? <span className="text-zinc-500">Unknown</span>
                   : user.facebook_installed ? user.facebook_identity?.uid
-                    ? <FacebookIdentity identity={user.facebook_identity} />
+                    ? <FacebookIdentity identity={user.facebook_identity}
+                      email={(user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined)?.account?.email} />
                     : <>
                       <FacebookCell profile={user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined} />
                       {user.facebook_identity && <span className="block text-[11px] text-zinc-500"
@@ -1071,12 +1093,14 @@ function PagesCell({ pages, onOpen }: { pages: PageOfUser[]; onOpen?: (pageId: s
 }
 
 /** Who is logged in to Facebook on this user, as Phone Manager last read it. */
-function FacebookIdentity({ identity }: { identity: { uid: string | null; name: string | null; at: number } }) {
+function FacebookIdentity({ identity, email }: { identity: { uid: string | null; name: string | null; at: number }; email?: string }) {
   return <span className="block min-w-0" title={`Read by Phone Manager on ${new Date(identity.at * 1000).toLocaleString()}`}>
     <span className="inline-flex max-w-56 items-center gap-1.5 text-zinc-100">
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
       <span className="truncate">{identity.name ?? 'Logged in'}</span></span>
     {identity.uid && <CopyUid uid={identity.uid} className="flex" />}
+    {email && <span className="flex max-w-64 items-center gap-1 text-[11px] text-zinc-400" title={email}>
+      <Mail className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden="true" /><span className="truncate">{email}</span></span>}
   </span>;
 }
 
@@ -1102,6 +1126,28 @@ function agentProxyLabel(saved: { host: string; port: number; username: string }
 }
 
 /** What the user's companion app holds: set up (here or by another PC), or nothing yet. */
+type UserSortKey = 'user' | 'facebook' | 'page' | 'network' | 'linked';
+const USER_COLUMNS: [UserSortKey, string][] = [['user', 'Android user'], ['facebook', 'Facebook'], ['page', 'Page'], ['network', 'Network'], ['linked', 'Linked account']];
+
+function sortUsers(users: AndroidUserRow[], sort: SortState<UserSortKey> | null, proxies: ProxyItem[]): AndroidUserRow[] {
+  if (!sort) return users;
+  const value = (user: AndroidUserRow, key: UserSortKey): string | number | null => {
+    switch (key) {
+      case 'user': return user.user_id;
+      case 'facebook': return user.facebook_identity?.name || user.facebook_identity?.uid || null;
+      case 'page': {
+        const pages = user.facebook_pages ?? [];
+        const page = pages.find(entry => entry.working) ?? pages[0];
+        return page ? page.name ?? page.page_id : null;
+      }
+      case 'network': return user.agent?.readable && user.agent.proxy ? agentProxyLabel(user.agent.proxy, proxies) : null;
+      case 'linked': return user.profile_name || null;
+    }
+  };
+  const control = users.filter(user => user.control_user);
+  return [...control, ...sortRows(users.filter(user => !user.control_user), sort, value)];
+}
+
 function AgentCell({ user, proxies }: { user: AndroidUserRow; proxies: ProxyItem[] }) {
   const agent = user.agent;
   if (!agent) return <span className="text-zinc-400">Not set up</span>;

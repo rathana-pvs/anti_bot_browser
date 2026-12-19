@@ -1,3 +1,4 @@
+import logging
 import json
 import secrets
 import shutil
@@ -26,7 +27,8 @@ from backend.services.docker_service import (
     paste_text_to_container, remove_container, run_profile_action,
 )
 from backend.services import android_network, android_ownership, container_files
-from backend.services.android_devices import ANDROID_RUNTIME, NAME_FROM_FACEBOOK
+from backend.modules.phone_manager import library
+from backend.services.android_devices import ANDROID_RUNTIME, NAME_FROM_FACEBOOK, save_identity_notes
 from backend.services.evidence_cleanup import clean_profile_evidence
 from backend.services.profile_service import (
     PROFILE_ID_RE, PROFILE_SCHEMA_VERSION, allocate_profile_identity, atomic_write_json,
@@ -36,6 +38,7 @@ from backend.services.profile_service import (
 from backend.services.proxy_service import assign_proxy_by_id, release_proxy, load_proxy_pool, lookup_proxy_geography, test_proxy_ping, check_facebook_response, check_proxy_speed
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/profiles", tags=["profiles"])
 
 
@@ -486,6 +489,8 @@ def update_profile(profile_id: str, request: ProfileUpdateRequest):
             if override not in (None, "", *OVERRIDE_STAGES):
                 raise ValueError("Account stage must be automatic, new, warming_up or ready")
             changes = {key: value for key, value in request.account.items() if key not in account_hold.SERVER_KEYS}
+            if "notes" in changes:
+                changes["notes"] = library.clean_notes(changes["notes"])
             existing["account"] = {**existing.get("account", {}), **changes}
         if request.resources is not None:
             existing["resources"] = _validated_resources(request.resources.model_dump())
@@ -517,6 +522,13 @@ def update_profile(profile_id: str, request: ProfileUpdateRequest):
         atomic_write_json(config_path, existing)
         if phone_details_changed:
             android_ownership.try_sync_details(profile_id)
+        account = existing.get("account") or {}
+        if account.get("facebook_uid") and account.get("notes", "") != (original.get("account") or {}).get("notes", ""):
+            # The note is about the Facebook identity: its backups and its next account keep it.
+            try:
+                save_identity_notes(account["facebook_uid"], account.get("notes"), except_profile=profile_id)
+            except Exception:  # the account's own note is saved; the identity's catches up on the next save
+                logger.exception("Could not keep the note on identity %s", account["facebook_uid"])
         return existing
     except Exception as exc:
         release_proxy(profile_id)

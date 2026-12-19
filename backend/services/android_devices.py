@@ -165,13 +165,49 @@ def _update_account(profile_id: str, change, *, binding: tuple[str, int, int] | 
 
 
 def set_facebook_uid(profile_id: str, uid: str, *, binding: tuple[str, int, int] | None = None) -> bool:
-    """Records which Facebook identity the account is. Only ever set once: an account is one identity."""
+    """Records which Facebook identity the account is. Only ever set once: an account is one identity.
+    The note kept about the identity fills an account with none; an account's own note becomes the
+    identity's when it has none yet."""
+    from backend.modules.phone_manager import library  # imports nothing of this app
+    remembered = library.identity_notes(uid)
+    own_notes = ""
+
     def change(config):
+        nonlocal own_notes
         account = config.setdefault("account", {})
         if account.get("facebook_uid"):
             return False
         account["facebook_uid"] = uid
-    return _update_account(profile_id, change, binding=binding)
+        own_notes = (account.get("notes") or "").strip()
+        if not own_notes and remembered:
+            account["notes"] = remembered
+    if not _update_account(profile_id, change, binding=binding):
+        return False
+    library.set_identity_notes(uid, own_notes, only_if_empty=True)
+    return True
+
+
+def save_identity_notes(uid: str, notes: str | None, *, except_profile: str | None = None) -> list[str]:
+    """Keeps the note about a Facebook identity, on the identity and on every account that is it
+    (PC or phone, unlinked ones too). Returns the accounts whose note changed."""
+    from backend.modules.phone_manager import library  # imports nothing of this app
+    notes = library.clean_notes(notes)
+    library.set_identity_notes(uid, notes)
+    changed: list[str] = []
+    for folder in sorted(PROFILES_DIR.iterdir()) if PROFILES_DIR.exists() else []:
+        if folder.name == except_profile:
+            continue
+
+        def change(config):
+            account = config.get("account") or {}
+            if account.get("facebook_uid") != uid or (account.get("notes") or "") == notes:
+                return False
+            account["notes"] = notes
+            config["account"] = account
+            config["updated_at"] = utc_now()
+        if _update_account(folder.name, change):
+            changed.append(folder.name)
+    return changed
 
 
 def fill_facebook_name(profile_id: str, name: str | None, *, binding: tuple[str, int, int] | None = None) -> bool:
@@ -793,7 +829,8 @@ def set_timezone(serial: str, zone: str, client: AdbClient | None = None) -> dic
 phone_reservations.use_identity(canonical_serial)
 
 JOB_ACTIVITY = {"post": "posting", "warming": "warming up", "comment": "commenting", "setup": "getting ready",
-                "page_info": "filling Page info", "maintenance": "under maintenance"}
+                "page_info": "filling Page info", "email": "updating email", "page_create": "creating a Page",
+                "maintenance": "under maintenance"}
 
 
 class PhoneBusy(AdbError):
@@ -1363,7 +1400,10 @@ def import_user(serial: str, user_id: int, name: str = "", group: str = "", prox
             profile = _android_profile(profile_id, name or facebook_name or user.get("name") or f"User {user_id}",
                                        group.strip(), serial, user, proxy)
             if uid:
+                from backend.modules.phone_manager import library  # imports nothing of this app
                 profile.setdefault("account", {})["facebook_uid"] = uid
+                # A new account for a known identity starts with the note kept about it.
+                profile["account"]["notes"] = library.identity_notes(uid)
             if shared_with:
                 profile.setdefault("account", {})["shares_identity_with"] = shared_with
             if stand_in:

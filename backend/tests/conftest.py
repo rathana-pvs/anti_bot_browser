@@ -51,3 +51,14 @@ def reset_gemini_key_pool():
     POOL.state.clear()
     yield
     POOL.state.clear()
+
+
+@pytest.fixture(autouse=True)
+def isolated_phone_manager_library(tmp_path):
+    """Account notes are kept on the identity in Phone Manager's library; each test gets its own,
+    never this PC's."""
+    from backend.modules.phone_manager import library
+    original = library.LIBRARY_DIR
+    library.reset_for_tests(tmp_path / "phone_manager_library")
+    yield
+    library.reset_for_tests(original)

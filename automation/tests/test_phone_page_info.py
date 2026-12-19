@@ -68,3 +68,130 @@ def test_the_city_result_allows_a_shorter_or_longer_name_in_the_same_state():
     results = lines("Springfield Gardens, New York", "Springfield, Illinois")
     assert city_result(results, "Springfield", "Illinois").text == "Springfield, Illinois"
     assert city_result(lines("Chicago, Illinois"), "Evansville", "Indiana") is None
+
+
+def test_a_page_without_edit_profile_tries_each_top_bar_pencil_height():
+    """New Pages run the cover up under the status bar, so the pencil sits higher: a tap at the old height
+    lands on the cover (its sheet is closed) and the next try takes the higher pencil."""
+    import asyncio
+
+    from phone.page_info import COVER_SHEET, EDIT_TITLE, PageEditor
+    from phone.screen import Line
+
+    class Device:
+        width, height = 1080, 2274
+
+        def __init__(self):
+            self.taps, self.keys = [], []
+
+        def pt(self, x, y):
+            return x, y
+
+        async def read(self):
+            return [Line("Amber Ridge Gazette", (540, 920)), Line("0 followers · 0 following", (540, 1051))]
+
+        async def tap(self, point):
+            self.taps.append(point)
+
+        async def key(self, code):
+            self.keys.append(code)
+
+        async def settle(self, **_):
+            return None
+
+    answers = iter([COVER_SHEET[0], EDIT_TITLE])
+
+    class Flows:
+        def __init__(self):
+            self.device = Device()
+
+        log = staticmethod(lambda **_: None)
+
+        async def discard_until_feed(self):
+            return None
+
+        async def open_profile(self):
+            return None
+
+        async def profile_to_top(self):
+            return None
+
+        async def scroll(self, *_args, **_kw):
+            return None
+
+        async def wait_for(self, *_args, **_kw):
+            return next(answers), None, []
+
+    flows = Flows()
+    asyncio.run(PageEditor(flows).open())
+    assert flows.device.taps == [(800, 206), (800, 137)] and len(flows.device.keys) == 1
+
+
+def test_with_no_result_naming_the_city_the_top_result_is_taken():
+    from phone.page_info import city_result, first_result
+    from phone.screen import Line
+    results = [Line("Washington Mall, Washington D.C.", (300, 800)), Line("United States", (300, 640)),
+               Line("Washington D.C., Washington D.C.", (300, 600)), Line("Added by 212.9K others", (300, 680))]
+    assert city_result(results, "Washington", "District of Columbia") is None
+    assert first_result(results).text == "Washington D.C., Washington D.C."
+    assert first_result([Line("United States", (300, 640))]) is None
+
+
+class _ScrollingPage:
+    """Edit Page as a tall list behind a 2274-px screen: its title bar always on top, rows moved by swipes."""
+
+    def __init__(self, rows, offset=0):
+        self.rows, self.offset, self.swipes = rows, offset, []
+        self.end = max(y for _, y in rows) - 1800
+        self.width, self.height = 1080, 2274
+
+    def pt(self, x, y):
+        return x, y
+
+    async def read(self):
+        from phone.page_info import EDIT_TITLE
+        from phone.screen import Line
+        shown = [Line(text, (300.0, y - self.offset)) for text, y in self.rows if 200 < y - self.offset < 2200]
+        return [Line(EDIT_TITLE, (540.0, 160.0))] + shown
+
+    async def settle(self, **_):
+        return None
+
+
+def _editor(page):
+    from phone.page_info import PageEditor
+
+    class Flows:
+        device = page
+        log = staticmethod(lambda **_: None)
+
+        async def scroll(self, start, end, duration=0.0):
+            page.swipes.append("up" if end[1] > start[1] else "down")
+            page.offset = min(max(page.offset - (end[1] - start[1]), 0), page.end)
+
+    return PageEditor(Flows())
+
+
+ROWS = [("Intro", 1100), ("About you", 1300)] + [(f"Row {i}", 1500 + 150 * i) for i in range(30)] + \
+       [("Email", 3200), ("Phone number", 3700), ("Address", 4300)]
+
+
+def test_the_next_field_is_found_below_without_going_back_to_the_top():
+    import asyncio
+    page = _ScrollingPage(ROWS, offset=1500)          # left mid-page by the last save, Email in view
+    label, _ = asyncio.run(_editor(page).find_row("Phone number"))
+    assert label.text == "Phone number" and "up" not in page.swipes
+
+
+def test_a_field_above_is_found_from_the_top_after_the_end():
+    import asyncio
+    page = _ScrollingPage(ROWS, offset=2500)          # at the end of Edit Page
+    label, _ = asyncio.run(_editor(page).find_row("About you"))
+    assert label.text == "About you" and "up" in page.swipes
+
+
+def test_a_label_missing_from_a_search_begun_at_the_top_is_not_searched_again():
+    import asyncio
+    page = _ScrollingPage(ROWS, offset=0)
+    assert asyncio.run(_editor(page).find_row("Websites, blogs, portfolios")) is None
+    assert "up" not in page.swipes

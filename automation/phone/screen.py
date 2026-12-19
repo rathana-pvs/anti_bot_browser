@@ -286,9 +286,33 @@ def checkpoint(lines: list[Line]) -> bool:
         "We need to confirm", "account is restricted"))
 
 
+# A location prompt: Android's own permission dialog or Facebook's request to turn location on.
+LOCATION_PROMPTS = ("access this device's location", "access your location", "use your location",
+                    "use this device's location", "location services", "location access", "turn on location",
+                    "location is off", "location permission", "precise location", "location history",
+                    "background location", "share your location")
+# Its refusing buttons, matched as the whole line. Never anything that allows or turns location on.
+LOCATION_DENY = ("Don't allow", "Deny", "Not now", "No thanks", "Cancel", "Skip", "Not Now", "Maybe later")
+
+
+def location_prompt(lines: list[Line]) -> tuple[str, str, Point | None] | None:
+    """A location prompt is always refused: its Don't allow (or Not now, Cancel...) is tapped, or Back when
+    no such button reads, which Android and Facebook both take as a refusal."""
+    if not any(match(lines, phrase) for phrase in LOCATION_PROMPTS):
+        return None
+    for wanted in LOCATION_DENY:
+        point = match(lines, wanted, whole=True)
+        if point:
+            return "location prompt", "tap", point
+    return "location prompt", "back", None
+
+
 def interruption(lines: list[Line]) -> tuple[str, str, Point | None] | None:
     """A known pop-up and how to close it: (kind, "tap" or "back", point). Permission prompts are
     answered the privacy-preserving way."""
+    location = location_prompt(lines)
+    if location:
+        return location
     for wanted in ("Don't allow", "Don’t allow"):
         point = match(lines, wanted)
         if point and (match(lines, "Allow Facebook") or match(lines, "notifications")):

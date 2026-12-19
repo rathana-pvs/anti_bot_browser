@@ -425,6 +425,21 @@ async def import_identities(request: Request, collection: str | None = None) -> 
                 identity_import.upload_lock.release()
 
 
+class IdentityNotesRequest(BaseModel):
+    notes: str = Field(max_length=library.MAX_NOTES)
+
+
+@router.put("/identities/{uid}/notes")
+def set_identity_notes(uid: str, request: IdentityNotesRequest) -> dict:
+    """Keeps a note about a Facebook identity: shown on its backups and copied to every account that
+    is it, and to the next account made for it."""
+    if not identities.UID_RE.fullmatch(uid):
+        raise HTTPException(status_code=400, detail="Not a Facebook UID.")
+    notes = library.clean_notes(request.notes)
+    accounts = android_devices.save_identity_notes(uid, notes)
+    return {"uid": uid, "notes": notes, "accounts": accounts}
+
+
 @router.get("/identities/{uid}/credentials")
 def identity_credentials(uid: str) -> dict:
     """One identity's saved password and 2FA secret, for the desktop's reveal action."""

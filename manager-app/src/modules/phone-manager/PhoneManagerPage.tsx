@@ -1,7 +1,7 @@
 import { DragEvent, ReactNode, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { phoneOptions } from '../../utils/phoneOptions';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
-import { AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, CircleCheck, Clock, Copy, FileDown, History, Monitor, Download, Eraser, Loader2, Eye, Folder, FolderOpen, FolderPlus, Inbox, Layers, Lock, Pencil, RefreshCw, ScanSearch, Smartphone, Square, Trash2, Upload, Usb, UserRound, Wifi, X } from 'lucide-react';
+import { AlertTriangle, Archive, ArchiveRestore, StickyNote, ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, CircleCheck, Clock, Copy, FileDown, History, Monitor, Download, Eraser, Loader2, Eye, Folder, FolderOpen, FolderPlus, Inbox, Layers, Lock, Pencil, RefreshCw, ScanSearch, Smartphone, Square, Trash2, Upload, Usb, UserRound, Wifi, X } from 'lucide-react';
 import { AndroidDevice, DeviceListResponse } from '../../types/device';
 import { RunningUsers, fetchDevices, fetchRunningUsers, scanDevice, stopAllUsers } from '../../services/devices';
 import {
@@ -27,6 +27,7 @@ import { PixelImagesSection } from './PixelImagesSection';
 import { PhoneLiveView } from '../../components/devices/PhoneLiveView';
 import { CopyUid } from '../../components/CopyUid';
 import { CredentialsDialog } from './CredentialsDialog';
+import { IdentityNoteDialog } from './IdentityNoteDialog';
 import { pickFolder } from '../../services/pageInfo';
 import { ScrollParentContext, useWindowedRows } from './useWindowedRows';
 
@@ -42,7 +43,7 @@ const SECTIONS = [
 
 const ACTIVITY: Record<string, string> = {
   post: 'Posting', warming: 'Warming up', comment: 'Commenting', setup: 'Getting ready',
-  page_info: 'Filling Page info', maintenance: 'Maintenance',
+  page_info: 'Filling Page info', email: 'Updating email', page_create: 'Creating a Page', maintenance: 'Maintenance',
 };
 
 const SOURCE: Record<RecordedIdentity['source'], string> = {
@@ -1233,6 +1234,14 @@ function OwnBackups({ onRestore, phones, visible }: {
     try { localStorage.setItem(FOLDER_KEY, view); } catch { /* kept for this session */ }
   };
   const [moving, setMoving] = useState(false);
+  // The identity whose note is being edited from a backup row.
+  const [noting, setNoting] = useState<{ uid: string; name: string | null; notes: string } | null>(null);
+  const onEditNote = useCallback((backup: OwnBackup) => {
+    if (backup.identity_uid) setNoting({ uid: backup.identity_uid, name: backup.identity_name ?? backup.profile_name,
+      notes: backup.identity_notes ?? '' });
+  }, []);
+  const noteSaved = useCallback((uid: string, notes: string) => setBackups(previous => previous && previous.map(backup =>
+    backup.identity_uid === uid ? { ...backup, identity_notes: notes } : backup)), []);
   // The phone a "Restore selected" run is on, and how far it has got.
   const [run, setRun] = useState<{ serial: string; status: RestoreManyStatus } | null>(null);
   // Restore jobs, newest first: each backup shows its running or last restore.
@@ -1381,7 +1390,7 @@ function OwnBackups({ onRestore, phones, visible }: {
     const needle = query.trim().toLowerCase();
     return all.filter(backup => inView(backup) && (fromPhone === 'all' || backup.phone === fromPhone)
       && (!needle || [backup.filename, backup.identity_uid, backup.identity_name, backup.profile_name, backup.phone_label,
-        backup.user_name, backup.collection, backup.in_use?.account?.name, backup.in_use?.where]
+        backup.user_name, backup.collection, backup.in_use?.account?.name, backup.in_use?.where, backup.identity_notes]
         .some(value => value?.toLowerCase().includes(needle))));
   }, [all, query, fromPhone, inView]);
   // The row limit only shortens the table: "Select all … matching" can still reach the backups past it.
@@ -1575,7 +1584,7 @@ function OwnBackups({ onRestore, phones, visible }: {
     <div className="min-w-0 flex-1 space-y-2">
     {all.length > 0 && <div className="flex flex-wrap items-center gap-2">
       <div className="relative min-w-48 max-w-sm flex-1"><Input value={search} onChange={event => setSearch(event.target.value)}
-        className={search ? 'pr-8' : undefined} placeholder="Search by file, name, UID, phone or account" aria-label="Search Phone Manager backups" />
+        className={search ? 'pr-8' : undefined} placeholder="Search by file, name, UID, phone, account or note" aria-label="Search Phone Manager backups" />
         {search && <button type="button" onClick={() => setSearch('')} title="Clear the search" aria-label="Clear the search"
           className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100">
           <X className="h-3.5 w-3.5" /></button>}</div>
@@ -1614,7 +1623,7 @@ function OwnBackups({ onRestore, phones, visible }: {
           {rows.padTop > 0 && <tr aria-hidden="true"><td colSpan={8} style={{ height: rows.padTop, padding: 0 }} /></tr>}
           {shown.slice(rows.start, rows.end).map((backup, offset) => <BackupRow key={backup.id} backup={backup}
             index={rows.start + offset} checked={selected.has(backup.id)} activity={activities.get(backup.id) ?? null}
-            onToggle={toggle} onRestore={onRestore} onDragStart={onDragRow} rowRef={rows.measure(backup.id)} />)}
+            onToggle={toggle} onRestore={onRestore} onDragStart={onDragRow} onEditNote={onEditNote} rowRef={rows.measure(backup.id)} />)}
           {rows.padBottom > 0 && <tr aria-hidden="true"><td colSpan={8} style={{ height: rows.padBottom, padding: 0 }} /></tr>}
         </tbody>
       </table>
@@ -1625,6 +1634,7 @@ function OwnBackups({ onRestore, phones, visible }: {
           ? 'This folder is empty. Check backups and use “Move to folder”, or drag rows onto it.' : 'No backups here.'}</p>}
     </div>
     </div>
+    {noting && <IdentityNoteDialog identity={noting} onClose={() => setNoting(null)} onSaved={noteSaved} />}
     {restoringMany && <RestoreManyDialog backups={chosenBackups} phones={phones}
       onClose={() => setRestoringMany(false)}
       onStarted={(serial, status) => { setRestoringMany(false); setSelected(new Set()); setRun({ serial, status }); }} />}
@@ -1633,10 +1643,10 @@ function OwnBackups({ onRestore, phones, visible }: {
 
 /** How far an export has got: files and bytes copied, the file being copied, and how it ended. */
 /** One row of the backups table; drawn again only when its own backup, check or restore changes. */
-const BackupRow = memo(function BackupRow({ backup, index, checked, activity, onToggle, onRestore, onDragStart, rowRef }: {
+const BackupRow = memo(function BackupRow({ backup, index, checked, activity, onToggle, onRestore, onDragStart, onEditNote, rowRef }: {
   backup: OwnBackup; index: number; checked: boolean; activity: Activity | null;
   onToggle: (id: string, on: boolean, shiftKey: boolean) => void; onRestore: (choice: RestoreChoice) => void;
-  onDragStart: (id: string, event: DragEvent) => void;
+  onDragStart: (id: string, event: DragEvent) => void; onEditNote: (backup: OwnBackup) => void;
   rowRef: (element: HTMLElement | null) => void;
 }) {
   return <tr ref={rowRef} className="border-t border-zinc-800/70 align-top" draggable
@@ -1662,6 +1672,14 @@ const BackupRow = memo(function BackupRow({ backup, index, checked, activity, on
             <td className="px-3 py-2.5 text-zinc-400">
               {backup.profile_name ?? backup.identity_name
                 ?? (backup.identity_uid ? `UID ${backup.identity_uid}` : <span className="text-zinc-500">No account set up</span>)}
+              {backup.identity_uid && (backup.identity_notes
+                ? <button type="button" onClick={() => onEditNote(backup)} title={`${backup.identity_notes}\n\nClick to edit the note`}
+                  className="mt-1 flex max-w-64 items-start gap-1 rounded text-left text-[11px] text-amber-200/90 hover:text-amber-100">
+                  <StickyNote className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="line-clamp-2 whitespace-pre-wrap break-words">{backup.identity_notes}</span></button>
+                : <button type="button" onClick={() => onEditNote(backup)} title="Write a note about this account"
+                  className="mt-1 flex items-center gap-1 rounded text-[11px] text-zinc-600 hover:text-zinc-300">
+                  <StickyNote className="h-3 w-3" aria-hidden="true" />Add note</button>)}
             </td>
             <td className="px-3 py-2.5" title="Who uses this backup's Facebook identity now">
               {backup.in_use?.account ? <>
@@ -1680,7 +1698,7 @@ const BackupRow = memo(function BackupRow({ backup, index, checked, activity, on
           </tr>;
 }, (previous, next) => previous.backup === next.backup && previous.index === next.index && previous.checked === next.checked
   && sameActivity(previous.activity, next.activity) && previous.onToggle === next.onToggle && previous.onRestore === next.onRestore
-  && previous.onDragStart === next.onDragStart);
+  && previous.onDragStart === next.onDragStart && previous.onEditNote === next.onEditNote);
 
 /** One entry of the backup folder list; takes dragged backup rows when it has `onDrop`. */
 function FolderItem({ icon, name, hint, count, active, onSelect, onDrop, onRename, onDelete }: {
@@ -2473,6 +2491,9 @@ function IdentitiesSection({ active }: { active: boolean }) {
   const [filter, setFilter] = useState<IdentityFilter>('in_use');
   const [limit, setLimit] = useState('100');
   const [revealing, setRevealing] = useState<Identity | null>(null);
+  const [noting, setNoting] = useState<Identity | null>(null);
+  const noteSaved = useCallback((uid: string, notes: string) => setRows(previous => previous && previous.map(row =>
+    row.uid === uid ? { ...row, notes } : row)), []);
   const [importJob, setImportJob] = useState<MaintenanceJob | null>(null);
   const [uploading, setUploading] = useState(false);
   const [importError, setImportError] = useState('');
@@ -2526,7 +2547,7 @@ function IdentitiesSection({ active }: { active: boolean }) {
   const matching = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const test = IDENTITY_FILTERS.find(item => item.value === filter)!.test;
-    return (rows ?? []).filter(row => test(row) && (!needle || [row.uid, row.name, ...row.accounts.map(account => account.name)]
+    return (rows ?? []).filter(row => test(row) && (!needle || [row.uid, row.name, row.notes, ...row.accounts.map(account => account.name)]
       .some(value => value?.toLowerCase().includes(needle))));
   }, [rows, query, filter]);
   const shown = useMemo(() => limitRows(matching, limit), [matching, limit]);
@@ -2567,34 +2588,43 @@ function IdentitiesSection({ active }: { active: boolean }) {
       <table className="w-full min-w-[48rem] text-left text-xs">
         <thead className="bg-zinc-900 text-[11px] text-zinc-500">
           <tr><th className="w-10 px-2 py-2 text-right font-medium">#</th>
-            <th className="px-3 py-2 font-medium">Name</th><th className="px-3 py-2 font-medium">UID</th>
-            <th className="px-3 py-2 font-medium">Account</th>
+            <th className="px-3 py-2 font-medium">Name</th><th className="px-3 py-2 font-medium">UID</th><th className="px-3 py-2 font-medium">Email</th>
+            <th className="px-3 py-2 font-medium">Account</th><th className="px-3 py-2 font-medium">Note</th>
             <th className="px-3 py-2 font-medium">Last seen on</th><th className="px-3 py-2 font-medium">Backups</th>
             <th className="px-3 py-2 font-medium">Saved login</th></tr>
         </thead>
         <tbody ref={windowRows.bodyRef}>
-          {windowRows.padTop > 0 && <tr aria-hidden="true"><td colSpan={7} style={{ height: windowRows.padTop, padding: 0 }} /></tr>}
+          {windowRows.padTop > 0 && <tr aria-hidden="true"><td colSpan={9} style={{ height: windowRows.padTop, padding: 0 }} /></tr>}
           {shown.slice(windowRows.start, windowRows.end).map((row, offset) => <IdentityRow key={row.uid} row={row}
-            index={windowRows.start + offset} onReveal={setRevealing} rowRef={windowRows.measure(row.uid)} />)}
-          {windowRows.padBottom > 0 && <tr aria-hidden="true"><td colSpan={7} style={{ height: windowRows.padBottom, padding: 0 }} /></tr>}
+            index={windowRows.start + offset} onReveal={setRevealing} onEditNote={setNoting} rowRef={windowRows.measure(row.uid)} />)}
+          {windowRows.padBottom > 0 && <tr aria-hidden="true"><td colSpan={9} style={{ height: windowRows.padBottom, padding: 0 }} /></tr>}
         </tbody>
       </table>
     </div>}
     {revealing && <CredentialsDialog identity={revealing} onClose={() => setRevealing(null)} />}
+    {noting && <IdentityNoteDialog identity={noting} onClose={() => setNoting(null)} onSaved={noteSaved} />}
   </div>;
 }
 
 /** One row of the identities table; drawn again only when its own identity changes. */
-const IdentityRow = memo(function IdentityRow({ row, index, onReveal, rowRef }: {
-  row: Identity; index: number; onReveal: (row: Identity) => void; rowRef: (element: HTMLElement | null) => void;
+const IdentityRow = memo(function IdentityRow({ row, index, onReveal, onEditNote, rowRef }: {
+  row: Identity; index: number; onReveal: (row: Identity) => void; onEditNote: (row: Identity) => void;
+  rowRef: (element: HTMLElement | null) => void;
 }) {
   return <tr ref={rowRef} className="whitespace-nowrap border-t border-zinc-800/70 align-middle">
     <td className="px-2 py-1 text-right font-mono text-[11px] text-zinc-500">{index + 1}</td>
     <td className="px-3 py-1 font-medium text-zinc-100">{row.name ?? 'Name unknown'}</td>
     <td className="px-3 py-1"><CopyUid uid={row.uid} bare /></td>
+    <td className="max-w-64 truncate px-3 py-1 text-zinc-400" title={row.email || undefined}>
+      {row.email || <span className="text-zinc-600">—</span>}</td>
     <td className="px-3 py-1 text-zinc-400">
       {row.accounts.length === 0 ? <span className="text-zinc-500">No account</span>
         : row.accounts.map(account => <p key={account.profile_id}>{account.name}{account.detached ? ' · unlinked' : ''}</p>)}
+    </td>
+    <td className="px-3 py-1">
+      <button type="button" onClick={() => onEditNote(row)} title={row.notes ? `${row.notes}\n\nClick to edit the note` : 'Write a note about this account'}
+        className={`flex max-w-56 items-center gap-1 rounded text-left ${row.notes ? 'text-amber-200/90 hover:text-amber-100' : 'text-zinc-600 hover:text-zinc-300'}`}>
+        <StickyNote className="h-3 w-3 shrink-0" aria-hidden="true" /><span className="truncate">{row.notes || 'Add note'}</span></button>
     </td>
     <td className="px-3 py-1 text-zinc-400">
       {row.on_users.length === 0 ? <span className="text-zinc-500">Not on a phone</span>

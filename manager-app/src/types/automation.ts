@@ -13,6 +13,10 @@ export interface WarmingOptions {
   auto?: boolean;
   /** Fill Page info: the Page's empty About fields and photos, not a warm-up. */
   page_info?: boolean;
+  /** Update email: add and confirm a new email in Accounts Center, not a warm-up. */
+  add_email?: boolean;
+  /** Create Page: make a new Facebook Page on a phone account and switch into it, not a warm-up. */
+  create_page?: boolean;
 }
 
 export interface AutomationLog {

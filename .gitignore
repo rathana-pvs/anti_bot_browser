@@ -32,6 +32,10 @@ profiles/*/element_cache.json
 profiles/*/config.json
 profiles/*/config.json.v*.bak
 profiles/shared_media/
+profiles/*/facebook_login.json
+profiles/*/email_update.json
+profiles/*/.email_update_run_*.json
+data/email_mailbox.json
 data/shared_media/
 data/posting_queue*.json
 proxies/proxy_pool.json
