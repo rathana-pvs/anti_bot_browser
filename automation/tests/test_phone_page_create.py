@@ -174,3 +174,157 @@ def test_only_a_blue_create_button_counts_as_enabled():
     assert button_enabled(image, 1106)
     assert not button_enabled(image, 1165)
     assert not button_enabled(image, 600)          # white page
+
+
+# --- an account acting as a Page, and a menu that closes or is covered (screens from real runs) ----------
+
+PAGE_MODE_PAGES = screen("< Pages", "Invites", "Followed Pages", "Suggested Pages", "Manchester City",
+                         "Discover Kizilsu", top=190)
+
+
+def test_the_pages_screen_of_an_account_acting_as_a_page_has_no_create():
+    from phone.page_create import pages_screen_as_page
+    assert pages_screen_as_page(PAGE_MODE_PAGES)
+    assert pages_screen_as_page(screen("< Pages", "Q", "Invites", "Followed Pages", "Suggested Pages",
+                                       "You don't have any suggested Pages."))
+    assert not pages_screen_as_page(screen("< Pages", "Create", "Invites", "Followed Pages", "Your Pages"))
+
+
+def test_the_menu_names_the_page_in_use_not_its_badge_or_create():
+    from phone.page_create import menu_profile_name
+    menu = [Line("8:44", (100.0, 64.0)), Line("Local Report", (328.0, 261.0)), Line("9+", (722.0, 228.0)),
+            Line("Your shortcuts", (160.0, 405.0))]
+    assert menu_profile_name(menu, 180, 340, 150, 782) == "Local Report"
+    person = [Line("Alberta Kathleen", (368.0, 261.0)), Line("Create Facebook Page", (416.0, 419.0))]
+    assert menu_profile_name(person, 180, 340, 150, 782) == "Alberta Kathleen"
+    assert menu_profile_name([Line("V", (840.0, 261.0))], 180, 340, 150, 782) == ""
+
+
+def test_the_feed_is_told_apart_from_the_open_menu():
+    from phone.page_create import menu_closed
+    assert menu_closed(screen("facebook", "What's on your mind?", "Create story"))
+    # The open menu: the feed's ☰ and first letters show at its right edge, never the logo with the composer.
+    assert not menu_closed(screen("Alberta Kathleen", "Create Facebook Page", "Friends (0 online)", "See more", "Albe"))
+
+
+class ScriptedDev(Device):
+    """A phone whose screens change as it is tapped: `script` maps the number of taps made to the screen."""
+
+    def __init__(self, script):
+        super().__init__()
+        self.script, self.taps, self.clock = script, [], 0.0
+
+    def now(self):
+        self.clock += 0.5
+        return self.clock
+
+    def pt(self, x, y):
+        return x, y
+
+    async def read(self):
+        return self.script[min(len(self.taps), len(self.script) - 1)]
+
+    async def tap(self, point):
+        self.taps.append(point)
+
+    async def settle(self, **_):
+        return None
+
+    async def sleep(self, _):
+        return None
+
+
+def scripted_creator(dev, monkeypatch, menus):
+    from phone import screen as screen_module
+    log = []
+
+    class Flows:
+        device = dev
+
+        def __init__(self):
+            self.log = lambda **event: log.append(event)
+
+        async def close_interruption(self, lines):
+            found = screen_module.interruption(lines)
+            if found and found[1] == "tap":
+                await dev.tap(found[2])
+                return True
+            return False
+
+        async def scroll(self, *_args, **_kw):
+            return None
+
+        async def wait_for(self, step, any_of, **_kw):
+            lines = await dev.read()
+            for wanted in any_of:
+                line = next((line for line in lines if line.text.strip() == wanted), None)
+                if line:
+                    return wanted, line.point, lines
+            raise StepFailed(f"{step}: none of {any_of}")
+
+    creator = PageCreator(Flows(), {"name": "XRT Globe", "category": "News & media website"})
+    opened = []
+
+    async def open_menu(self):
+        opened.append(len(dev.taps))
+        return await dev.read()
+
+    monkeypatch.setattr(PageCreator, "open_menu", open_menu)
+    return creator, opened, log
+
+
+def test_a_location_prompt_over_the_menu_is_skipped_and_the_search_goes_on(monkeypatch):
+    prompt = screen("Skip", "To use Location Services, allow", "Facebook to access your location", "Continue", top=200)
+    menu = screen("Erika Edith", "Create Facebook Page", "Pages", "Help and support", top=260)
+    pages = screen("< Pages", "Create", "Invites", "Followed Pages", top=190)
+    dev = ScriptedDev([prompt, menu, pages])
+    creator, _, _ = scripted_creator(dev, monkeypatch, None)
+    assert asyncio.run(creator.open_pages()) == "pages"
+    assert dev.taps == [(300.0, 200.0), (300.0, 460.0)]     # Skip, then Pages
+
+
+def test_a_menu_that_closes_on_see_more_is_reopened_then_create_facebook_page_is_used(monkeypatch):
+    menu = screen("Alberta Kathleen", "Create Facebook Page", "Friends (0 online)", "See more", "Help and support", top=260)
+    feed = screen("facebook", "What's on your mind?", "Create story", top=190)
+    name = screen("Page name", "Next", top=400)
+    # See more (tap 1) closes the menu; reopened, See more (tap 2) closes it again; Create Facebook Page (tap 3).
+    dev = ScriptedDev([menu, feed, feed, name])
+
+    async def open_menu(self):
+        # After a close the menu is opened again: the screen goes back to it until the next tap.
+        dev.script[len(dev.taps)] = menu
+        return menu
+
+    creator, _, log = scripted_creator(dev, monkeypatch, None)
+    monkeypatch.setattr(PageCreator, "open_menu", open_menu)
+    assert asyncio.run(creator.open_pages()) == "create"
+    assert dev.taps[-1] == (300.0, 360.0)                    # Create Facebook Page
+    assert any(event.get("note", "").startswith("closed while searched") for event in log)
+
+
+def test_an_account_acting_as_a_page_is_skipped_with_the_page_named(monkeypatch):
+    menu = [Line("Local Report", (328.0, 261.0)), Line("Your shortcuts", (160.0, 405.0)), Line("Pages", (160.0, 900.0))]
+    dev = ScriptedDev([menu, PAGE_MODE_PAGES])
+    creator, _, _ = scripted_creator(dev, monkeypatch, None)
+    from phone.page_create import ActingAsPage
+    with pytest.raises(ActingAsPage) as raised:
+        asyncio.run(creator.open_pages())
+    assert raised.value.page_name == "Local Report" and "Local Report" in str(raised.value)
+
+
+def test_a_run_on_an_account_acting_as_a_page_ends_skipped_with_nothing_made(monkeypatch):
+    from phone.page_create import ActingAsPage
+
+    async def run(self):
+        raise ActingAsPage("Local Report")
+
+    async def nothing(self):
+        return None
+
+    monkeypatch.setattr(PageCreator, "run", run)
+    monkeypatch.setattr(PageCreator, "leave", nothing)
+    from phone import flows
+    monkeypatch.setattr(flows.Flows, "open_feed", nothing)
+    result = asyncio.run(run_page_create(Device(), {"name": "Lens", "category": "Food"}, lambda **_: None))
+    assert result["status"] == "skipped" and result["page"] == "already_page" and result["create_tapped"] is False
+    assert result["using_page"] == "Local Report"

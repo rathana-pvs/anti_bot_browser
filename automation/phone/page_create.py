@@ -46,6 +46,13 @@ NAME_ROW_ABOVE_CREATE = 156
 SEE_MORE = ["See more", "See all"]
 PAGES_LABEL = re.compile(r"Pages\W{0,2}(\d{1,2}\+?)?")  # "Pages", "Pages 3", "Pages · 9+"
 PAGES_SCREEN = ["Create", "+ Create", "Create new Page", "Create a Page", "Create Page", "Your Pages", "Discover"]
+# The Pages screen of an account acting as a Page: these chips, and no Create.
+PAGE_MODE_CHIPS = ["Invites", "Followed Pages"]
+PAGE_MODE_WAIT_S = 4
+MENU_POPUPS = 3             # pop-ups closed over the menu (a location prompt) before it is searched as it is
+MENU_REOPENS = 1            # the menu closed while it was searched (a tap on See more can close it)
+MENU_NAME_ROW_PX = (180, 340)   # 1080-wide px: where the menu's top card shows the profile in use
+MENU_NAME_LEFT_PX = 150
 CREATE = ["Create new Page", "Create a Page", "Create Page", "+ Create", "Create"]
 GET_STARTED = ["Get started", "Get Started", "Continue"]
 NAME_SCREEN = ["Page name", "Name your Page", "What's the name of your Page?", "Add a name", "Name"]
@@ -109,6 +116,35 @@ def menu_target(lines: list[Line], top: float, bottom: float, see_more: bool = T
     return "", None
 
 
+class ActingAsPage(StepFailed):
+    """The account is switched into one of its Pages: Facebook offers no Create there. Nothing was made."""
+
+    def __init__(self, page_name: str = ""):
+        self.page_name = page_name
+        using = f"the Page {page_name!r}" if page_name else "one of its Pages"
+        super().__init__(f"This account is using {using} on the phone, so it already has a Page; "
+                         "no new Page was made.")
+
+
+def menu_closed(lines: list[Line]) -> bool:
+    """The feed shows instead of the menu: its logo and composer are only visible when the menu is shut."""
+    return match(lines, "facebook", exact=True) is not None and match(lines, "What's on your mind?") is not None
+
+
+def pages_screen_as_page(lines: list[Line]) -> bool:
+    """The Pages screen as a Page sees it: Invites and Followed Pages, and no way to create one."""
+    return (all(match(lines, chip, exact=True) for chip in PAGE_MODE_CHIPS)
+            and not any(match(lines, text, exact=True) for text in CREATE))
+
+
+def menu_profile_name(lines: list[Line], top: float, bottom: float, left: float, right: float) -> str:
+    """The profile in use, as the menu's top card names it, or "" when no line there reads as a name."""
+    row = sorted((line for line in lines if top < line.point[1] < bottom and left < line.point[0] < right
+                  and len(re.findall(r"[^\W\d_]", line.text)) >= 2 and not match([line], CREATE_IN_MENU)),
+                 key=lambda line: line.point[1])
+    return row[0].text.strip() if row else ""
+
+
 def category_suggestion(lines: list[Line], wanted: str, field_y: float | None, top: float, gap: float,
                         rows_px: float) -> Line | None:
     """The suggestion to tap once the category is typed. The field shows the typed text as well, and it
@@ -163,6 +199,7 @@ class PageCreator:
             raise StepFailed("the plan needs a Page name and a category")
         self.dry_run = dry_run
         self.create_tapped = False
+        self.menu_name = ""
 
     # --- small steps --------------------------------------------------------------------------
     async def tap_until(self, step: str, tap: list[str], then: list[str], timeout: float = STEP_WAIT_S,
@@ -251,43 +288,111 @@ class PageCreator:
                     raise
         raise StepFailed("menu did not open")
 
-    async def open_pages(self) -> None:
-        """The menu's Pages shortcut, behind See more when the shortcuts are folded.
+    def note_menu_name(self, lines: list[Line]) -> None:
+        """Keeps the name the menu's top card shows: the Page's own name when the account acts as one."""
+        dev = self.dev
+        name = menu_profile_name(lines, dev.pt(0, MENU_NAME_ROW_PX[0])[1], dev.pt(0, MENU_NAME_ROW_PX[1])[1],
+                                 dev.pt(MENU_NAME_LEFT_PX, 0)[0], dev.pt(SWITCHER_ARROW_X - 60, 0)[0])
+        if name:
+            self.menu_name = name
+
+    async def open_pages(self) -> str:
+        """The menu's Pages shortcut, behind See more when the shortcuts are folded. Returns ``"pages"``
+        once the Pages screen shows, or ``"create"`` when the menu's own Create Facebook Page was used
+        instead (no Pages shortcut was found) and the creation screens are open.
 
         One pass down the menu from its top looks for both: the first See more seen (the shortcuts')
         is tapped and the pass goes on, since a pass for Pages alone would scroll past See more and a
-        second pass would then start below it. Each screen of the menu is kept as evidence."""
-        dev = self.dev
-        await self.open_menu()
+        second pass would then start below it. A pop-up that covers the menu is closed, and a menu that
+        closed (a tap on See more can shut it) is opened again. Each screen of the menu is kept as evidence."""
+        dev, flows = self.dev, self.flows
+        lines = await self.open_menu()
+        self.note_menu_name(lines)
         opened_more = False
+        reopened = popups = 0
+        create_point: Point | None = None
         seen: list[str] = []
-        lines = await dev.read()
-        for screen_no in range(MENU_SCROLLS + 1):
+        screen_no = 0
+        while screen_no <= MENU_SCROLLS:
+            if popups < MENU_POPUPS and await flows.close_interruption(lines):
+                popups += 1
+                await dev.settle(timeout=2.0)
+                lines = await dev.read()
+                continue
+            if menu_closed(lines):
+                if reopened >= MENU_REOPENS:
+                    break
+                reopened += 1
+                self.log(event="page_create", step="menu", note="closed while searched; opening it again",
+                         screen_no=screen_no)
+                lines = await self.open_menu()
+                self.note_menu_name(lines)
+                opened_more = False
+                continue
             dev.snapshot(f"page_create_menu_{screen_no}")
             seen.extend(text for text in texts(lines, 40) if text not in seen)
+            create_point = create_point or match(lines, CREATE_IN_MENU)
             kind, point = menu_target(lines, dev.pt(0, 250)[1], dev.pt(0, 2150)[1], see_more=not opened_more)
             if kind == "pages":
                 self.log(event="page_create", step="pages", screen_no=screen_no)
                 await dev.tap(point)
-                await self.flows.wait_for("pages", PAGES_SCREEN, timeout=STEP_WAIT_S)
-                await dev.settle(timeout=2.0)
-                return
+                await self.wait_for_pages()
+                return "pages"
+            screen_no += 1
             if kind == "see_more":
-                self.log(event="page_create", step="see more", screen_no=screen_no)
+                self.log(event="page_create", step="see more", screen_no=screen_no - 1)
                 opened_more = True
                 await dev.tap(point)
                 await dev.settle(timeout=2.0)
                 lines = await dev.read()
                 continue
-            await self.flows.scroll(dev.pt(540, 1700), dev.pt(540, 900), duration=0.6)
+            await flows.scroll(dev.pt(540, 1700), dev.pt(540, 900), duration=0.6)
             await dev.settle(timeout=1.5)
             after = await dev.read()
             if same_screen(lines, after):
                 break
             lines = after
+        if create_point is not None and await self.create_from_menu():
+            return "create"
         dev.snapshot(f"fail_pages_shortcut_{int(time.time())}")
         where = "after See more" if opened_more else "and no See more"
         raise StepFailed(f"menu: no Pages shortcut {where}; the menu read {seen[:60]}")
+
+    async def wait_for_pages(self) -> None:
+        """Until the Pages screen shows. An account acting as a Page gets a Pages screen with no Create:
+        it ends the run as ActingAsPage, before anything is made."""
+        dev = self.dev
+        await self.flows.wait_for("pages", PAGES_SCREEN + PAGE_MODE_CHIPS, timeout=STEP_WAIT_S)
+        await dev.settle(timeout=2.0)
+        deadline = dev.now() + PAGE_MODE_WAIT_S
+        while True:
+            lines = await dev.read()
+            if not pages_screen_as_page(lines):
+                return
+            if dev.now() >= deadline:
+                dev.snapshot(f"page_create_acting_as_page_{int(time.time())}")
+                raise ActingAsPage(self.menu_name)
+            await dev.settle(timeout=1.0)
+
+    async def create_from_menu(self) -> bool:
+        """The menu's Create Facebook Page, under the person's name in its top card: it opens the same
+        creation screens as Pages → Create. True once they show (Create's name screen, its intro, or the
+        Pages screen's Create button)."""
+        dev = self.dev
+        lines = await self.open_menu()
+        point = match(lines, CREATE_IN_MENU)
+        if point is None:
+            self.log(event="page_create", step="create from menu", note="not in the menu", screen=texts(lines, 6))
+            return False
+        self.log(event="page_create", step="create from menu")
+        await dev.tap(point)
+        try:
+            await self.flows.wait_for("create from menu", NAME_SCREEN + GET_STARTED + CREATE, timeout=STEP_WAIT_S,
+                                      exact=True)
+        except StepFailed:
+            return False
+        await dev.settle(timeout=2.0)
+        return True
 
     # --- creating -----------------------------------------------------------------------------
     async def start_create(self) -> None:
@@ -296,6 +401,17 @@ class PageCreator:
         if found in GET_STARTED and not any(match(lines, text, whole=True) for text in NAME_FIELD):
             await self.tap_until("get started", GET_STARTED, NAME_SCREEN)
         await self.dev.settle(timeout=2.0)
+
+    async def continue_from_menu(self) -> None:
+        """After the menu's Create Facebook Page: on to the Page name screen from whichever screen it opened."""
+        lines = await self.dev.read()
+        if any(match(lines, text, exact=True) for text in NAME_SCREEN + NAME_FIELD):
+            return
+        if any(match(lines, text, exact=True) for text in GET_STARTED):
+            await self.tap_until("get started", GET_STARTED, NAME_SCREEN)
+            await self.dev.settle(timeout=2.0)
+            return
+        await self.start_create()
 
     async def enter_name(self) -> None:
         dev = self.dev
@@ -525,8 +641,10 @@ class PageCreator:
     # --- the whole run ------------------------------------------------------------------------
     async def run(self) -> tuple[str, str, bool]:
         """(outcome, stage, switched)."""
-        await self.open_pages()
-        await self.start_create()
+        if await self.open_pages() == "pages":
+            await self.start_create()
+        else:
+            await self.continue_from_menu()
         await self.enter_name()
         await self.choose_category()
         await self.press_create()
@@ -577,6 +695,9 @@ async def run_page_create(device, values: dict, log: Callable[..., None], dry_ru
             result["reason"] = "The Page was created, but the account could not be switched into it."
     except AccountBlocked as blocked:
         result.update(status="blocked", reason=str(blocked), account_blocked=True)
+    except ActingAsPage as page:
+        # Nothing was made: the run is skipped, not failed, so it is not offered again as a retry.
+        result.update(status="skipped", page="already_page", reason=str(page), using_page=page.page_name or None)
     except (StepFailed, PhoneError, AdbError) as failure:
         result["reason"] = str(failure)[:400]
         device.snapshot(f"page_create_failed_{int(time.time())}")

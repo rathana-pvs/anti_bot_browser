@@ -414,6 +414,10 @@ async def execute_queue_warming(claim_res: dict) -> dict:
         if create_page and outcome == "uncertain":
             record["status"] = "uncertain"
             return finish("uncertain", result.get("reason"), result, **common)
+        if create_page and outcome == "skipped":
+            # The account already acts as a Page on the phone: nothing was made and a retry would not help.
+            record["status"] = "skipped"
+            return finish("skipped_unsupported", result.get("reason"), result, **common)
         record["status"] = "failed"
         return finish("failed_before_publish", result.get("reason") or
                       f"The phone runner exited with code {record.get('exit_code')}", result, **common)

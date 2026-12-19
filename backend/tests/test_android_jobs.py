@@ -352,3 +352,24 @@ def test_a_reel_comment_is_timed_from_when_the_upload_was_confirmed(world, monke
     asyncio.run(go())
     args = world["runs"][0]
     assert 25 <= float(args[args.index("--published-ago") + 1]) <= 40
+
+
+def test_create_page_on_an_account_already_acting_as_a_page_is_skipped_not_failed(world, monkeypatch, tmp_path):
+    from backend.services import page_create
+    recorded = []
+    plan = tmp_path / "plan.json"
+    plan.write_text("{}")
+    monkeypatch.setattr(page_create, "runner_file", lambda pid, eid: plan)
+    monkeypatch.setattr(page_create, "record_result", lambda pid, eid, status, result, error, runner_started=False:
+                        recorded.append((status, (result or {}).get("page"))))
+    reason = "This account is using the Page 'Local Report' on the phone, so it already has a Page; no new Page was made."
+
+    async def fake(args, record, on_event, hold=None):
+        record["exit_code"] = 1
+        return {"status": "skipped", "page": "already_page", "create_tapped": False, "reason": reason}
+    monkeypatch.setattr(android_jobs, "_run_runner", fake)
+    result = asyncio.run(android_jobs.execute_queue_phone(warming_claim(world, dict(page_create.RUN_OPTIONS))))
+    ex = execution(world)
+    assert result["status"] == "skipped_unsupported" and ex["status"] == "skipped_unsupported"
+    assert ex["error"] == reason
+    assert recorded == [("skipped_unsupported", "already_page")]
