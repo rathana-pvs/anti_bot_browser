@@ -150,16 +150,7 @@ def read_user(client: AdbClient, serial: str, user_id: int, installed: bool | No
                 client.stop_user(serial, user_id)
             except AdbError:
                 pass
-    account = status.get("account") or {}
-    saved = status.get("saved_proxy") or ""
-    host, _, port = saved.rpartition(":")
-    return {
-        "readable": True, "version": status.get("version"),
-        "account": {key: account.get(key) for key in ("profile_id", "name", "group", "exit_ip", "timezone")},
-        "pin_set": bool(account.get("pin_set")),
-        "proxy": {"host": host, "port": int(port), "username": status.get("saved_username") or ""}
-        if host and port.isdigit() else None,
-    }
+    return android_devices.agent_from_status(status)
 
 
 def sync_details(profile_id: str) -> None:
@@ -174,6 +165,10 @@ def sync_details(profile_id: str) -> None:
         "exit_ip": checked.get("exit_ip") or (proxy or {}).get("exit_ip"),
         "timezone": checked.get("exit_timezone") or (proxy or {}).get("timezone"),
     })
+    try:
+        android_devices.save_agent_status(serial, user_id, agent_call(client, serial, user_id, "status", STATUS_TIMEOUT_S))
+    except AdbError:
+        pass  # the details are on the phone; the Devices row catches up at the next scan
 
 
 # Set on an account whose name or folder the phone has not taken yet: opening the account writes them.

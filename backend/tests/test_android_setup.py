@@ -446,6 +446,15 @@ def test_setup_fails_clearly_without_a_bundled_companion_app(phone, tmp_path, mo
     assert step["status"] == "failed" and "isn't bundled" in step["reason"]
 
 
+def test_setup_refreshes_the_devices_row_a_scan_read_before_the_proxy(phone):
+    android_devices.DEVICES_FILE.write_text(json.dumps({"devices": {"PIXEL": {"last_scan": {"users": [
+        {"user_id": 11, "agent": {"readable": True, "proxy": None, "account": {}}}]}}}}))
+    run_setup()
+    row = json.loads(android_devices.DEVICES_FILE.read_text())["devices"]["PIXEL"]["last_scan"]["users"][0]
+    assert row["agent"]["proxy"] == {"host": "9.142.198.36", "port": 5703, "username": "u1"}
+    assert row["agent"]["account"]["profile_id"] == "profile_020"
+
+
 def test_kill_switch_restarts_the_user_from_the_main_user(phone):
     phone.current = 11
     run_setup()

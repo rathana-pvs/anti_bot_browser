@@ -713,6 +713,35 @@ def _account_of(profile_id: str | None) -> dict:
     return account if isinstance(account, dict) else {}
 
 
+def agent_from_status(status: dict) -> dict:
+    """A scan row's `agent` from the companion app's `status` reply: its account and saved proxy
+    (never the password)."""
+    account = status.get("account") or {}
+    saved = status.get("saved_proxy") or ""
+    host, _, port = saved.rpartition(":")
+    return {
+        "readable": True, "version": status.get("version"),
+        "account": {key: account.get(key) for key in ("profile_id", "name", "group", "exit_ip", "timezone")},
+        "pin_set": bool(account.get("pin_set")),
+        "proxy": {"host": host, "port": int(port), "username": status.get("saved_username") or ""}
+        if host and port.isdigit() else None,
+    }
+
+
+def save_agent_status(serial: str, user_id: int, status: dict) -> None:
+    """Puts a fresh companion app reading on this user's scan row. A scan keeps the last reading of
+    a stopped user, so without this the row would show what the app held before this PC changed it."""
+    serial = canonical_serial(serial)
+    agent = agent_from_status(status)
+    with _store_lock:
+        store = load_store()
+        rows = ((store["devices"].get(serial) or {}).get("last_scan") or {}).get("users") or []
+        row = next((row for row in rows if row.get("user_id") == user_id), None)
+        if row is not None and row.get("agent") != agent:
+            row["agent"] = agent
+            _save_store(store)
+
+
 def forget_saved_agent(serial: str, user_id: int) -> None:
     """Drops what the last scan read from this user's companion app, so the next scan asks it
     again. A scan keeps it for a stopped user, which is right unless this PC just changed it."""

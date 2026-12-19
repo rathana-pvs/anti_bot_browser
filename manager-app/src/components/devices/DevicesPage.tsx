@@ -4,7 +4,7 @@ import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loade
 import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/device';
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
-import { ProxyItem, proxyAddressLabel } from '../../types/proxy';
+import { ProxyItem, proxyAddressLabel, proxyOfProfile } from '../../types/proxy';
 import { fetchDevices, forgetDevice, makeDevicePrimary, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
 import { PhoneLiveView, SendFilesButton } from './PhoneLiveView';
 import { PhoneDrop, PhoneFilesDialog } from '../accounts/PhoneFilesDialog';
@@ -842,7 +842,7 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   const [creatingPages, setCreatingPages] = useState<{ profile_id: string; name: string }[] | null>(null);
   // A clicked header sorts the users; the control user (Owner) stays on top. Ticking ranges follow this order.
   const { sort: userSort, toggle: sortUsersBy } = useSort<UserSortKey>();
-  const users = sortUsers(scan?.users ?? [], userSort, proxies);
+  const users = sortUsers(scan?.users ?? [], userSort, profiles, proxies);
   const linked = users.filter(user => !user.control_user && user.profile_id);
   const linkedKey = linked.map(user => user.profile_id).join(',');
   useEffect(() => setTicked(new Set()), [device.serial]);
@@ -1020,7 +1020,7 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
             </td>
             <td className="px-3 py-2.5"><PagesCell pages={user.control_user ? [] : user.facebook_pages ?? []} onOpen={onOpenPage} /></td>
             <td className="px-3 py-2.5">
-              {user.control_user ? <span className="text-zinc-500">Control user</span> : <AgentCell user={user} proxies={proxies} />}
+              {user.control_user ? <span className="text-zinc-500">Control user</span> : <AgentCell user={user} profile={user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined} proxies={proxies} />}
               {user.agent_note && <p className="mt-1 max-w-72 text-[11px] text-amber-300">{user.agent_note}</p>}
             </td>
             <td className="px-3 py-2.5">
@@ -1129,7 +1129,7 @@ function agentProxyLabel(saved: { host: string; port: number; username: string }
 type UserSortKey = 'user' | 'facebook' | 'page' | 'network' | 'linked';
 const USER_COLUMNS: [UserSortKey, string][] = [['user', 'Android user'], ['facebook', 'Facebook'], ['page', 'Page'], ['network', 'Network'], ['linked', 'Linked account']];
 
-function sortUsers(users: AndroidUserRow[], sort: SortState<UserSortKey> | null, proxies: ProxyItem[]): AndroidUserRow[] {
+function sortUsers(users: AndroidUserRow[], sort: SortState<UserSortKey> | null, profiles: Profile[], proxies: ProxyItem[]): AndroidUserRow[] {
   if (!sort) return users;
   const value = (user: AndroidUserRow, key: UserSortKey): string | number | null => {
     switch (key) {
@@ -1140,7 +1140,7 @@ function sortUsers(users: AndroidUserRow[], sort: SortState<UserSortKey> | null,
         const page = pages.find(entry => entry.working) ?? pages[0];
         return page ? page.name ?? page.page_id : null;
       }
-      case 'network': return user.agent?.readable && user.agent.proxy ? agentProxyLabel(user.agent.proxy, proxies) : null;
+      case 'network': return user.agent?.readable ? networkLine(user, profiles.find(p => p.id === user.profile_id), proxies).text : null;
       case 'linked': return user.profile_name || null;
     }
   };
@@ -1148,13 +1148,32 @@ function sortUsers(users: AndroidUserRow[], sort: SortState<UserSortKey> | null,
   return [...control, ...sortRows(users.filter(user => !user.control_user), sort, value)];
 }
 
-function AgentCell({ user, proxies }: { user: AndroidUserRow; proxies: ProxyItem[] }) {
+/** The user's network as one line. The phone's reading wins; with none, the linked account says
+ *  whether it is Direct on purpose or has a proxy the last scan did not see. A scan keeps a
+ *  stopped user's old reading, so "no proxy" alone would wrongly read as Direct. */
+function networkLine(user: AndroidUserRow, profile: Profile | undefined, proxies: ProxyItem[]): { text: string; warn?: boolean; title?: string } {
+  const saved = user.agent?.readable ? user.agent.proxy : null;
+  if (saved) return { text: agentProxyLabel(saved, proxies) };
+  if (profile?.network.mode === 'direct') return { text: 'Direct · phone’s internet', title: 'This account has no proxy on purpose: it uses the phone’s own Wi‑Fi or mobile data.' };
+  if (profile) {
+    const proxy = proxyOfProfile(profile, proxies);
+    return { text: `${proxy ? proxyAddressLabel(proxy) : 'Proxy'} · not seen on phone`, warn: true,
+      title: 'The account has a proxy, but the last reading of this user’s companion app showed none. It may be an old reading: press Verify now on the account, or run Full scan.' };
+  }
+  return { text: 'No proxy on phone', warn: true, title: 'The companion app holds no proxy, so this user uses the phone’s own internet.' };
+}
+
+function AgentCell({ user, profile, proxies }: { user: AndroidUserRow; profile: Profile | undefined; proxies: ProxyItem[] }) {
   const agent = user.agent;
   if (!agent) return <span className="text-zinc-400">Not set up</span>;
   if (!agent.readable) return <span className="text-amber-300" title={agent.reason}>Companion app not answering</span>;
-  const proxy = agent.proxy ? agentProxyLabel(agent.proxy, proxies) : 'no proxy';
+  const network = networkLine(user, profile, proxies);
+  const rest = [agent.account?.timezone, agent.pin_set && 'PIN'].filter(Boolean);
   return <span className="text-zinc-300">
     {user.profile_id ? 'Set up' : 'Set up by another PC'}
-    <span className="block text-[11px] text-zinc-500">{[proxy, agent.account?.timezone, agent.pin_set && 'PIN'].filter(Boolean).join(' · ')}</span>
+    <span className="block text-[11px] text-zinc-500">
+      <span className={network.warn ? 'text-amber-300' : undefined} title={network.title}>{network.text}</span>
+      {rest.length > 0 && ` · ${rest.join(' · ')}`}
+    </span>
   </span>;
 }

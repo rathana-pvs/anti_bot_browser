@@ -40,6 +40,7 @@ def account(tmp_path, monkeypatch):
     pool.write_text(json.dumps([PROXY]))
     monkeypatch.setattr(android_network, "PROFILES_DIR", root)
     monkeypatch.setattr(android_devices, "PROFILES_DIR", root)
+    monkeypatch.setattr(android_devices, "DEVICES_FILE", tmp_path / "devices.json")
     monkeypatch.setattr(proxy_service, "PROXY_POOL_FILE", pool)
     from backend.services import account_activity
     monkeypatch.setattr(account_activity, "ACTIVITY_FILE", tmp_path / "account_activity.json")
@@ -55,6 +56,20 @@ def test_verify_checks_inside_the_android_user_and_saves_the_result(account):
     assert (result["status"], result["exit_ip"], result["exit_timezone"]) == ("verified", "9.142.198.36", "America/Los_Angeles")
     assert ("PIXEL", "11", "check") in phone.calls
     assert json.loads(config.read_text())["android_network"]["status"] == "verified"
+
+
+def test_verify_puts_the_fresh_companion_reading_on_the_devices_row(account):
+    """A scan keeps a stopped user's last reading; Verify must replace one taken before the proxy was sent."""
+    phone, _ = account
+    android_devices.DEVICES_FILE.write_text(json.dumps({"devices": {"PIXEL": {"last_scan": {"users": [
+        {"user_id": 11, "agent": {"readable": True, "proxy": None}}, {"user_id": 12, "agent": None}]}}}}))
+    phone.replies["status"] = reply({**STATUS, "saved_proxy": "9.142.198.36:5703", "saved_username": "u1",
+                                     "account": {"profile_id": "profile_020", "name": "1", "password": "x"}})
+    android_network.verify("profile_020")
+    users = json.loads(android_devices.DEVICES_FILE.read_text())["devices"]["PIXEL"]["last_scan"]["users"]
+    assert users[0]["agent"]["proxy"] == {"host": "9.142.198.36", "port": 5703, "username": "u1"}
+    assert users[0]["agent"]["account"]["profile_id"] == "profile_020" and "password" not in users[0]["agent"]["account"]
+    assert users[1]["agent"] is None
 
 
 @pytest.mark.parametrize("change, reason", [

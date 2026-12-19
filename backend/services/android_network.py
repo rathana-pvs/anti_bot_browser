@@ -113,6 +113,7 @@ def network_status(profile_id: str) -> dict:
         status = agent_call(client, runtime["device_serial"], runtime["android_user_id"], "status", STATUS_TIMEOUT_S)
     except AdbError as exc:
         return {"state": "not_set_up", "reason": str(exc), "agent": None}
+    android_devices.save_agent_status(runtime["device_serial"], runtime["android_user_id"], status)
     state, reason = evaluate_status(status, proxy, is_direct(config))
     return {"state": state, "reason": reason, "agent": _safe_status(status)}
 
@@ -127,6 +128,7 @@ def verify(profile_id: str) -> dict:
                               "mode": "direct" if direct else "proxy"}
     try:
         status = agent_call(client, serial, user_id, "status", STATUS_TIMEOUT_S)
+        android_devices.save_agent_status(serial, user_id, status)
         state, reason = evaluate_status(status, proxy, direct)
         result["agent_version"] = status.get("version")
         if state in ("tunnel_on", "direct"):
