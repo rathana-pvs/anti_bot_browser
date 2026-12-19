@@ -12,6 +12,7 @@ import hashlib
 import json
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Callable
 
@@ -52,6 +53,10 @@ STEPS = (
 LOGIN_INDEX = [key for key, _ in STEPS].index("login")
 _running: set[str] = set()
 _running_lock = threading.Lock()
+# Setups on one phone run one at a time, in the order they were started: phone serial -> profile ids.
+_turns: dict[str, list[str]] = {}
+_turns_cond = threading.Condition()
+WAIT_POLL_S = 3.0
 
 
 class StepFailed(Exception):
@@ -320,7 +325,48 @@ def progress(profile_id: str) -> dict:
         steps.append(step)
     if state == "running" and not running:
         state = "failed"
-    return {"profile_id": profile_id, "state": state, "steps": steps, "updated_at": setup.get("updated_at")}
+    waiting = setup.get("waiting") if running else None
+    return {"profile_id": profile_id, "state": state, "steps": steps, "waiting": waiting,
+            "updated_at": setup.get("updated_at")}
+
+
+def _set_waiting(profile_id: str, reason: str | None) -> None:
+    _update(profile_id, lambda setup: setup.update(waiting=reason))
+
+
+@contextmanager
+def _phone_turn(serial: str, profile_id: str):
+    """Waits until every setup started earlier on this phone has finished."""
+    serial = android_devices.canonical_serial(serial)
+    with _turns_cond:
+        queue = _turns.setdefault(serial, [])
+        queue.append(profile_id)
+        ahead = queue.index(profile_id)
+    try:
+        if ahead:
+            _set_waiting(profile_id, f"Waiting for {ahead} other setup{'s' if ahead > 1 else ''} on this phone")
+            with _turns_cond:
+                while queue[0] != profile_id:
+                    _turns_cond.wait()
+        yield
+    finally:
+        with _turns_cond:
+            queue.remove(profile_id)
+            if not queue and _turns.get(serial) is queue:
+                _turns.pop(serial, None)
+            _turns_cond.notify_all()
+
+
+def _hold_phone(stack: ExitStack, ctx: _Context) -> None:
+    """Takes the phone lock, waiting (not failing) while a job, a user switch or ADB root has it."""
+    while True:
+        try:
+            stack.enter_context(android_devices.phone_lock(ctx.serial))
+            break
+        except (android_devices.PhoneBusy, android_devices.PhoneSwitching) as exc:
+            _set_waiting(ctx.profile_id, str(exc))
+            time.sleep(WAIT_POLL_S)
+    _set_waiting(ctx.profile_id, None)
 
 
 def _claim(profile_id: str) -> bool:
@@ -340,7 +386,7 @@ def start(profile_id: str) -> dict:
     if not _claim(profile_id):
         return progress(profile_id)
     try:
-        _update(profile_id, lambda setup: setup.update(state="running"))
+        _update(profile_id, lambda setup: setup.update(state="running", waiting=None))
         threading.Thread(target=_run, args=(ctx,), name=f"android-setup-{profile_id}", daemon=True).start()
     except Exception:
         with _running_lock:
@@ -350,10 +396,20 @@ def start(profile_id: str) -> dict:
 
 
 def _run(ctx: _Context) -> None:
+    try:
+        with _phone_turn(ctx.serial, ctx.profile_id):
+            _run_turn(ctx)
+    finally:
+        with _running_lock:
+            _running.discard(ctx.profile_id)
+
+
+def _run_turn(ctx: _Context) -> None:
     key = STEPS[0][0]
     get_ready = False
     try:
-        with android_devices.phone_lock(ctx.serial):
+        with ExitStack() as stack:
+            _hold_phone(stack, ctx)
             for key, _ in STEPS[:LOGIN_INDEX]:
                 _set_step(ctx.profile_id, key, "running")
                 ctx.reload()
@@ -370,12 +426,11 @@ def _run(ctx: _Context) -> None:
         reason = str(exc) if isinstance(exc, (StepFailed, AdbError, ValueError, DeviceNotFound)) else (
             f"Unexpected error: {exc.__class__.__name__}")
         _set_step(ctx.profile_id, key, "failed", reason)
-        _update(ctx.profile_id, lambda setup: setup.update(state="failed"))
-    finally:
-        with _running_lock:
-            _running.discard(ctx.profile_id)
+        _update(ctx.profile_id, lambda setup: setup.update(state="failed", waiting=None))
+    # Still in this phone's turn, so the next setup waits until Facebook is ready here too.
     if get_ready:
-        start_get_ready(ctx.profile_id)
+        _set_step(ctx.profile_id, "facebook_ready", "running")
+        _get_ready_step(ctx.profile_id)
 
 
 def confirm_login(profile_id: str, note: str | None = None) -> dict:
@@ -401,6 +456,21 @@ def start_get_ready(profile_id: str) -> dict:
 
 
 def _get_ready(profile_id: str) -> None:
+    try:
+        serial = (android_network._account(profile_id)[1] or {}).get("device_serial")
+        if serial:
+            with _phone_turn(serial, profile_id):
+                _get_ready_step(profile_id)
+        else:
+            _get_ready_step(profile_id)
+    except Exception as exc:
+        _set_step(profile_id, "facebook_ready", "failed", f"Unexpected error: {exc.__class__.__name__}")
+    finally:
+        with _running_lock:
+            _running.discard(profile_id)
+
+
+def _get_ready_step(profile_id: str) -> None:
     from backend.services import android_jobs
     try:
         result = android_jobs.run_get_ready(profile_id)
@@ -410,9 +480,6 @@ def _get_ready(profile_id: str) -> None:
             _set_step(profile_id, "facebook_ready", "failed", result.get("reason") or "Facebook did not get ready.")
     except Exception as exc:
         _set_step(profile_id, "facebook_ready", "failed", f"Unexpected error: {exc.__class__.__name__}")
-    finally:
-        with _running_lock:
-            _running.discard(profile_id)
 
 
 def is_set_up(config: dict) -> bool:

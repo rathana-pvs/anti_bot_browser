@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import io
 import json
+import shlex
 import sqlite3
 import tarfile
 import time
@@ -24,7 +25,7 @@ from backend.modules.phone_manager import module as phone_manager_module  # noqa
 from backend.modules.phone_manager.operations import restore as restore_op
 from backend.services import account_hold, android_devices, android_ownership
 from backend.services.adb_client import AdbError
-from backend.tests.test_phone_manager_capture import USB, FakePhone, as_the_phone_parses, fake_worker, no_progress, wait_finished
+from backend.tests.test_phone_manager_capture import USB, FakePhone, as_the_phone_parses, fake_worker, run_script, no_progress, wait_finished
 
 PACKAGE = restore_op.PACKAGE
 CONTEXT = "u:object_r:app_data_file:s0:c512,c768"
@@ -62,6 +63,8 @@ class FilesPhone(FakePhone):
         self.remote: dict[str, bytes] = {}
         self.fail_extract = 0          # the next N payload extractions fail
         self.corrupt_after_extract = 0  # the next N extractions write a wrong byte
+        self.fail_swap = 0             # the next N swaps fail after removing the old folders
+        self.facebook_writes = False   # Facebook runs while the backup is staged and changes its files
         self.installed = {10, 11, 12}
         self.facebook_on_phone = True
         self.setup_done = {10, 11, 12}
@@ -111,8 +114,10 @@ class FilesPhone(FakePhone):
             return f"{CONTEXT} {command[-1]}"
         if command[0] == "sh":  # only the script after -c runs
             script = command[2] if len(command) > 2 else ""
+            if "rm -rf " in script:
+                return self._swap(script)
             if "test -d " not in script:
-                return ""
+                return run_script(self, serial, script)
             path = script.split("test -d ")[1].split(" ")[0].strip("'")
             user, top = self._user(path), path.rsplit("/", 1)[1]
             return "yes" if any(name.startswith(top + "/") for name in self.fs[user]) else ""
@@ -133,11 +138,11 @@ class FilesPhone(FakePhone):
             if self.fail_extract:
                 self.fail_extract -= 1
                 raise AdbError("tar: write error: No space left on device")
-            user = self._user(command[-1])
+            user, into = self._user(command[-1]), self._rel(command[-1])
             with tarfile.open(fileobj=io.BytesIO(self.remote[command[2]])) as tar:
                 for member in tar:
                     if member.isfile():
-                        self.fs[user][member.name] = tar.extractfile(member).read()
+                        self.fs[user][f"{into}/{member.name}" if into else member.name] = tar.extractfile(member).read()
             if self.corrupt_after_extract:
                 self.corrupt_after_extract -= 1
                 name = sorted(self.fs[user])[0]
@@ -162,16 +167,48 @@ class FilesPhone(FakePhone):
                 self.remote = {key: value for key, value in self.remote.items() if not key.startswith(path)}
                 self.staged.discard(path)
             else:
-                user, top = self._user(path), path.rsplit("/", 1)[1]
-                self.fs[user] = {name: data for name, data in self.fs[user].items() if not name.startswith(top + "/")}
+                self._remove(path)
             return ""
         if command[0] == "find" and "-print" in command:
             return ""
         if command[0] == "find" and "ls" in command:
             return f"{CONTEXT} {command[1]}"
+        if command[0] == "chown" and self.facebook_writes and command[-1].startswith("/data/user/"):
+            user = self._user(command[-1])
+            self.fs[user].pop("files/GkBootstrap/CLASS_LOADER_INSTALL_JIT_SUSPEND", None)
+            self.fs[user]["shared_prefs/lacrima.xml"] = b"<written by facebook/>"
+            return ""
         if command[0] in ("chown", "chcon", "find"):
             return ""
         return super().shell(serial, *command, timeout=timeout)
+
+    @staticmethod
+    def _rel(path: str) -> str:
+        return path.split(f"/{PACKAGE}", 1)[1].lstrip("/")
+
+    def _remove(self, path: str) -> None:
+        user, rel = self._user(path), self._rel(path)
+        self.fs[user] = {name: data for name, data in self.fs[user].items() if not name.startswith(rel + "/")}
+
+    def _swap(self, script: str) -> str:
+        self.calls.append(("swap", script))
+        for part in script.split(" && "):
+            words = shlex.split(part)
+            if words[:2] == ["am", "force-stop"]:
+                continue
+            if words[:2] == ["rm", "-rf"]:
+                for path in words[2:]:
+                    self._remove(path)
+                if self.fail_swap:
+                    self.fail_swap -= 1
+                    raise AdbError("mv: rename failed")
+            elif words[0] == "mv":
+                user, source, target = self._user(words[1]), self._rel(words[1]), self._rel(words[2])
+                for name in [name for name in self.fs[user] if name.startswith(source + "/")]:
+                    self.fs[user][target + name[len(source):]] = self.fs[user].pop(name)
+            else:
+                raise AssertionError(f"unexpected swap step: {part}")
+        return ""
 
 
 def run_restore(phone, tmp_path, archive: bytes, user_id=11, **kwargs):
@@ -194,7 +231,7 @@ def test_a_restore_writes_the_backup_saves_the_old_data_and_puts_the_phone_back(
     # Back as it was: 10 and 12 running, 12 on screen, 11 stopped again, ADB not root, nothing staged.
     assert phone.running == {10, 12} and phone.current == 12 and not phone.root and not phone.remote
     # The snapshot was taken before anything was removed, with every other user stopped.
-    first_rm = next(i for i, call in enumerate(phone.calls) if call[0] == "shell" and call[1].startswith("rm -rf /data/user/"))
+    first_rm = next(i for i, call in enumerate(phone.calls) if call[0] == "swap")
     snapshot = next(i for i, call in enumerate(phone.calls) if call[0] == "snapshot")
     assert snapshot < first_rm and ("stop", 10) in phone.calls[:snapshot] and ("stop", 12) in phone.calls[:snapshot]
 
@@ -209,7 +246,7 @@ def test_a_failed_snapshot_registration_blocks_every_device_write(tmp_path):
     with pytest.raises(restore_op.RestoreFailed, match="could not save the snapshot"):
         run_restore(phone, tmp_path, hybrid_archive(NEW), expected_user_serial=111, save_snapshot=refuse_snapshot)
     assert phone.fs[11] == OLD and not phone.root and not phone.remote
-    assert not any(call[0] == "shell" and call[1].startswith("rm -rf /data/user/") for call in phone.calls)
+    assert not any(call[0] == "swap" for call in phone.calls)
 
 
 def test_an_unsafe_backup_is_refused_before_the_phone_is_touched(tmp_path):
@@ -222,9 +259,28 @@ def test_an_unsafe_backup_is_refused_before_the_phone_is_touched(tmp_path):
         assert phone.fs[11] == OLD
 
 
-def test_a_bad_write_is_rolled_back_to_the_previous_data(tmp_path):
+def test_a_bad_copy_fails_before_the_users_data_is_touched(tmp_path):
     phone = FilesPhone()
-    phone.corrupt_after_extract = 1
+    phone.corrupt_after_extract = 1  # the staged copy is wrong
+    with pytest.raises(restore_op.RestoreFailed, match="did not match the backup"):
+        run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert phone.fs[11] == OLD and not any(call[0] == "swap" for call in phone.calls)
+    assert restore_op.read_state(tmp_path / "job") == {"stage": "failed-before-change", "data_changed": False}
+    assert phone.running == {10, 12} and not phone.root
+
+
+def test_facebook_writing_its_files_during_the_restore_does_not_fail_it(tmp_path):
+    phone = FilesPhone(files={**OLD, "files/GkBootstrap/CLASS_LOADER_INSTALL_JIT_SUSPEND": b"1"})
+    phone.facebook_writes = True  # something on the phone starts Facebook while the backup is staged
+    _, restored = run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert phone.fs[11] == NEW and restored["files"] == 3
+    swap = next(call[1] for call in phone.calls if call[0] == "swap")
+    assert swap.startswith(f"am force-stop --user 11 {PACKAGE} && rm -rf ")
+
+
+def test_a_failed_swap_is_rolled_back_to_the_previous_data(tmp_path):
+    phone = FilesPhone()
+    phone.fail_swap = 1
     with pytest.raises(restore_op.RestoreFailed, match="previous data was put back") as caught:
         run_restore(phone, tmp_path, hybrid_archive(NEW))
     assert not isinstance(caught.value, restore_op.RollbackFailed)
@@ -235,7 +291,7 @@ def test_a_bad_write_is_rolled_back_to_the_previous_data(tmp_path):
 
 def test_a_failed_rollback_says_so_and_keeps_the_snapshot(tmp_path):
     phone = FilesPhone()
-    phone.fail_extract = 2  # the restore and the rollback both fail to extract
+    phone.fail_swap = 2  # the restore's swap and the rollback's both fail
     with pytest.raises(restore_op.RollbackFailed, match="Keep Facebook closed"):
         run_restore(phone, tmp_path, hybrid_archive(NEW))
     out = tmp_path / "job"
@@ -262,7 +318,7 @@ def test_a_user_without_facebook_data_gets_the_backup_and_no_snapshot(tmp_path):
 
 def test_rolling_back_a_user_that_had_no_data_empties_it_again(tmp_path):
     phone = FilesPhone(files={})
-    phone.corrupt_after_extract = 1
+    phone.fail_swap = 1
     with pytest.raises(restore_op.RestoreFailed, match="put back"):
         run_restore(phone, tmp_path, hybrid_archive(NEW))
     assert phone.fs[11] == {}
@@ -290,7 +346,7 @@ def test_no_user_is_started_again_while_adb_stays_root(tmp_path):
 
 def test_the_worker_reports_failures_with_whether_data_changed(tmp_path):
     phone = FilesPhone()
-    phone.fail_extract = 2
+    phone.fail_swap = 2
     out = tmp_path / "job"
     out.mkdir()
     (out / restore_op.SOURCE_NAME).write_bytes(hybrid_archive(NEW))
@@ -372,7 +428,8 @@ def config_of(tmp_path, profile_id):
     return json.loads((tmp_path / "profiles" / profile_id / "config.json").read_text())
 
 
-def test_restoring_another_identity_needs_confirmation_then_unlinks_and_holds_the_account(phone, tmp_path, monkeypatch):
+def test_restoring_another_identity_needs_confirmation_then_removes_the_account(phone, tmp_path, monkeypatch):
+    held = proxy_pool(tmp_path, monkeypatch, {"p1": ["acct11"]})
     backup = own_backup(tmp_path, NEW, profile_id="someone-else", profile_name="Bob")
     preview = jobs.restore_preview(USB, 11, "phone_manager", backup["id"])
     assert preview["detaches_account"] and not preview["same_identity"] and preview["account"]["name"] == "Alice"
@@ -385,11 +442,10 @@ def test_restoring_another_identity_needs_confirmation_then_unlinks_and_holds_th
     assert android_devices.job_on(USB) == f"maintenance:restore:{job['id']}"
     done = wait_finished(job["id"])
     assert done["state"] == "succeeded" and done["result"]["detached_profile_id"] == "acct11"
-    # The old account: kept, unlinked from user 11, on hold, and no longer usable on the phone.
-    config = config_of(tmp_path, "acct11")
-    assert config["runtime"]["android_user_id"] is None and config["runtime"]["detached"]["android_user_id"] == 11
-    assert account_hold.on_hold(config) is not None
-    assert android_devices.detached_reason(config["runtime"]) and jobs.linked_account(USB, 11, 111) is None
+    # The old account is removed and its proxy freed: it lives on only as the "Before restore" backup.
+    assert done["result"]["removed_profile"] is True
+    assert not (tmp_path / "profiles" / "acct11").exists() and jobs.linked_account(USB, 11, 111) is None
+    assert held() == {"p1": []}
     # The previous data is a "Before restore" backup, and the phone is free.
     before = [item for item in library.listing() if item["kind"] == library.KIND_BEFORE_RESTORE]
     assert len(before) == 1 and before[0]["id"] == done["result"]["snapshot_backup_id"]
@@ -428,7 +484,7 @@ def test_restoring_another_identity_can_make_its_account_on_the_same_user(phone,
     config = config_of(tmp_path, new_id)
     assert config["account"]["facebook_uid"] == BOB_UID and config["network"]["proxy_id"] == "p1"
     assert held() == {"p1": [new_id], "p2": []}
-    assert config_of(tmp_path, "acct11")["network"]["mode"] == "direct"
+    assert done["result"]["removed_profile"] is True and not (tmp_path / "profiles" / "acct11").exists()
 
 
 def test_a_new_account_after_a_restore_takes_a_fresh_proxy_and_the_name_given(phone, tmp_path, monkeypatch):
@@ -439,7 +495,7 @@ def test_a_new_account_after_a_restore_takes_a_fresh_proxy_and_the_name_given(ph
                                             new_account={"name": "Shop 2", "proxy": "fresh"}, client=phone)["id"])
     new_id = done["result"]["created_profile_id"]
     assert config_of(tmp_path, new_id)["name"] == "Shop 2"
-    assert held() == {"p1": ["acct11"], "p2": [new_id]}
+    assert held() == {"p1": [], "p2": [new_id]}  # the replaced account is removed, freeing p1
 
 
 def test_no_account_is_made_for_an_identity_that_already_is_an_account(phone, tmp_path, monkeypatch):

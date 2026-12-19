@@ -39,6 +39,7 @@ PACKAGE = FACEBOOK_PACKAGE
 TOPS = ("app_gatekeepers", "app_light_prefs", "databases", "files", "shared_prefs")
 MAX_BYTES = 512 * 1024 ** 2
 MAX_ENTRIES = 20000
+COPY_TRIES = 3
 MAX_COMPRESSED = 128 * 1024 ** 2
 ARCHIVE_NAME = "backup.tar.gz"
 RESULT_NAME = "result.json"
@@ -150,9 +151,12 @@ def _phone_free_bytes(client: AdbClient, serial: str) -> int | None:
 
 
 def _folders_size(client: AdbClient, serial: str, paths: list[str]) -> int:
-    """Bytes the given folders take on the phone: `du -sk` prints one line per folder."""
+    """Bytes the given folders take on the phone: `du -sk` prints one line per folder. Facebook may
+    be started by something on the phone and delete a file while `du` walks the folder; `du` still
+    prints each folder's total then, so its complaint and exit code are ignored (it is an estimate)."""
     total = 0
-    for line in client.shell(serial, "du", "-sk", *paths).splitlines():
+    script = "du -sk " + " ".join(shlex.quote(path) for path in paths) + " 2>/dev/null; true"
+    for line in client.shell(serial, "sh -c " + shlex.quote(script)).splitlines():
         parts = line.split()
         if parts and parts[0].isdigit():
             total += int(parts[0]) * 1024
@@ -212,7 +216,18 @@ def copy_out(client: AdbClient, serial: str, user_id: int, work: Path, archive: 
         raise CaptureFailed("Not enough free space on the phone to stage the backup.")
     client.shell(serial, "mkdir", "-m", "700", remote)
     try:
-        client.shell(serial, "tar", "-cf", f"{remote}/app.tar", "-C", data_dir, *present, timeout=180)
+        # Something on the phone can start Facebook again after the force-stop above, and it deletes
+        # or rewrites files while tar reads them. Stopping it in the same command as the copy leaves
+        # it no time to start; a copy that still fails is tried again.
+        script = (f"am force-stop --user {int(user_id)} {PACKAGE} && tar -cf {shlex.quote(remote + '/app.tar')} "
+                  f"-C {shlex.quote(data_dir)} {' '.join(present)}")
+        for attempt in range(COPY_TRIES):
+            try:
+                client.shell(serial, "sh -c " + shlex.quote(script), timeout=180)
+                break
+            except AdbError:
+                if attempt == COPY_TRIES - 1:
+                    raise
         # The pull runs as ADB's own user, which is the shell user when root comes through su.
         client.shell(serial, "chown", "-R", f"{SuClient.SHELL_UID}:{SuClient.SHELL_UID}", remote)
         local = work / f"app-{secrets.token_hex(4)}.tar"

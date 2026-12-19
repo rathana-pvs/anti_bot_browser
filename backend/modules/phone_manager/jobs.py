@@ -18,7 +18,7 @@ controllers must never drive one phone). Its source archive is copied into the j
 checked against its recorded checksum first; Hybrid's copy is only read. When its worker exits:
 - the worker waits for the backend to file its "Before restore" backup before it writes any data;
 - success: the restore is recorded and, when the backup is not the linked account's own, that
-  account is unlinked from the user and put on hold; the phone is released;
+  account is removed (it is kept only as the "Before restore" backup); the phone is released;
 - a reported failure: released, unless putting the previous data back failed too: then, as with no
   result at all, the phone stays held for someone to check.
 
@@ -129,10 +129,13 @@ def _admit(serial: str, user_id: int, client: AdbClient, verb: str) -> tuple[str
     return phone, record, scanned, account
 
 
-def linked_account(phone: str, user_id: int, user_serial: int | None) -> dict | None:
+def linked_account(phone: str, user_id: int, user_serial: int | None, links: list[dict] | None = None) -> dict | None:
+    """The account linked to this Android user. Pass `links` (from `android_devices.linked_profiles()`)
+    when looking up many users at once, so every account's config is read only once."""
     if user_serial is None:
         return None
-    return next((link for link in android_devices.linked_profiles()
+    links = android_devices.linked_profiles() if links is None else links
+    return next((link for link in links
                  if android_devices.matches_user(link["runtime"], phone, user_id, user_serial)), None)
 
 
@@ -427,7 +430,7 @@ def start_restore(serial: str, user_id: int, source: str, backup_id: str, *, rep
                   client: AdbClient | None = None) -> dict[str, Any]:
     """Admits and starts restoring a backup into one Android user; returns the job. When the user is
     linked to an account and the backup is not that account's own, `replace_account` must be set:
-    the person confirmed that the account will be unlinked and put on hold. `new_account`
+    the person confirmed that the account will be removed. `new_account`
     ({name, proxy: fresh|keep|none}) makes an account of the restored identity on this user
     afterwards; an empty name takes the Facebook name."""
     client = client or AdbClient()
@@ -443,7 +446,7 @@ def start_restore(serial: str, user_id: int, source: str, backup_id: str, *, rep
     effect = restore_effect(backup, account)
     if effect["detaches_account"] and not replace_account:
         raise AdmissionRefused(f"User {user_id} holds the account \"{account['name']}\". Confirm that restoring "
-                               "another identity unlinks that account and puts it on hold.")
+                               "another identity removes that account.")
     plan = _new_account_plan(new_account, backup, account, effect)
     target = {"phone": phone, "phone_label": record.get("label") or phone, "user_id": user_id,
               "user_name": scanned.get("name"), "user_serial": scanned.get("user_serial"),
@@ -609,6 +612,8 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
                 binding=(phone, target["user_id"], target["user_serial"]))
         account_change = _learned(phone, target, written, library.RESTORED, job_id)
         created, create_error = _create_restored_account(target, written, detached)
+        # The replaced account stays only as its "Before restore" backup: no account is kept on hold.
+        removed = detached and android_devices.remove_detached_account(target["detach_profile_id"])
         library.record_restore({
             "job_id": job_id, "phone": phone, "user_id": target["user_id"], "user_serial": restored.get("user_serial"),
             "source": target["source"], "backup_id": target["backup_id"], "backup_filename": target.get("backup_filename"),
@@ -619,6 +624,7 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
             "files": restored.get("files"), "identity": written, "account_change": account_change,
             "detached_profile_id": target["detach_profile_id"] if detached else None,
             "detached_profile_name": target.get("profile_name") if detached else None,
+            "removed_profile": bool(removed),
             "created_profile_id": created and created["id"], "created_profile_name": created and created["name"],
             "create_error": create_error, "warnings": restored.get("warnings") or []})
     return finish(maintenance_jobs.FAILED, keep_held=bool(result.get("rollback_failed")),

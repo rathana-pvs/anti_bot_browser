@@ -51,6 +51,7 @@ STATE_NAME = "state.json"
 PREFIX = f"data/data/{PACKAGE}/"
 CONTEXT_RE = re.compile(r"u:object_r:app_data_file:s0(?::c\d+(?:,c\d+)*)?")
 VERIFY_BATCH = 30
+STAGING = ".pm-restore"  # inside the app's data folder, never one of TOPS
 
 __all__ = ["RestoreFailed", "RollbackFailed", "check_archive", "restore", "read_result", "read_state",
            "read_snapshot", "run_worker"]
@@ -212,11 +213,48 @@ def _storage_checked(client: AdbClient, serial: str, data_dir: str, uid: int) ->
     return context
 
 
+def _check_files(client: AdbClient, serial: str, root_dir: str, uid: int, context: str,
+                 expected: dict[str, str], tops: set[str]) -> None:
+    """Every file under `root_dir` matches its checksum, and everything has the app's owner and label."""
+    names = sorted(expected)
+    for offset in range(0, len(names), VERIFY_BATCH):
+        batch = names[offset:offset + VERIFY_BATCH]
+        rows = client.shell(serial, "sha256sum", *(shlex.quote(f"{root_dir}/{name}") for name in batch)).splitlines()
+        found = {}
+        for row in rows:
+            digest, _, path = row.partition(" ")
+            found[path.strip().lstrip("*")] = digest
+        wrong = [name for name in batch if found.get(f"{root_dir}/{name}") != expected[name]]
+        if wrong:
+            missing = [name for name in wrong if f"{root_dir}/{name}" not in found]
+            raise RestoreFailed(f"A restored file did not match the backup: {', '.join(wrong[:3])}"
+                                f"{f' (and {len(wrong) - 3} more)' if len(wrong) > 3 else ''}"
+                                f"{'; not found on the phone' if missing == wrong else ''}.")
+    _check_owner(client, serial, root_dir, uid, context, tops)
+
+
+def _check_owner(client: AdbClient, serial: str, root_dir: str, uid: int, context: str, tops: set[str]) -> None:
+    for top in sorted(tops):
+        path = f"{root_dir}/{top}"
+        wrong_owner = client.shell(serial, "find", path, "\\(", "!", "-user", str(uid), "-o", "!", "-group", str(uid), "\\)", "-print")
+        labels = client.shell(serial, "find", path, "-exec", "ls", "-Zd", "{}", "+").splitlines()
+        if wrong_owner.strip() or any(row.split()[0] != context for row in labels if row.strip()):
+            raise RestoreFailed("Restored files have the wrong owner or security label.")
+
+
 def _write_data(client: AdbClient, serial: str, user_id: int, uid: int, context: str, archive: Path | None,
                 work: Path, remote: str, about_to_change) -> int:
     """Replaces the user's Facebook top folders with `archive` (None: removes them, for a user who
-    had none) and verifies every file's checksum, owner and label. Returns the files written."""
+    had none). Returns the files written.
+
+    The backup is unpacked into a staging folder inside the app's data folder and checked there
+    (checksum, owner, label): Facebook never reads that folder, so something on the phone starting
+    Facebook meanwhile (it rewrites `lacrima.xml`, deletes GkBootstrap files) cannot spoil the check,
+    and a bad copy fails before the user's data is touched. Then one shell command force-stops
+    Facebook, removes its folders and moves the staged ones in (a rename: contents, owner and label
+    stay as checked)."""
     data_dir = f"/data/user/{user_id}/{PACKAGE}"
+    staging = f"{data_dir}/{STAGING}"
     expected: dict[str, str] = {}
     tops: set[str] = set()
     if archive is not None:
@@ -224,40 +262,27 @@ def _write_data(client: AdbClient, serial: str, user_id: int, uid: int, context:
         expected, tops = build_payload(archive, payload, uid)
         client.push(serial, str(payload), f"{remote}/payload.tar.gz", timeout=180)
         payload.unlink(missing_ok=True)
-    if client.current_user(serial) == user_id:
-        raise RestoreFailed("This user came on screen. Nothing was changed; try again.")
-    client.shell(serial, "am", "force-stop", "--user", str(user_id), PACKAGE)
-    about_to_change()
-    for top in TOPS:
-        client.shell(serial, "rm", "-rf", f"{data_dir}/{top}")
+    client.shell(serial, "rm", "-rf", staging)
+    client.shell(serial, "mkdir", "-m", "700", staging)
     if archive is not None:
-        client.shell(serial, "tar", "-xzf", f"{remote}/payload.tar.gz", "-C", data_dir, timeout=180)
+        client.shell(serial, "tar", "-xzf", f"{remote}/payload.tar.gz", "-C", staging, timeout=180)
     for top in sorted(tops):
-        path = f"{data_dir}/{top}"
+        path = f"{staging}/{top}"
         client.shell(serial, "chown", "-R", f"{uid}:{uid}", path)
         client.shell(serial, "chcon", "-R", context, path)
         client.shell(serial, "find", path, "-type", "d", "-exec", "chmod", "700", "{}", "+")
-    names = sorted(expected)
-    for offset in range(0, len(names), VERIFY_BATCH):
-        batch = names[offset:offset + VERIFY_BATCH]
-        rows = client.shell(serial, "sha256sum", *(shlex.quote(f"{data_dir}/{name}") for name in batch)).splitlines()
-        found = {}
-        for row in rows:
-            digest, _, path = row.partition(" ")
-            found[path.strip().lstrip("*")] = digest
-        wrong = [name for name in batch if found.get(f"{data_dir}/{name}") != expected[name]]
-        if wrong:
-            # Named, so a retry can tell a copy error from Facebook writing to its files meanwhile.
-            missing = [name for name in wrong if f"{data_dir}/{name}" not in found]
-            raise RestoreFailed(f"A restored file did not match the backup: {', '.join(wrong[:3])}"
-                                f"{f' (and {len(wrong) - 3} more)' if len(wrong) > 3 else ''}"
-                                f"{'; not found on the phone' if missing == wrong else ''}.")
-    for top in sorted(tops):
-        path = f"{data_dir}/{top}"
-        wrong_owner = client.shell(serial, "find", path, "\\(", "!", "-user", str(uid), "-o", "!", "-group", str(uid), "\\)", "-print")
-        labels = client.shell(serial, "find", path, "-exec", "ls", "-Zd", "{}", "+").splitlines()
-        if wrong_owner.strip() or any(row.split()[0] != context for row in labels if row.strip()):
-            raise RestoreFailed("Restored files have the wrong owner or security label.")
+    _check_files(client, serial, staging, uid, context, expected, tops)
+    if client.current_user(serial) == user_id:
+        raise RestoreFailed("This user came on screen. Nothing was changed; try again.")
+    about_to_change()
+    swap = [f"am force-stop --user {int(user_id)} {PACKAGE}",
+            "rm -rf " + " ".join(shlex.quote(f"{data_dir}/{top}") for top in TOPS),
+            *(f"mv {shlex.quote(f'{staging}/{top}')} {shlex.quote(f'{data_dir}/{top}')}" for top in sorted(tops))]
+    # One quoted argument: `adb shell` joins its arguments with spaces (see identities.phone_reader).
+    client.shell(serial, "sh -c " + shlex.quote(" && ".join(swap)), timeout=120)
+    client.shell(serial, "rm", "-rf", staging)
+    # Facebook may run again by now; files it adds get its owner and label, so this check holds.
+    _check_owner(client, serial, data_dir, uid, context, tops)
     client.shell(serial, "sync")
     return len(expected)
 
@@ -373,7 +398,8 @@ def restore(client: AdbClient, serial: str, user_id: int, source: Path, out_dir:
                     raise RestoreFailed(f"The restore failed, and this user's previous data was put back. ({exc})") from exc
                 _stage(out_dir, "verified", data_changed=True)
             finally:
-                for command in (("rm", "-rf", remote), ("am", "force-stop", "--user", str(user_id), PACKAGE)):
+                for command in (("rm", "-rf", remote), ("rm", "-rf", f"{data_dir}/{STAGING}"),
+                                ("am", "force-stop", "--user", str(user_id), PACKAGE)):
                     try:
                         root.shell(serial, *command)
                     except AdbError as exc:

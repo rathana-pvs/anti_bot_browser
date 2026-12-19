@@ -43,6 +43,11 @@ export function SetupStatusLine({ profile, onChanged }: { profile: Profile; onCh
   const at = steps.findIndex(step => step.status === 'running');
   const failed = steps.find(step => step.status === 'failed');
   const done = steps.filter(step => step.status === 'passed').length;
+  if (running && progress.waiting) {
+    return <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-400" title={progress.waiting}>
+      <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+      <span className="truncate">Queued · {progress.waiting}</span></p>;
+  }
   if (at >= 0) {
     return <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-blue-300" title="Open the account to see every step">
       <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />

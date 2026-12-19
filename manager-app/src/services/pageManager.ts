@@ -91,6 +91,9 @@ export interface PageSuggestion {
   accounts: { profile_id: string; name: string; uid: string | null; where: PageAccount['where']; state: AdminState; hold_note: string | null }[];
   /** Known Pages with the same name: the accounts may belong there. */
   matching_pages: string[];
+  /** The name is also the Facebook login name on an account's phone user: the app there works as
+   * the Page, or it is a personal profile with followers. The person checks before saving it. */
+  own_login_name?: boolean;
 }
 
 export interface PagesOverview {

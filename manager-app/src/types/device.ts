@@ -111,6 +111,8 @@ export interface SetupProgress {
   profile_id: string;
   state: 'not_started' | 'running' | 'failed' | 'waiting_login' | 'done';
   steps: { key: string; label: string; status: SetupStepStatus; reason: string | null }[];
+  /** While a run waits its turn on the phone (another setup, a job or a user switch): why. */
+  waiting?: string | null;
   updated_at: string | null;
 }
 

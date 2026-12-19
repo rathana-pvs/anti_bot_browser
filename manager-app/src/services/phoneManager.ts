@@ -320,6 +320,8 @@ export interface RestoreResult {
   files?: number;
   detached_profile_id?: string | null;
   detached_profile_name?: string | null;
+  /** The replaced account was removed; its identity is kept only in the "Before restore" backup. */
+  removed_profile?: boolean;
   /** The account the restore made of the restored identity, when asked for. */
   created_profile_id?: string | null;
   created_profile_name?: string | null;

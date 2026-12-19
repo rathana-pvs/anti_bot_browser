@@ -267,6 +267,25 @@ def detach_from_user(profile_id: str, reason: str, *, binding: tuple[str, int, i
     return True
 
 
+def remove_detached_account(profile_id: str) -> bool:
+    """Removes an account that a restore took the Android user of. Its identity lives on only in
+    the "Before restore" backup taken before the restore; restoring that backup brings it back as a
+    new account. Frees its proxy and deletes its folder. Only an account `detach_from_user` has
+    unlinked is removed. False if it was not removed."""
+    import shutil
+    path = PROFILES_DIR / profile_id
+    with creation_lock():
+        try:
+            config = json.loads((path / "config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not detached_reason(config.get("runtime")):
+            return False
+        proxy_service.release_proxy(profile_id)
+        shutil.rmtree(path, ignore_errors=True)
+    return not path.exists()
+
+
 def is_android_profile(profile_id: str) -> bool:
     runtime = read_profile_runtime(profile_id)
     return bool(runtime and runtime.get("kind") == ANDROID_RUNTIME)

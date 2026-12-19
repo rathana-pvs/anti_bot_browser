@@ -48,8 +48,10 @@ def listing(serial: str) -> dict[str, Any]:
             recorded[held["user_id"]] = {"uid": held["uid"], "name": held["name"], "source": f"pm_{held['how']}",
                                          "status": "success", "recorded_at": held["at"], "binding_status": "observed"}
 
+    links = android_devices.linked_profiles()  # read every account once, not once per user
+
     def account(user_id: int, identity: dict | None) -> dict | None:
-        link = jobs.linked_account(phone, user_id, serials.get(user_id))
+        link = jobs.linked_account(phone, user_id, serials.get(user_id), links)
         if not link:
             return None
         uid = identities.account_uid(link["profile_id"])

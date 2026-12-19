@@ -1,3 +1,28 @@
+# Version 3.2.1
+
+- **Restores no longer fail when Facebook starts on the phone.** A restore now
+  unpacks and checks the backup in a staging folder, then swaps it in with
+  Facebook stopped. Errors like "A restored file did not match the backup:
+  shared_prefs/lacrima.xml" or "sha256sum: ... No such file or directory" are
+  gone, and a bad copy now fails before the user's data is touched.
+- **Backups and the "Before restore" snapshot** no longer fail when Facebook
+  deletes a file while it is being copied (it is stopped in the same step and
+  the copy is tried again).
+- **Restoring another identity removes the replaced account** instead of
+  putting it on hold. Its proxy is freed and its Facebook login stays in the
+  "Before restore" backup, so you can restore it later as a new account.
+- **Phone setups queue up**: several setups on one phone run one after
+  another, and wait (instead of failing) while a job, a user switch or ADB
+  root holds the phone. The setup card shows why it is queued.
+- **Pages**: a phone user whose Facebook works as a Page now gets that Page
+  suggested, with a warning to check it on the phone first.
+- **Faster dialogs**: Restore selected and other dialogs with many dropdowns
+  stay responsive, and the restore dialog no longer loses your picks while the
+  page refreshes.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.2.0
 
 - **Update an account's email on the phone**: on Devices, tick phone accounts

@@ -211,6 +211,20 @@ def test_a_persons_own_facebook_name_is_never_suggested_as_a_page(env):
     assert [s["name"] for s in pages.overview()["suggestions"]] == ["Daily News"]
 
 
+def test_a_phone_user_logged_in_as_its_page_is_suggested_and_flagged(env):
+    # Facebook on the phone works as the Page: Phone Manager reads the Page's name as the login.
+    env["names"] = {ANN: "Metro News", BOB: "Capitol Daily", CARA: "Capitol Daily"}
+    reading = {"kind": "page", "seen_at": "2026-12-01T00:00:00+00:00"}
+    env["account"]("a", "Metro News", ANN, phone=True, reading={**reading, "name": "Metro News", "followers": 11})
+    # Another identity has that login name too: it may be a person, so it stays out.
+    env["account"]("b", "Capitol Daily", BOB, phone=True, reading={**reading, "name": "Capitol Daily"})
+    [suggestion] = pages.overview()["suggestions"]
+    assert (suggestion["name"], suggestion["own_login_name"], suggestion["followers"]) == ("Metro News", True, 11)
+    env["account"]("c", "Daily News", "61500000044", phone=True, reading={**reading, "name": "Daily News"})
+    flags = {s["name"]: s["own_login_name"] for s in pages.overview()["suggestions"]}
+    assert flags == {"Metro News": True, "Daily News": False}
+
+
 def test_only_a_name_matching_the_account_or_a_known_page_is_suggested(env):
     reading = {"kind": "page", "seen_at": "2026-12-01T00:00:00+00:00"}
     env["account"]("a", "Village Stories", ANN, phone=True, reading={**reading, "name": "News & media website"})

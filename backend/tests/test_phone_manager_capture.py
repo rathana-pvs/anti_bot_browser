@@ -58,6 +58,7 @@ class FakePhone:
         self.connection = connection
         self.calls: list[tuple] = []
         self.tar = facebook_tar()
+        self.fail_copies = 0  # the next N copies fail: Facebook deleted a file while tar read it
 
     # AdbClient surface used by the capture and the admission checks
     def root_available(self, serial):
@@ -140,7 +141,12 @@ class FakePhone:
             return ""
         if command[0] == "sh":  # only the script after -c runs
             script = command[2] if len(command) > 2 else ""
-            return "yes" if "/databases" in script or "/shared_prefs" in script else ""
+            if "test -d " in script:
+                return "yes" if "/databases" in script or "/shared_prefs" in script else ""
+            return run_script(self, serial, script)
+        if command[:2] == ("tar", "-cf") and self.fail_copies:
+            self.fail_copies -= 1
+            raise AdbError("tar: databases/x-journal: No such file or directory")
         if command[0] == "sha256sum":
             digest = hashlib.sha256(self.tar).hexdigest()
             return ("0" * 64 if self.corrupt_copy else digest) + "  /data/local/tmp/x/app.tar"
@@ -157,6 +163,20 @@ def as_the_phone_parses(command):
     if re.search(r"(^|\s)[()](\s|$)", line):
         raise AssertionError(f"An unquoted bracket is a syntax error in the phone's shell: {line}")
     return tuple(shlex.split(line))
+
+
+def run_script(phone, serial, script: str) -> str:
+    """Runs a `sh -c` script's commands one by one; `; true` and `2>/dev/null` hide a failure."""
+    out = []
+    for part in re.split(r" && |; ", script):
+        if part.strip() == "true":
+            continue
+        try:
+            out.append(phone.shell(serial, part.replace(" 2>/dev/null", "")))
+        except AdbError:
+            if " 2>/dev/null" not in part or "; true" not in script:
+                raise
+    return "\n".join(out)
 
 
 def no_progress(stage, message):
@@ -203,6 +223,26 @@ def test_only_the_copied_folders_count_towards_the_size_limit(tmp_path):
     capture_op.capture(phone, USB, 11, tmp_path, no_progress)
     sizes = [call[1] for call in phone.calls if call[0] == "shell" and call[1].startswith("du ")]
     assert sizes == [f"du -sk /data/user/11/{PACKAGE}/databases /data/user/11/{PACKAGE}/shared_prefs"]
+    size_script = next(call[1] for call in phone.calls if call[0] == "shell" and call[1].startswith("sh -c du "))
+    assert size_script.endswith("2>/dev/null; true")  # a file Facebook deletes meanwhile does not fail it
+
+
+def test_facebook_deleting_a_file_during_the_copy_is_retried_with_facebook_stopped_again(tmp_path):
+    phone = FakePhone()
+    phone.fail_copies = capture_op.COPY_TRIES - 1
+    capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    assert (tmp_path / capture_op.ARCHIVE_NAME).exists()
+    copies = [call[1] for call in phone.calls if call[0] == "shell" and call[1].startswith("sh -c am force-stop")]
+    assert len(copies) == capture_op.COPY_TRIES and all(" && tar -cf " in copy for copy in copies)
+
+
+def test_a_copy_that_keeps_failing_stops_the_capture(tmp_path):
+    phone = FakePhone()
+    phone.fail_copies = capture_op.COPY_TRIES
+    with pytest.raises(AdbError, match="No such file"):
+        capture_op.capture(phone, USB, 11, tmp_path, no_progress)
+    assert not (tmp_path / capture_op.ARCHIVE_NAME).exists()
+    assert phone.running == set() and phone.current == 0 and not phone.root and not phone.staged
 
 
 def test_account_data_over_512_mib_is_refused_before_anything_is_copied(tmp_path, monkeypatch):
@@ -238,7 +278,7 @@ def test_a_phone_rooted_with_magisk_is_captured_through_su_without_touching_adb_
     assert origin["warnings"] == [] and (tmp_path / capture_op.ARCHIVE_NAME).exists()
     # ADB was never switched to root: the copy ran through su, and the pull as the shell user.
     assert not any(call[0] == "root" for call in phone.calls)
-    assert any(call[0] == "su" and call[1].startswith("tar ") for call in phone.calls)
+    assert any(call[0] == "su" and " && tar -cf " in call[1] for call in phone.calls)
     assert phone.running == set() and phone.current == 0 and not phone.staged
 
 

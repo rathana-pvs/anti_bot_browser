@@ -339,6 +339,10 @@ function UnlinkedPageDetail({ suggestion, pages, onChanged, onAddLink, onOpenAcc
       Facebook's ID for this Page is not known yet, so it has no follower history or health checks. Add its link
       (facebook.com/profile.php?id=…) when you have it. A PC account switched into the Page fills it in on its next visit.
     </Alert>
+    {suggestion.own_login_name && <Alert variant="warning">
+      Facebook on the phone is logged in under this same name, so the app there most likely works as this Page. A personal
+      profile with followers reads the same way: check on the phone that it is a Page before saving it.
+    </Alert>}
     <div>
       <div className="mb-2 flex items-center gap-2">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-400">Admins</h3>

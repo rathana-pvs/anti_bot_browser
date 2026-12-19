@@ -377,9 +377,16 @@ def _suggestions(active: list[dict], known_pages: list[dict]) -> list[dict[str, 
 
     A name that is a person's Facebook name (an identity Phone Manager knows) is left out: on a
     phone, a personal profile that shows a follower count reads like a Page header, so an account
-    not switched into its Page would otherwise suggest its own name as a Page."""
+    not switched into its Page would otherwise suggest its own name as a Page.
+
+    Except the account's own login name when the account is named after it too: a phone user whose
+    Facebook app works as the Page logs in as the Page, so Phone Manager reads the Page's name as
+    the identity's. It is suggested with `own_login_name`, so the person checks that it is a Page
+    and not a personal profile with followers before saving it."""
     known = {page["page_id"] for page in known_pages}
-    people = {name.casefold() for name in _identity_names().values()}
+    people: dict[str, set[str]] = {}
+    for uid, person in _identity_names().items():
+        people.setdefault(person.casefold(), set()).add(uid)
     by_name: dict[str, list[str]] = {}
     for page in known_pages:
         by_name.setdefault(page["name"].casefold(), []).append(page["page_id"])
@@ -387,12 +394,18 @@ def _suggestions(active: list[dict], known_pages: list[dict]) -> list[dict[str, 
     for account in active:
         reading = account["reading"] or {}
         name = reading.get("name")
-        if account["page_id"] in known or not name or name.casefold() in people:
+        if account["page_id"] in known or not name:
+            continue
+        logins = people.get(name.casefold())
+        own_login = bool(logins) and logins == {account["uid"]} and same_name(name, account["name"])
+        if logins and not own_login:
             continue
         if not (same_name(name, account["name"]) or name.casefold() in by_name) or _pc_personal(account):
             continue
         group = groups.setdefault(name.casefold(), {"name": name, "accounts": [], "followers": None,
-                                                    "matching_pages": by_name.get(name.casefold(), [])})
+                                                    "matching_pages": by_name.get(name.casefold(), []),
+                                                    "own_login_name": False})
+        group["own_login_name"] = group["own_login_name"] or own_login
         group["accounts"].append({"profile_id": account["profile_id"], "name": account["name"],
                                   "uid": account["uid"], "where": account["where"],
                                   "state": account["state"], "hold_note": account["hold_note"]})

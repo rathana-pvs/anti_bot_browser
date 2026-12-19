@@ -90,7 +90,7 @@ export function PhoneSetupCard({ active = true, profile, onOpenScreen, onChanged
         <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">{ICON[step.status]}</span>
         <span className="min-w-0">
           <span className={cn(step.status === 'pending' ? 'text-zinc-500' : 'text-zinc-200')}>{step.label}</span>
-          {step.status === 'failed' && step.reason && <span className="block break-words text-[11px] text-red-300">{step.reason}</span>}
+          {step.status === 'failed' && step.reason && !running && <span className="block break-words text-[11px] text-red-300">{step.reason}</span>}
           {step.status === 'passed' && step.reason && <span className="block break-words text-[11px] text-zinc-500">{step.reason}</span>}
         </span>
       </li>)}
@@ -105,7 +105,7 @@ export function PhoneSetupCard({ active = true, profile, onOpenScreen, onChanged
       </> : !running && progress?.state !== 'done' && <Button size="sm" loading={busy === 'action'} onClick={() => void act(() => startAccountSetup(profile.id))}>
         {failed ? <><RotateCcw className="mr-1.5 h-3.5 w-3.5" />Retry</> : started ? 'Continue setup' : 'Start setup'}</Button>}
       {running && <span className="flex items-center gap-1.5 text-[11px] text-zinc-400"><Loader2 className="h-3 w-3 animate-spin" />
-        Setting up… this can take a few minutes. You can leave this page.</span>}
+        {progress?.waiting ? `Queued: ${progress.waiting}. It starts by itself.` : 'Setting up… this can take a few minutes. You can leave this page.'}</span>}
     </div>
     {error && <p role="alert" className="mt-2 break-words text-[11px] text-red-300">{error}</p>}
   </section>;

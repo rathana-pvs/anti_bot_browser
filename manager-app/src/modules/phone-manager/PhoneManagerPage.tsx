@@ -19,7 +19,7 @@ import { Dialog } from '../../components/ui/Dialog';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Field } from '../../components/ui/Field';
 import { Input } from '../../components/ui/Input';
-import { Select } from '../../components/ui/Select';
+import { Select, SelectOption } from '../../components/ui/Select';
 import { Spinner } from '../../components/ui/Spinner';
 import { Tabs } from '../../components/ui/Tabs';
 import { useAppDialog } from '../../components/ui/AppDialogProvider';
@@ -1026,7 +1026,7 @@ function JobOutcome({ job }: { job: MaintenanceJob }) {
     <ChangeLine change={result.account_change} />
     {result.snapshot_backup_id && <p>The previous data is saved as a “Before restore” backup.</p>}
     {result.detached_profile_id && <p className="text-amber-300">
-      {result.detached_profile_name ?? 'The account'} was unlinked from this user and put on hold.
+      {result.detached_profile_name ?? 'The account'} {result.removed_profile ? 'was removed from Accounts. Its Facebook login is kept in the “Before restore” backup.' : 'was unlinked from this user and put on hold.'}
       {!result.created_profile_id && !result.create_error && ' Import the restored identity as a new account on the Devices page.'}</p>}
     {result.created_profile_id && <p className="text-emerald-300">
       {result.created_profile_name ?? 'A new account'} was added to Accounts for this user. Open it to set it up on the phone.</p>}
@@ -1808,9 +1808,12 @@ function RestoreManyProgress({ run, phones, backups, onDismiss }: {
 }
 
 /** Restore several backups into users of one phone: each backup gets its own user, free users first. */
-function RestoreManyDialog({ backups: picked, phones, onClose, onStarted }: {
+function RestoreManyDialog({ backups: initial, phones, onClose, onStarted }: {
   backups: OwnBackup[]; phones: AndroidDevice[]; onClose: () => void; onStarted: (serial: string, status: RestoreManyStatus) => void;
 }) {
+  // The backups chosen when the dialog opened. The page behind keeps refreshing its lists; that
+  // must not reload the phone's users or clear the users picked here.
+  const [picked] = useState(initial);
   // Backups taken out of this run (more backups than free users, or picked by mistake).
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const backups = useMemo(() => picked.filter(backup => !removed.has(backup.id)), [picked, removed]);
@@ -1842,13 +1845,41 @@ function RestoreManyDialog({ backups: picked, phones, onClose, onStarted }: {
   const chosen = backups.map(backup => targets[backup.id]).filter(Boolean);
   const unassigned = backups.filter(backup => !targets[backup.id]).map(backup => backup.id);
   const duplicate = chosen.length !== new Set(chosen).size;
-  const withAccount = backups.map(backup => users?.find(user => String(user.user_id) === targets[backup.id]))
-    .filter((user): user is PhoneIdentityRow => !!user?.account);
+  // Users whose account is a different identity from the backup going in: that account is removed.
+  const withAccount = backups.map(backup => {
+    const user = users?.find(row => String(row.user_id) === targets[backup.id]);
+    return user?.account && !(backup.identity_uid && backup.identity_uid === user.account.facebook_uid) ? user : null;
+  }).filter((user): user is PhoneIdentityRow => !!user);
   const blocked = !phone ? 'Choose a phone.'
     : phone.state !== 'device' ? 'Connect this phone first.'
       : phone.connection !== 'usb' ? 'Connect this phone by USB: a restore restarts ADB, which drops Wi-Fi.'
         : phone.health?.root_available === false ? NO_ROOT
           : null;
+  // Each row's choices, worked out once per change of the users or picks, not on every redraw:
+  // the page behind refreshes every few seconds, and each dropdown mounts all of its options.
+  const noFacebookKey = (phone?.last_scan?.users ?? []).filter(user => user.facebook_installed === false).map(user => user.user_id).join(',');
+  const userOptions = useMemo(() => {
+    const noFacebook = new Set(noFacebookKey ? noFacebookKey.split(',') : []);
+    return (users ?? []).map(user => ({
+      value: String(user.user_id),
+      label: `${userLabel(user)}${user.account ? ` · ${user.account.name}` : user.identity?.uid ? ' · someone logged in' : ' · free'}`
+        + (noFacebook.has(String(user.user_id)) ? ' · no Facebook yet' : ''),
+    }));
+  }, [users, noFacebookKey]);
+  const rowOptions = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const backup of backups) {
+      const target = targets[backup.id];
+      if (target) count.set(target, (count.get(target) ?? 0) + 1);
+    }
+    return Object.fromEntries(backups.map(backup => {
+      const own = targets[backup.id];
+      return [backup.id, userOptions.filter(option => !count.get(option.value) || (option.value === own && count.get(own) === 1))];
+    }));
+  }, [backups, targets, userOptions]);
+  const pick = useCallback((backupId: string, value: string) => setTargets(current => ({ ...current, [backupId]: value })), []);
+  const leaveOut = useCallback((backupId: string) => setRemoved(current => new Set([...current, backupId])), []);
+
   const ready = !blocked && !!users && chosen.length === backups.length && !duplicate && (withAccount.length === 0 || confirmed);
 
   const start = async () => {
@@ -1889,29 +1920,8 @@ function RestoreManyDialog({ backups: picked, phones, onClose, onStarted }: {
             <tr><th className="px-3 py-2 font-medium">Backup</th><th className="px-3 py-2 font-medium">Into Android user</th><th className="w-8 px-1 py-2" /></tr>
           </thead>
           <tbody>
-            {backups.map(backup => {
-              const taken = new Set(backups.filter(other => other.id !== backup.id && targets[other.id]).map(other => targets[other.id]));
-              return <tr key={backup.id} className="border-t border-zinc-800/70 align-middle">
-                <td className="px-3 py-2">
-                  <p className="break-all text-zinc-100">{backup.profile_name ?? backup.identity_name ?? backup.filename}</p>
-                  <p className="text-[11px] text-zinc-500">{backup.filename}{backup.in_use?.account ? ` · now ${backup.in_use.account.name}` : ''}</p>
-                </td>
-                <td className="w-72 px-3 py-2">
-                  <Select value={targets[backup.id] ?? ''} ariaLabel={`Android user for ${backup.filename}`} contentClassName="z-[400]" placeholder="Choose a user"
-                    onValueChange={value => setTargets(current => ({ ...current, [backup.id]: value }))}
-                    options={users.filter(user => !taken.has(String(user.user_id))).map(user => ({
-                      value: String(user.user_id),
-                      label: `${userLabel(user)}${user.account ? ` · ${user.account.name}` : user.identity?.uid ? ' · someone logged in' : ' · free'}`
-                        + (facebookInScan(phone, user.user_id) === false ? ' · no Facebook yet' : ''),
-                    }))} />
-                </td>
-                <td className="px-1 py-2 text-right">
-                  <Button size="sm" variant="ghost" disabled={backups.length === 1} onClick={() => remove([backup.id])}
-                    title="Leave this backup out of the restore" aria-label={`Leave out ${backup.filename}`}>
-                    <X className="h-3.5 w-3.5" /></Button>
-                </td>
-              </tr>;
-            })}
+            {backups.map(backup => <RestoreTargetRow key={backup.id} backup={backup} value={targets[backup.id] ?? ''}
+              options={rowOptions[backup.id]} onPick={pick} onLeaveOut={leaveOut} only={backups.length === 1} />)}
           </tbody>
         </table>
       </div>}
@@ -1936,17 +1946,42 @@ function RestoreManyDialog({ backups: picked, phones, onClose, onStarted }: {
         <li>Facebook is not opened and nothing logs in.</li>
       </ul>
       {withAccount.length > 0 && <Alert variant="warning">
-        <p>{withAccount.length === 1 ? 'One chosen user holds an account' : `${withAccount.length} chosen users hold accounts`}: {withAccount.map(user => user.account!.name).join(', ')}.
-          Restoring another identity there unlinks that account and puts it on hold. It is kept, not deleted.</p>
+        <p className="font-medium">{withAccount.length === 1 ? 'One account will be replaced' : `${withAccount.length} accounts will be replaced`}</p>
+        <p className="mt-1">{withAccount.map(user => user.account!.name).join(', ')}</p>
+        <p className="mt-2">{withAccount.length === 1 ? 'This account is' : 'These accounts are'} removed from Accounts after the restore, and
+          {withAccount.length === 1 ? ' its proxy is' : ' their proxies are'} freed. {withAccount.length === 1 ? 'Its' : 'Each one’s'} Facebook login
+          is kept in the “Before restore” backup, so you can restore it later as a new account.</p>
         <label className="mt-2 flex items-center gap-2 text-zinc-200">
-          <Checkbox checked={confirmed} onCheckedChange={setConfirmed} ariaLabel="Confirm unlinking the accounts" />
-          Unlink {withAccount.length === 1 ? 'it' : 'them'} and put {withAccount.length === 1 ? 'it' : 'them'} on hold
+          <Checkbox checked={confirmed} onCheckedChange={setConfirmed} ariaLabel="Confirm removing the accounts" />
+          I understand. Remove {withAccount.length === 1 ? 'it' : 'them'} and keep {withAccount.length === 1 ? 'it' : 'them'} only as {withAccount.length === 1 ? 'a backup' : 'backups'}
         </label>
       </Alert>}
       {error && <Alert variant="warning">{error}</Alert>}
     </div>
   </Dialog>;
 }
+
+/** One backup of a restore into many users; drawn again only when its own pick or choices change. */
+const RestoreTargetRow = memo(function RestoreTargetRow({ backup, value, options, onPick, onLeaveOut, only }: {
+  backup: OwnBackup; value: string; options: SelectOption[]; onPick: (backupId: string, value: string) => void;
+  onLeaveOut: (backupId: string) => void; only: boolean;
+}) {
+  return <tr className="border-t border-zinc-800/70 align-middle">
+    <td className="px-3 py-2">
+      <p className="break-all text-zinc-100">{backup.profile_name ?? backup.identity_name ?? backup.filename}</p>
+      <p className="text-[11px] text-zinc-500">{backup.filename}{backup.in_use?.account ? ` · now ${backup.in_use.account.name}` : ''}</p>
+    </td>
+    <td className="w-72 px-3 py-2">
+      <Select value={value} ariaLabel={`Android user for ${backup.filename}`} contentClassName="z-[400]" placeholder="Choose a user"
+        onValueChange={next => onPick(backup.id, next)} options={options} />
+    </td>
+    <td className="px-1 py-2 text-right">
+      <Button size="sm" variant="ghost" disabled={only} onClick={() => onLeaveOut(backup.id)}
+        title="Leave this backup out of the restore" aria-label={`Leave out ${backup.filename}`}>
+        <X className="h-3.5 w-3.5" /></Button>
+    </td>
+  </tr>;
+});
 
 /** Choose a phone and user for a backup, see what the restore will do, and start it. */
 const KIND: Record<OwnBackup['kind'], string> = { backup: 'Backup', before_restore: 'Before restore', imported: 'Imported' };
@@ -2008,11 +2043,16 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
   }, []);
 
   const groups = useMemo(() => groupBackups(backups ?? []), [backups]);
+  const groupByKey = useMemo(() => new Map(groups.map(group => [group.key, group])), [groups]);
   // One identity per phone: an identity on a user this run doesn't overwrite is not offered.
-  const ticked = new Set(users.map(user => user.user_id));
-  const heldElsewhere = new Set(phoneUsers.filter(user => !ticked.has(user.user_id))
-    .flatMap(user => [user.identity?.uid, user.account?.facebook_uid]).filter((uid): uid is string => !!uid));
-  const offered = groups.filter(group => !group.uid || !heldElsewhere.has(group.uid));
+  // The page behind redraws every few seconds with new arrays: work from the users' IDs.
+  const tickedKey = users.map(user => user.user_id).join(',');
+  const offered = useMemo(() => {
+    const ticked = new Set(tickedKey.split(',').map(Number));
+    const heldElsewhere = new Set(phoneUsers.filter(user => !ticked.has(user.user_id))
+      .flatMap(user => [user.identity?.uid, user.account?.facebook_uid]).filter((uid): uid is string => !!uid));
+    return groups.filter(group => !group.uid || !heldElsewhere.has(group.uid));
+  }, [groups, phoneUsers, tickedKey]);
   const hiddenCount = groups.length - offered.length;
 
   // To start with, each user gets an identity nobody uses, in name order.
@@ -2025,7 +2065,7 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
   };
   useEffect(() => { if (backups) setTargets(current => fill(users, current)); }, [backups]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const groupOf = (userId: number) => groups.find(group => group.key === targets[userId]) ?? null;
+  const groupOf = (userId: number) => groupByKey.get(targets[userId]) ?? null;
   const missing = rows.filter(user => !groupOf(user.user_id));
   const withAccount = rows.filter(user => !!user.account && groupOf(user.user_id)?.uid !== user.account.facebook_uid);
   // Identities in use on the PC or another phone: restoring them here as well needs a yes.
@@ -2056,11 +2096,28 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
     }
   };
 
-  const describe = (group: BackupGroup) => {
+  // Each row's choices, worked out only when the identities or picks change, not on every redraw.
+  const groupOptions = useMemo(() => offered.map(group => {
     const use = bestBackup(group).in_use;
-    return `${group.name ?? (group.uid ? 'Name unknown' : group.backups[0].filename)}${group.uid ? ` · ${group.uid}` : ''}`
-      + (use ? ` · ${use.account ? `${use.account.name}, ` : ''}${use.where ?? 'in use'}` : ' · unused');
-  };
+    return {
+      value: group.key,
+      label: `${group.name ?? (group.uid ? 'Name unknown' : group.backups[0].filename)}${group.uid ? ` · ${group.uid}` : ''}`
+        + (use ? ` · ${use.account ? `${use.account.name}, ` : ''}${use.where ?? 'in use'}` : ' · unused'),
+    };
+  }), [offered]);
+  const rowsKey = rows.map(user => user.user_id).join(',');
+  const rowOptions = useMemo(() => {
+    const ids = rowsKey ? rowsKey.split(',').map(Number) : [];
+    const count = new Map<string, number>();
+    for (const id of ids) if (targets[id]) count.set(targets[id], (count.get(targets[id]) ?? 0) + 1);
+    return Object.fromEntries(ids.map(id => [id, groupOptions.filter(option =>
+      !count.get(option.value) || (option.value === targets[id] && count.get(option.value) === 1))]));
+  }, [rowsKey, targets, groupOptions]);
+  const pick = useCallback((userId: number, value: string) => setTargets(current => ({ ...current, [userId]: value })), []);
+  const leaveOut = useCallback((userId: number) => {
+    setRemoved(current => new Set(current).add(userId));
+    setTargets(current => ({ ...current, [userId]: '' }));
+  }, []);
 
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }} className="max-w-3xl"
     title={`Restore into ${rows.length} user${rows.length === 1 ? '' : 's'} on ${phone.label}`}
@@ -2080,27 +2137,8 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
             <tr><th className="px-3 py-2 font-medium">Android user</th><th className="px-3 py-2 font-medium">Identity to restore</th><th className="w-8 px-1 py-2" /></tr>
           </thead>
           <tbody>
-            {rows.map(user => {
-              const taken = new Set(rows.filter(other => other.user_id !== user.user_id).map(other => targets[other.user_id]).filter(Boolean));
-              return <tr key={user.user_id} className="border-t border-zinc-800/70 align-middle">
-                <td className="px-3 py-2">
-                  <p className="text-zinc-100">{userLabel(user)} · User {user.user_id}</p>
-                  <p className="text-[11px] text-zinc-500">{user.account ? `Account ${user.account.name}`
-                    : user.identity?.uid ? `Now ${user.identity.name || user.identity.uid}` : 'Free'}</p>
-                </td>
-                <td className="w-[26rem] px-3 py-2">
-                  <Select value={targets[user.user_id] ?? ''} ariaLabel={`Identity for user ${user.user_id}`} contentClassName="z-[400]"
-                    placeholder="Choose an identity" onValueChange={value => setTargets(current => ({ ...current, [user.user_id]: value }))}
-                    options={offered.filter(group => !taken.has(group.key)).map(group => ({ value: group.key, label: describe(group) }))} />
-                </td>
-                <td className="px-1 py-2 text-right">
-                  <Button size="sm" variant="ghost" disabled={rows.length === 1} aria-label={`Leave out user ${user.user_id}`}
-                    title="Leave this user out of the restore"
-                    onClick={() => { setRemoved(current => new Set(current).add(user.user_id)); setTargets(current => ({ ...current, [user.user_id]: '' })); }}>
-                    <X className="h-3.5 w-3.5" /></Button>
-                </td>
-              </tr>;
-            })}
+            {rows.map(user => <RestoreUserRow key={user.user_id} user={user} value={targets[user.user_id] ?? ''}
+              options={rowOptions[user.user_id] ?? []} onPick={pick} onLeaveOut={leaveOut} only={rows.length === 1} />)}
           </tbody>
         </table>
       </div>}
@@ -2122,11 +2160,14 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
         <li>Facebook is not opened and nothing logs in.</li>
       </ul>
       {withAccount.length > 0 && <Alert variant="warning">
-        <p>{withAccount.length === 1 ? 'One user holds an account' : `${withAccount.length} users hold accounts`}: {withAccount.map(user => user.account!.name).join(', ')}.
-          Restoring another identity there unlinks that account and puts it on hold. It is kept, not deleted.</p>
+        <p className="font-medium">{withAccount.length === 1 ? 'One account will be replaced' : `${withAccount.length} accounts will be replaced`}</p>
+        <p className="mt-1">{withAccount.map(user => user.account!.name).join(', ')}</p>
+        <p className="mt-2">{withAccount.length === 1 ? 'This account is' : 'These accounts are'} removed from Accounts after the restore, and
+          {withAccount.length === 1 ? ' its proxy is' : ' their proxies are'} freed. {withAccount.length === 1 ? 'Its' : 'Each one’s'} Facebook login
+          is kept in the “Before restore” backup, so you can restore it later as a new account.</p>
         <label className="mt-2 flex items-center gap-2 text-zinc-200">
-          <Checkbox checked={unlink} onCheckedChange={setUnlink} ariaLabel="Confirm unlinking the accounts" />
-          Unlink {withAccount.length === 1 ? 'it' : 'them'} and put {withAccount.length === 1 ? 'it' : 'them'} on hold
+          <Checkbox checked={unlink} onCheckedChange={setUnlink} ariaLabel="Confirm removing the accounts" />
+          I understand. Remove {withAccount.length === 1 ? 'it' : 'them'} and keep {withAccount.length === 1 ? 'it' : 'them'} only as {withAccount.length === 1 ? 'a backup' : 'backups'}
         </label>
       </Alert>}
       {elsewhere.length > 0 && <Alert variant="warning">
@@ -2142,6 +2183,29 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
     </div>
   </Dialog>;
 }
+
+/** One Android user of a restore into many users; drawn again only when its own pick or choices change. */
+const RestoreUserRow = memo(function RestoreUserRow({ user, value, options, onPick, onLeaveOut, only }: {
+  user: PhoneIdentityRow; value: string; options: SelectOption[]; onPick: (userId: number, value: string) => void;
+  onLeaveOut: (userId: number) => void; only: boolean;
+}) {
+  return <tr className="border-t border-zinc-800/70 align-middle">
+    <td className="px-3 py-2">
+      <p className="text-zinc-100">{userLabel(user)} · User {user.user_id}</p>
+      <p className="text-[11px] text-zinc-500">{user.account ? `Account ${user.account.name}`
+        : user.identity?.uid ? `Now ${user.identity.name || user.identity.uid}` : 'Free'}</p>
+    </td>
+    <td className="w-[26rem] px-3 py-2">
+      <Select value={value} ariaLabel={`Identity for user ${user.user_id}`} contentClassName="z-[400]"
+        placeholder="Choose an identity" onValueChange={next => onPick(user.user_id, next)} options={options} />
+    </td>
+    <td className="px-1 py-2 text-right">
+      <Button size="sm" variant="ghost" disabled={only} aria-label={`Leave out user ${user.user_id}`}
+        title="Leave this user out of the restore" onClick={() => onLeaveOut(user.user_id)}>
+        <X className="h-3.5 w-3.5" /></Button>
+    </td>
+  </tr>;
+});
 
 /** From the Android users tab: pick an identity, then one of its backups, and write it into this
  * user. Whatever the user holds is overwritten (saved first as a "Before restore" backup). */
@@ -2293,10 +2357,11 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
           Facebook isn’t installed for this user yet. It is installed from the copy on the phone, and Android’s setup is marked done, first.
         </Alert>}
         {preview.detaches_account && preview.account && <Alert variant="warning">
-          <p>{label} holds the account <strong>{preview.account.name}</strong>, a different identity. After the restore it is unlinked from this user and put on hold (kept, not deleted).</p>
+          <p>{label} holds the account <strong>{preview.account.name}</strong>, a different Facebook account. After the restore,
+            {' '}{preview.account.name} is removed from Accounts and its proxy is freed. Its Facebook login is kept in the “Before restore” backup.</p>
           <label className="mt-2 flex items-center gap-2 text-zinc-200">
-            <Checkbox checked={unlink} onCheckedChange={setUnlink} ariaLabel="Confirm unlinking the account" />
-            Unlink {preview.account.name} and overwrite
+            <Checkbox checked={unlink} onCheckedChange={setUnlink} ariaLabel="Confirm removing the account" />
+            Remove {preview.account.name} and overwrite
           </label>
         </Alert>}
         {duplicate && <Alert variant="danger">{duplicate}</Alert>}
@@ -2416,10 +2481,10 @@ function RestoreDialog({ choice, phones, onClose, onStarted }: {
         </Alert>}
         {preview.detaches_account && preview.account && <Alert variant="warning">
           <p>{target} holds the account <strong>{preview.account.name}</strong>. This backup isn’t a Phone Manager backup of that account, so it counts as a different Facebook identity.</p>
-          <p className="mt-1">After a successful restore, {preview.account.name} is unlinked from this user and put on hold. It is kept, not deleted.</p>
+          <p className="mt-1">After a successful restore, {preview.account.name} is removed from Accounts and its proxy is freed. Its Facebook login is kept in the “Before restore” backup.</p>
           <label className="mt-2 flex items-center gap-2 text-zinc-200">
-            <Checkbox checked={confirmed} onCheckedChange={setConfirmed} ariaLabel="Confirm unlinking the account" />
-            Unlink {preview.account.name} and put it on hold
+            <Checkbox checked={confirmed} onCheckedChange={setConfirmed} ariaLabel="Confirm removing the account" />
+            Remove {preview.account.name} and overwrite
           </label>
         </Alert>}
         {preview.duplicate_refusal && <Alert variant="danger">{preview.duplicate_refusal}</Alert>}

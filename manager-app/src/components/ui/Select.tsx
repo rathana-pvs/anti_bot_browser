@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
@@ -29,8 +30,13 @@ export function Select({
   className,
   contentClassName,
 }: SelectProps) {
+  // Radix mounts every option even while the list is closed. A dialog with many dropdowns of
+  // many options each then holds thousands of items and redraws them all: closed, only the
+  // chosen option is mounted (the trigger shows its text), and the full list mounts on opening.
+  const [open, setOpen] = useState(false);
+  const mounted = open ? options : options.filter(option => option.value === value);
   return (
-    <SelectPrimitive.Root value={value} onValueChange={onValueChange} disabled={disabled}>
+    <SelectPrimitive.Root value={value} onValueChange={onValueChange} disabled={disabled} open={open} onOpenChange={setOpen}>
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
         className={twMerge(
@@ -56,7 +62,7 @@ export function Select({
           )}
         >
           <SelectPrimitive.Viewport>
-            {options.map(renderItem)}
+            {mounted.map(renderItem)}
           </SelectPrimitive.Viewport>
         </SelectPrimitive.Content>
       </SelectPrimitive.Portal>

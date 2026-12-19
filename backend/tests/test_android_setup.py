@@ -236,6 +236,9 @@ def phone(tmp_path, monkeypatch):
     monkeypatch.setattr(proxy_service, "PROXY_POOL_FILE", pool)
     fake.get_ready_runs = []
     monkeypatch.setattr(android_setup, "start_get_ready", lambda pid: fake.get_ready_runs.append(pid))
+    from backend.services import android_jobs
+    monkeypatch.setattr(android_jobs, "run_get_ready",
+                        lambda pid: fake.get_ready_runs.append(pid) or {"status": "failed", "reason": "not run in tests"})
     (root / "profile_020").mkdir(parents=True)
     (root / "profile_020" / "config.json").write_text(json.dumps({
         "id": "profile_020", "name": "Anna", "group": "Shop",
@@ -658,3 +661,52 @@ def test_adding_a_phone_user_whose_facebook_account_is_already_an_account_says_s
     assert not isinstance(caught.value, android_devices.IdentityTaken)
     assert 'labelled "Anna"' in str(caught.value) and 'already the account "Empire"' in str(caught.value)
     assert "same proxy" not in str(caught.value)
+
+
+def test_setup_waits_for_a_busy_phone_instead_of_failing(phone, monkeypatch):
+    """Several setups started on one phone used to fail at once with "already switching users"."""
+    import threading
+    monkeypatch.setattr(android_setup, "WAIT_POLL_S", 0.01)
+    ctx = android_setup._Context("profile_020")
+    android_setup._running.add("profile_020")
+    with android_devices.phone_lock("PIXEL"):  # another setup (or a switch) has the phone
+        thread = threading.Thread(target=android_setup._run, args=(ctx,), daemon=True)
+        thread.start()
+        for _ in range(200):
+            if android_setup.progress("profile_020").get("waiting"):
+                break
+            threading.Event().wait(0.01)
+        progress = android_setup.progress("profile_020")
+        assert "switching users" in progress["waiting"]
+        assert statuses(progress)["phone_ready"] == "pending"
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    progress = android_setup.progress("profile_020")
+    assert progress["state"] == "done" and progress["waiting"] is None
+
+
+def test_setups_on_one_phone_take_turns_in_order():
+    import threading
+    order, first_in = [], threading.Event()
+    release_first = threading.Event()
+
+    def setup(profile_id, hold=None):
+        with android_setup._phone_turn("PIXEL", profile_id):
+            order.append(profile_id)
+            if hold:
+                first_in.set()
+                hold.wait(5)
+
+    import unittest.mock
+    with unittest.mock.patch.object(android_setup, "_set_waiting", lambda *_: None):
+        first = threading.Thread(target=setup, args=("a", release_first))
+        first.start()
+        first_in.wait(5)
+        second = threading.Thread(target=setup, args=("b",))
+        second.start()
+        threading.Event().wait(0.05)
+        assert order == ["a"]  # b waits for a's turn to end
+        release_first.set()
+        first.join(5)
+        second.join(5)
+    assert order == ["a", "b"] and not android_setup._turns
