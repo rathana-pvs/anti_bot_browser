@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Cpu, Globe, Loader2, Monitor, Shield, Smartphone, X } from 'lucide-react';
 import { fetchProfileDefaults } from '../services/api';
 import { BehaviorMode, ProfileCreateRequest, ReelTemplateSelection, RequestedEnvironment, ResourceLimits } from '../types/profile';
-import { formatProxyGeography, freeProxies, isPoorProxy, proxyOptionLabel, ProxyItem, usableOn } from '../types/proxy';
+import { autoPickable, formatProxyGeography, freeProxies, isPoorProxy, proxyOptionLabel, ProxyItem, usableOn } from '../types/proxy';
 import { useProxySourceFilter } from './ProxySourceFilter';
 import { centralAutoCity, isCentralAuto, useCentralAuto } from './centralAuto';
 
@@ -62,7 +62,7 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
   const [cpuOptions, setCpuOptions] = useState([1, 2, 4, 6, 8]);
   const [memoryOptions, setMemoryOptions] = useState([1024, 2048, 3072, 4096, 6144, 8192]);
   const [resolutions, setResolutions] = useState(RESOLUTION_OPTIONS.map((item) => item.value));
-  const [networkChoice, setNetworkChoice] = useState(() => pcProxies(proxies).find((proxy) => !isPoorProxy(proxy))?.id || 'direct');
+  const [networkChoice, setNetworkChoice] = useState(() => pcProxies(proxies).find(autoPickable)?.id || 'direct');
   const networkChoiceRef = useRef(networkChoice);
   const networkTouched = useRef(false);
   const proxiesRef = useRef(proxies);
@@ -84,7 +84,7 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
     setName(`Account ${existingCountRef.current + 1}`);
     setGroup('');
     networkTouched.current = false;
-    const defaultChoice = pcProxies(proxiesRef.current).find((proxy) => !isPoorProxy(proxy))?.id || 'direct';
+    const defaultChoice = pcProxies(proxiesRef.current).find(autoPickable)?.id || 'direct';
     networkChoiceRef.current = defaultChoice;
     setNetworkChoice(defaultChoice);
     setAdvancedOpen(false);
@@ -123,7 +123,7 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || isSaving || networkTouched.current) return;
-    const firstAvailable = pcProxies(proxies).find((proxy) => !isPoorProxy(proxy));
+    const firstAvailable = pcProxies(proxies).find(autoPickable);
     const choice = firstAvailable?.id || 'direct';
     if (choice === networkChoiceRef.current) return;
     networkChoiceRef.current = choice;
@@ -137,10 +137,10 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
 
   // The central server's cities, offered even when this PC holds no free proxy from it.
   const central = useCentralAuto('pc', isOpen);
-  // Choosing a source moves the choice to that source's best free proxy (or, for the central server, a new one).
-  const sourceFilter = useProxySourceFilter(pcProxies(proxies), networkChoice, (inSource, sourceId) => {
-    const best = inSource.find((proxy) => !isPoorProxy(proxy)) ?? inSource[0];
-    if (!best && sourceId && sourceId === central.source?.id && central.options[0]) { handleNetworkChange(central.options[0].value); return; }
+  // Choosing a source moves the choice to that source's best free proxy. Never to a central server
+  // proxy: those are only used when picked by hand.
+  const sourceFilter = useProxySourceFilter(pcProxies(proxies), networkChoice, (inSource) => {
+    const best = inSource.find(autoPickable);
     if (best && !inSource.some((proxy) => proxy.id === networkChoiceRef.current)) handleNetworkChange(best.id);
   }, central.source);
   const autoOptions = !sourceFilter.source || sourceFilter.source === central.source?.id ? central.options : [];

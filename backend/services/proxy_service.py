@@ -251,14 +251,20 @@ def _add_holder(pool: list, entry: dict, profile_id: str) -> None:
         _set_holders(entry, holders(entry) + [profile_id])
 
 
+def is_central(proxy: dict) -> bool:
+    """Leased from the central server (see central_server)."""
+    return bool(proxy.get("lease_id")) or (proxy_sources.source_of(proxy) or {}).get("provider") == "central"
+
+
 def assign_proxy(profile_id: str, surface: str | None = None, source_id: str | None = None) -> dict | None:
     """Gives the account a pool proxy with room, preferring the least shared one. `surface`
-    ('pc' or 'phone') keeps to sources allowed there; `source_id` keeps to one source."""
+    ('pc' or 'phone') keeps to sources allowed there; `source_id` keeps to one source.
+    Never a central server proxy: those are only used when chosen by hand."""
     with _proxy_assignment_lock:
         pool = load_proxy_pool()
         limit = account_limit()
         choices = [p for p in pool if not is_poor(p) and p.get("group") != "Poor proxy"
-                   and not p.get("held_by_phone") and has_room(p, profile_id, limit)
+                   and not p.get("held_by_phone") and not is_central(p) and has_room(p, profile_id, limit)
                    and proxy_sources.allowed_on(p, surface)
                    and (source_id is None or p.get("source_id") == source_id)]
         if not choices:

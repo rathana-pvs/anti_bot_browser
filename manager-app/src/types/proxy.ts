@@ -164,6 +164,10 @@ export function proxyWarnings(proxy: ProxyItem): string[] {
   return [proxy.rating?.stable === false && 'Unstable', proxy.check?.ip_changed && 'IP changed'].filter(Boolean) as string[];
 }
 export const isPoorProxy = (proxy: ProxyItem) => proxy.group === 'Poor proxy';
+/** Leased from the central server. */
+export const isCentralProxy = (proxy: ProxyItem) => Boolean(proxy.lease_id);
+/** A proxy a form may choose by itself: not poor, and never a central server one (those only by hand). */
+export const autoPickable = (proxy: ProxyItem) => !isPoorProxy(proxy) && !isCentralProxy(proxy);
 
 /** The accounts using this proxy. */
 export function proxyHolders(proxy: ProxyItem): string[] {

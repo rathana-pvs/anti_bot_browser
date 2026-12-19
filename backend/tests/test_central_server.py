@@ -150,9 +150,11 @@ def test_central_sources_lease_sync_and_return_proxies(server):
     with pytest.raises(central_server.CentralError, match="No free proxy"):
         central_server.lease_proxies(source["id"], 1)
 
-    # Entries share the relay address; accounts get their own entry by username.
-    first = proxy_service.assign_proxy("acc-1", source_id=source["id"])
-    second = proxy_service.assign_proxy("acc-2", source_id=source["id"])
+    # Entries share the relay address; accounts get their own entry by username. Auto-assignment never
+    # picks a central proxy, so they are chosen by hand.
+    assert proxy_service.assign_proxy("acc-1", source_id=source["id"]) is None
+    first = proxy_service.assign_proxy_by_id("acc-1", pool[0]["id"])
+    second = proxy_service.assign_proxy_by_id("acc-2", pool[1]["id"])
     assert first["username"] != second["username"]
     phone = proxy_service.hold_phone_proxy("acc-3", "relay.example", 1080, pool[2]["username"], pool[2]["password"])
     assert phone["id"] == pool[2]["id"]

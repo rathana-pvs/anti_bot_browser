@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { phoneOptions } from '../../utils/phoneOptions';
 import { Globe, Loader2, ScanLine } from 'lucide-react';
 import { AndroidDevice } from '../../types/device';
-import { freeProxies, isPoorProxy, proxyOptionLabel, ProxyItem, usableOn } from '../../types/proxy';
+import { autoPickable, freeProxies, isPoorProxy, proxyOptionLabel, ProxyItem, usableOn } from '../../types/proxy';
 import { useProxySourceFilter } from '../ProxySourceFilter';
 import { centralAutoCity, isCentralAuto, useCentralAuto } from '../centralAuto';
 import { SavedProxyCheck } from '../SavedProxyCheck';
@@ -51,12 +51,12 @@ export function PhoneAccountForm({ devices, preset, proxies, groups, existingNam
   const zone = phoneZone(phone);
   const matchesPhone = (proxy: ProxyItem) => Boolean(zone && proxy.timezone && sameTime(proxy.timezone, zone));
   const available = freeProxies(proxies.filter(proxy => usableOn(proxy, 'phone'))).sort((a, b) => Number(matchesPhone(b)) - Number(matchesPhone(a)));
-  const [proxyChoice, setProxyChoice] = useState(available.find(proxy => !isPoorProxy(proxy))?.id ?? OWN_NETWORK);
+  const [proxyChoice, setProxyChoice] = useState(available.find(autoPickable)?.id ?? OWN_NETWORK);
   // The central server's cities, offered even when this PC holds no free proxy from it.
   const central = useCentralAuto('phone');
-  const sourceFilter = useProxySourceFilter(available, proxyChoice, (inSource, sourceId) => {
-    const best = inSource.find(proxy => !isPoorProxy(proxy)) ?? inSource[0];
-    if (!best && sourceId && sourceId === central.source?.id && central.options[0]) { setProxyChoice(central.options[0].value); return; }
+  // A source change moves the choice to its best free proxy, never to a central server one (by hand only).
+  const sourceFilter = useProxySourceFilter(available, proxyChoice, (inSource) => {
+    const best = inSource.find(autoPickable);
     if (best && !inSource.some(proxy => proxy.id === proxyChoice)) setProxyChoice(best.id);
   }, central.source);
   // "New NY proxy from the server" choices: under all sources, or the central one.

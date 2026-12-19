@@ -87,3 +87,13 @@ def test_the_limit_must_be_a_whole_number_in_range(pool, value):
     with pytest.raises(ValueError):
         proxy_service.set_account_limit(value)
     assert proxy_service.account_limit() == 1
+
+
+def test_auto_assignment_never_picks_a_central_server_proxy(pool, tmp_path, monkeypatch):
+    path = tmp_path / "proxy_pool.json"
+    path.write_text(json.dumps([_proxy("leased", lease_id="L1", central_name="NY-2"), _proxy("own")]))
+    assert proxy_service.assign_proxy("profile_001")["id"] == "own"
+    assert proxy_service.assign_proxy("profile_002") is None  # only the central one is left
+    # Chosen by hand, a central proxy still works.
+    proxy_service.assign_proxy_by_id("profile_002", "leased")
+    assert pool()["leased"]["profile_ids"] == ["profile_002"]
