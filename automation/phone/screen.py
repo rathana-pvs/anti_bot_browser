@@ -50,6 +50,25 @@ def match(lines: list[Line], wanted: str, exact: bool = False, whole: bool = Fal
     return None
 
 
+# Facebook's top bar: the "facebook" logo, or in its video-first layout (December 2026) "Feed" with the ☰ before
+# it, which OCR may read into the same line ("≡ Feed"). The title only counts among the screen's top lines
+# (the status bar's come first), so a post's text that says "Feed" is never taken for it.
+FEED_TITLE_LINES = 4
+
+
+def feed_title(lines: list[Line]) -> Point | None:
+    """The video-first layout's "Feed" title at the top of the posts feed."""
+    for line in sorted(lines, key=lambda line: line.point[1])[:FEED_TITLE_LINES]:
+        if squash(line.text) == "feed":
+            return line.point
+    return None
+
+
+def feed_bar(lines: list[Line]) -> Point | None:
+    """The posts feed's top bar: the "facebook" logo or the "Feed" title."""
+    return match(lines, "facebook", exact=True) or feed_title(lines)
+
+
 def same_screen(before: list[Line], after: list[Line], tolerance: float = 15.0) -> bool:
     """True when a swipe did not move the list: nearly every line still reads the same in the same
     place. Needs a few lines either side, so a blank or loading screen never counts as the end."""
@@ -226,7 +245,7 @@ def caption_key(caption: str) -> str:
     return words[:20] if len(squash(words[:20])) >= 6 else ""
 
 
-def load_templates(names=("comment", "send", "home_tab", "create", "create_round", "composer_photo")) -> dict[str, np.ndarray]:
+def load_templates(names=("comment", "send", "home_tab", "feed_tab", "create", "create_round", "composer_photo")) -> dict[str, np.ndarray]:
     templates = {name: cv2.imread(str(TEMPLATE_DIR / f"{name}.png")) for name in names}
     missing = [name for name, image in templates.items() if image is None]
     if missing:
@@ -323,6 +342,10 @@ def interruption(lines: list[Line]) -> tuple[str, str, Point | None] | None:
     # It covers the bottom of the screen, where the app drawer is swiped open.
     if match(lines, "Receive only", exact=True) or match(lines, "Share your contact info"):
         return "contact sharing sheet", "back", None
+    # Facebook's sheet over the feed after a login: "Your Meta Account is here" with only "Review account". Back
+    # closes it; the account is never reviewed or changed from here.
+    if match(lines, "Your Meta Account is") or match(lines, "Choose which profiles are in your Meta Account"):
+        return "meta account sheet", "back", None
     point = match(lines, "Not now", exact=True)
     if point:
         return "not now", "tap", point

@@ -129,6 +129,9 @@ CONSENT_TAPS = 2  # taps on Facebook's "Allow access" (camera roll) before the s
 # back; a short quick flick up does (seen on a Pixel 7 Pro), without moving the feed much.
 TAB_BAR_FLICK_S = 0.18
 TAB_BAR_REVEALS = 2
+# Facebook's newer layout opens on a full-screen video tab, with the tab bar at the bottom and the posts feed
+# (and its "What's on your mind?") on the second tab, a newspaper icon. That tab stands in for Home there.
+FEED_TABS = ("home_tab", "feed_tab")
 # Reads of the composer's position before the profile picture beside it is tapped: two reads in a row must
 # agree, so a feed still moving after Home cannot carry the stories row (Create story, Create reel) under the tap.
 PROFILE_TAP_READS = 4
@@ -583,12 +586,15 @@ class Flows:
                 await dev.tap(discard)
                 await dev.sleep(1)
                 continue
-            if match(lines, "facebook", exact=True) and not match(lines, "New post"):
+            if await self.close_interruption(lines):  # a sheet over the feed hides its composer
+                await dev.settle(timeout=2.0)
+                continue
+            if screen.feed_bar(lines) and not match(lines, "New post"):
                 if match(lines, FEED_PROMPT):
                     return
                 home = None
                 if home_taps < HOME_TAPS:
-                    home = dev.find_icon("home_tab")
+                    home = self._home_tab()
                     if not home and reveals < TAB_BAR_REVEALS:
                         home = await self._reveal_home_tab()
                         reveals += 1
@@ -609,7 +615,7 @@ class Flows:
             await dev.key(KEY_BACK)
             await dev.sleep(0.8)
         lines = await dev.read()  # the last pass may have just reached the top
-        if match(lines, "facebook", exact=True) and match(lines, FEED_PROMPT):
+        if screen.feed_bar(lines) and match(lines, FEED_PROMPT):
             return
         dev.snapshot(f"fail_feed_{int(time.time())}")
         raise StepFailed(f"open facebook: could not reach the feed; screen shows {texts(lines)}")
@@ -620,10 +626,19 @@ class Flows:
         self.log(event="feed", action="reveal tab bar")
         await self.scroll(dev.pt(540, 1000), dev.pt(540, 1350), duration=TAB_BAR_FLICK_S)
         await dev.settle(timeout=1.5)
-        home = dev.find_icon("home_tab")
+        home = self._home_tab()
         if not home:
             self.log(event="feed", action="tab bar still hidden")
         return home
+
+    def _home_tab(self) -> Point | None:
+        """The tab that shows the posts feed: Home, or in the video-first layout the Feed tab at the bottom."""
+        dev = self.device
+        for name in FEED_TABS:
+            found = dev.find_icon(name, below=dev.height / 2 if name == "feed_tab" else None)
+            if found:
+                return found
+        return None
 
     # --- composing ----------------------------------------------------------------------------
     async def start_post(self, item: PostItem) -> None:
@@ -1107,7 +1122,7 @@ class Flows:
             elif match(lines, "Create post"):
                 self.log(event="leftover", screen="empty composer", action="back")
                 await dev.key(KEY_BACK)
-            elif match(lines, "facebook", exact=True) or (item.kind == "reel" and not match(lines, "Share now") and (
+            elif screen.feed_bar(lines) or (item.kind == "reel" and not match(lines, "Share now") and (
                     match(lines, "followers") or match(lines, "Create reel"))):
                 if item.kind == "photo" and match(lines, "Just now") and (
                         not item.caption_key or match(lines, item.caption_key)):
@@ -1160,7 +1175,7 @@ class Flows:
                 wrong = next((name for name in CREATE_SCREENS if match(lines, name)), None)
                 if wrong:
                     return wrong
-            on_feed = bool(match(lines, "facebook", exact=True))  # the profile has no "facebook" bar
+            on_feed = bool(screen.feed_bar(lines))  # the profile has no "facebook" bar
             if not on_feed:
                 return None
             await dev.sleep(0.6)
@@ -1273,7 +1288,7 @@ class Flows:
         """The account's own profile shows: its tabs or its followers/friends line, and not the feed's
         "facebook" bar. A look that ended elsewhere (a create screen, the home feed) is not scanned."""
         lines = await self.device.read()
-        if match(lines, "facebook", exact=True) or match(lines, "Gallery"):
+        if screen.feed_bar(lines) or match(lines, "Gallery"):
             return False
         return bool(match(lines, "Posts", exact=True) or match(lines, "All", exact=True)
                     or match(lines, "followers") or match(lines, "friends"))
@@ -1283,7 +1298,7 @@ class Flows:
         dev = self.device
         for _ in range(PROFILE_TOP_SCROLLS):
             lines = await dev.read()
-            if match(lines, "followers") and not match(lines, "facebook", exact=True):
+            if match(lines, "followers") and not screen.feed_bar(lines):
                 return True
             await self.scroll(dev.pt(540, 800), dev.pt(540, 2000))
         self.log(event="profile_top", found=False)

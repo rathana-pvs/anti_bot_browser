@@ -35,6 +35,7 @@ class FakeDevice:
         self.deleted = []
         self.images = []
         self.width = 576
+        self.height = 1216
         self.keyboard = []  # answers to keyboard_shown, in order; then False
 
     def now(self):
@@ -451,6 +452,36 @@ class FeedScrollTests(unittest.TestCase):
         device.icons["home_tab"] = (48.0, 1211.0)
         run(Flows(device, lambda **e: None).discard_until_feed())
         self.assertEqual(device.actions, [("tap", (48.0, 1211.0))])
+
+    def test_the_video_first_layout_opens_the_feed_tab(self):
+        """Newer Facebook opens on a full-screen video tab; the posts feed is the newspaper tab at the bottom."""
+        video = lines(("facebook", 50), ("+", 50), ("846", 400), ("Follow", 550))
+        device = FakeDevice([video, lines(("facebook", 50), ("What's on your mind?", 200))])
+        device.icons["feed_tab"] = (144.0, 1105.0)
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual(device.actions, [("tap", (144.0, 1105.0))])
+
+    def test_the_feed_tab_titled_feed_counts_as_the_feed(self):
+        """Its top bar reads "≡ Feed" instead of the "facebook" logo."""
+        video = lines(("12:38", 20), ("facebook", 50), ("846", 400))
+        feed = lines(("12:38", 20), ("≡ Feed", 50), ("+", 50), ("What's on your mind?", 95), ("Click Trend", 220))
+        device = FakeDevice([video, feed])
+        device.icons["feed_tab"] = (144.0, 1105.0)
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual(device.actions, [("tap", (144.0, 1105.0))])
+
+    def test_the_meta_account_sheet_over_the_feed_is_closed_with_back(self):
+        sheet = lines(("12:48", 20), ("≡ Feed", 50), ("Click Trend", 140), ("Your Meta Account is", 280),
+                      ("here", 310), ("Only your Facebook profile is in this account. Choose which", 600),
+                      ("profiles are in your Meta Account anytime.", 615), ("Review account", 650))
+        device = FakeDevice([sheet, lines(("12:48", 20), ("≡ Feed", 50), ("What's on your mind?", 95))])
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual(device.actions, [("key", 4)])
+
+    def test_a_post_saying_feed_is_not_the_top_bar(self):
+        from phone.screen import feed_bar
+        self.assertIsNone(feed_bar(lines(("12:38", 20), ("4", 20), ("Stories", 90), ("Alex", 300), ("Feed", 600))))
+        self.assertIsNotNone(feed_bar(lines(("12:38", 20), ("Feed", 50), ("What's on your mind?", 95))))
 
     def test_home_that_does_not_reach_the_composer_falls_back_to_swiping(self):
         device = FakeDevice([lines(("facebook", 100))] * 3 +

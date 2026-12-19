@@ -27,7 +27,7 @@ from backend.services.mailbox_otp import Mailbox, MailboxError
 
 from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME, PhoneError
 from phone.flows import AccountBlocked, Flows, StepFailed
-from phone.screen import Line, Point, match, same_screen, squash, texts
+from phone.screen import Line, Point, feed_bar, feed_title, match, same_screen, squash, texts
 
 # The way there, as Facebook's Android app shows it (December 2026): the ☰ left of the "facebook" logo opens
 # the menu; Accounts Center is now "Meta Account"; contact info sits under the account's card.
@@ -178,11 +178,11 @@ class EmailUpdater:
             await dev.settle(timeout=2.0)
         return True
 
-    def menu_button(self, logo: Point) -> tuple[Point, str] | None:
+    def menu_button(self, logo: Point, lines: list[Line] = ()) -> tuple[Point, str] | None:
         """The menu's button: the ☰ left of the "facebook" logo, or, when the logo starts at the left edge,
         the last tab of the tab bar at the bottom (Facebook shows either layout)."""
         dev = self.dev
-        if logo[0] > dev.pt(LOGO_AFTER_MENU_X, 0)[0]:
+        if logo[0] > dev.pt(LOGO_AFTER_MENU_X, 0)[0] or feed_title(lines):
             return (dev.pt(MENU_BUTTON_X, 0)[0], logo[1]), "top"
         home = dev.find_icon("home_tab")
         if home and home[1] > dev.height / 2:
@@ -194,14 +194,14 @@ class EmailUpdater:
         for attempt in range(1, MENU_TRIES + 1):
             await self.clear_overlay("menu")
             lines = await dev.read()
-            logo = match(lines, "facebook", exact=True)
+            logo = feed_bar(lines)
             if logo is None:
                 await flows.discard_until_feed()
                 lines = await dev.read()
-                logo = match(lines, "facebook", exact=True)
+                logo = feed_bar(lines)
             if logo is None:
                 raise StepFailed(f"menu: the facebook logo is not on screen; {texts(lines)}")
-            button = self.menu_button(logo)
+            button = self.menu_button(logo, lines)
             if button is None:
                 dev.snapshot(f"fail_menu_button_{int(time.time())}")
                 raise StepFailed(f"menu: no ☰ beside the logo and no tab bar at the bottom; {texts(lines)}")
@@ -301,7 +301,7 @@ class EmailUpdater:
         dev = self.dev
         for _ in range(LEAVE_STEPS):
             lines = await dev.read()
-            if match(lines, "facebook", exact=True) and match(lines, "What's on your mind?"):
+            if feed_bar(lines) and match(lines, "What's on your mind?"):
                 return
             arrow = match(lines, BACK_ARROW, exact=True)
             if any(match(lines, mark) for mark in SHEET_MARKS):

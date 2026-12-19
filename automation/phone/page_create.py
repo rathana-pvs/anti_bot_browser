@@ -29,7 +29,7 @@ from backend.services.adb_client import AdbError
 
 from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME, PhoneError
 from phone.flows import AccountBlocked, Flows, StepFailed
-from phone.screen import Line, Point, match, page_header, same_screen, squash, texts
+from phone.screen import Line, Point, feed_bar, feed_title, match, page_header, same_screen, squash, texts
 
 MENU_BUTTON_X = 69          # 1080-wide px: ☰, at the height of the "facebook" logo
 LOGO_AFTER_MENU_X = 250     # 1080-wide px: the logo's centre lies right of this when a ☰ sits before it
@@ -128,7 +128,7 @@ class ActingAsPage(StepFailed):
 
 def menu_closed(lines: list[Line]) -> bool:
     """The feed shows instead of the menu: its logo and composer are only visible when the menu is shut."""
-    return match(lines, "facebook", exact=True) is not None and match(lines, "What's on your mind?") is not None
+    return feed_bar(lines) is not None and match(lines, "What's on your mind?") is not None
 
 
 def pages_screen_as_page(lines: list[Line]) -> bool:
@@ -251,10 +251,10 @@ class PageCreator:
             await self.dev.settle(timeout=1.0)
 
     # --- the menu -----------------------------------------------------------------------------
-    def menu_button(self, logo: Point) -> tuple[Point, str] | None:
+    def menu_button(self, logo: Point, lines: list[Line] = ()) -> tuple[Point, str] | None:
         """The ☰ left of the "facebook" logo, or the last tab of a tab bar at the bottom."""
         dev = self.dev
-        if logo[0] > dev.pt(LOGO_AFTER_MENU_X, 0)[0]:
+        if logo[0] > dev.pt(LOGO_AFTER_MENU_X, 0)[0] or feed_title(lines):
             return (dev.pt(MENU_BUTTON_X, 0)[0], logo[1]), "top"
         home = dev.find_icon("home_tab")
         if home and home[1] > dev.height / 2:
@@ -269,10 +269,10 @@ class PageCreator:
                 await dev.settle(timeout=2.0)
             await flows.discard_until_feed()
             lines = await dev.read()
-            logo = match(lines, "facebook", exact=True)
+            logo = feed_bar(lines)
             if logo is None:
                 raise StepFailed(f"menu: the facebook logo is not on screen; {texts(lines)}")
-            button = self.menu_button(logo)
+            button = self.menu_button(logo, lines)
             if button is None:
                 dev.snapshot(f"fail_menu_button_{int(time.time())}")
                 raise StepFailed(f"menu: no ☰ beside the logo and no tab bar at the bottom; {texts(lines)}")
@@ -571,7 +571,7 @@ class PageCreator:
                 continue
             if await flows.close_interruption(lines):
                 continue
-            if seen and match(lines, "facebook", exact=True):
+            if seen and feed_bar(lines):
                 return True  # back on the feed after the last step
             await dev.sleep(1.0)
         self.log(event="page_create", step="setup", note="ended without the Page's header", screen=texts(last, 8))
@@ -666,7 +666,7 @@ class PageCreator:
         dev = self.dev
         for _ in range(8):
             lines = await dev.read()
-            if match(lines, "facebook", exact=True) and match(lines, "What's on your mind?"):
+            if feed_bar(lines) and match(lines, "What's on your mind?"):
                 return
             await dev.key(KEY_BACK)
             await dev.settle(timeout=2.0)
