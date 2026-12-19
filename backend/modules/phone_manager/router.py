@@ -467,9 +467,13 @@ def get_job(job_id: str) -> dict:
 def own_backups() -> list[dict]:
     """Backups captured or imported by Phone Manager (Hybrid's library is listed separately). Each
     says who uses its identity now (`in_use`): the active account that is it, or else the phone
-    user last seen holding it; null when neither."""
+    user last seen holding it; null when neither. `pages` are the Pages its identity is an admin of
+    in Page Manager: such an identity is not free to restore as a new one either."""
     use = _identity_use()
-    return [{**backup, "in_use": use.get(backup["identity_uid"] or "")} for backup in library.listing()]
+    backups = library.listing()
+    admin_of = _pages_by_admin({backup["identity_uid"] for backup in backups if backup["identity_uid"]})
+    return [{**backup, "in_use": use.get(backup["identity_uid"] or ""), "pages": admin_of.get(backup["identity_uid"] or "", [])}
+            for backup in backups]
 
 
 @router.get("/backups/revision")

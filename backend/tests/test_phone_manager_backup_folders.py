@@ -60,3 +60,22 @@ def test_folder_api_changes_the_revision(stored):
     assert api.patch(f"/api/phone-manager/backup-folders/{folder['id']}", json={"name": "Shop 2"}).status_code == 200
     assert api.delete(f"/api/phone-manager/backup-folders/{folder['id']}").json() == {"unfiled": 1}
     assert api.delete(f"/api/phone-manager/backup-folders/{folder['id']}").status_code == 404
+
+
+def test_each_backup_lists_the_pages_its_identity_admins(tmp_path, monkeypatch):
+    """An identity that admins a Page is not "unused": the restore picker must not suggest it as free."""
+    from backend.modules.page_manager import library as page_library
+    library.reset_for_tests(tmp_path / "library")
+    monkeypatch.setattr(page_library, "LIBRARY_DIR", tmp_path / "page_manager")
+    for number, uid in ((1, "61591040773819"), (2, "61591040773820")):
+        staged = tmp_path / f"staged{number}.tar.gz"
+        staged.write_bytes(f"archive{number}".encode())
+        library.register(f"job{number}", staged, {"phone": "PIXEL", "user_id": 10 + number}, identity_uid=uid)
+    page_library.create_page("61596197233465", "Trending Feed")
+    page_library.add_admin("61596197233465", "61591040773819")
+    app = FastAPI()
+    module_registry.include_modules(app)
+    found = {b["identity_uid"]: b for b in TestClient(app).get("/api/phone-manager/backups").json()}
+    assert found["61591040773819"]["pages"] == [{"page_id": "61596197233465", "name": "Trending Feed"}]
+    assert found["61591040773820"]["pages"] == []
+    assert found["61591040773819"]["in_use"] is None

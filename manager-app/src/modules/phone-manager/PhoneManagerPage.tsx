@@ -1176,7 +1176,7 @@ function RestoreButton({ onClick }: { onClick: () => void }) {
 const FOLDER_KEY = 'phone-manager.backups.folder';
 /** Views worked out from each backup's state rather than filed by hand: nothing can be moved into them. */
 const SYSTEM_FOLDERS: { view: string; name: string; hint: string; icon: ReactNode; match: (backup: OwnBackup) => boolean }[] = [
-  { view: 'sys:ready', name: 'Ready to restore', hint: 'Its identity is on no device: no account and no phone user uses it',
+  { view: 'sys:ready', name: 'Ready to restore', hint: 'Its identity is on no device and admins no Page: no account, no phone user and no Page in Page Manager uses it',
     icon: <CircleCheck className="h-3.5 w-3.5" />, match: backup => matchesUse(backup, 'unused') },
   { view: 'sys:pc', name: 'On the PC', hint: 'Its identity is an account on the PC',
     icon: <Monitor className="h-3.5 w-3.5" />, match: backup => matchesUse(backup, 'pc') },
@@ -1689,6 +1689,7 @@ const BackupRow = memo(function BackupRow({ backup, index, checked, activity, on
                 <p className="text-zinc-500">No account</p>
                 {backup.in_use?.where && <p className="text-[11px] text-zinc-500">On {backup.in_use.where}</p>}
               </>}
+              {adminOf(backup) && <p className="text-[11px] text-amber-200/90">{adminOf(backup)}</p>}
             </td>
             <td className="w-52 px-3 py-2.5"><RestoreActivity activity={activity} /></td>
             <td className="px-3 py-2.5 text-right">
@@ -1780,8 +1781,18 @@ function matchesUse(backup: OwnBackup, filter: BackupUseFilter): boolean {
     case 'phone': return !!account && use?.surface === 'phone';
     case 'no_account': return !account;
     case 'on_phone': return !account && !!use?.where;
-    case 'unused': return !use;
+    case 'unused': return isUnused(backup);
   }
+}
+
+/** Nothing uses the backup's identity: no account, no phone user, and it is an admin of no Page in Page Manager. */
+function isUnused(backup: OwnBackup): boolean {
+  return !backup.in_use && !backup.pages?.length;
+}
+
+/** "Admin of A, B" for an identity that admins Pages; null when none. */
+function adminOf(backup: OwnBackup): string | null {
+  return backup.pages?.length ? `Admin of ${backup.pages.map(page => page.name).join(', ')}` : null;
 }
 
 /** How far a "Restore selected" run has got, and what did not restore. */
@@ -1996,7 +2007,7 @@ const RESTORE_FILTERS: { value: RestoreFilter; label: string; test: (group: Back
   { value: 'pc_account', label: 'Account on the PC', test: group => !!group.backups[0]?.in_use?.account && group.backups[0].in_use.surface === 'pc' },
   { value: 'phone_account', label: 'Account on a phone', test: group => !!group.backups[0]?.in_use?.account && group.backups[0].in_use.surface === 'phone' },
   { value: 'on_phone_no_account', label: 'On a phone, no account', test: group => !!group.backups[0]?.in_use && !group.backups[0].in_use.account },
-  { value: 'unused', label: 'Unused', test: group => !group.backups[0]?.in_use },
+  { value: 'unused', label: 'Unused', test: group => isUnused(bestBackup(group)) },
 ];
 
 /** One row per identity with its backups, newest first. Backups with no known identity are listed by file. */
@@ -2058,7 +2069,7 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
   // To start with, each user gets an identity nobody uses, in name order.
   const fill = (only: PhoneIdentityRow[], current: Record<number, string>) => {
     const taken = new Set(Object.values(current).filter(Boolean));
-    const free = offered.filter(group => !!group.uid && !bestBackup(group).in_use && !taken.has(group.key));
+    const free = offered.filter(group => !!group.uid && isUnused(bestBackup(group)) && !taken.has(group.key));
     const next = { ...current };
     for (const user of only) if (!next[user.user_id]) { const group = free.shift(); if (group) next[user.user_id] = group.key; }
     return next;
@@ -2098,11 +2109,14 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
 
   // Each row's choices, worked out only when the identities or picks change, not on every redraw.
   const groupOptions = useMemo(() => offered.map(group => {
-    const use = bestBackup(group).in_use;
+    const backup = bestBackup(group);
+    const use = backup.in_use;
+    const pages = adminOf(backup);
     return {
       value: group.key,
       label: `${group.name ?? (group.uid ? 'Name unknown' : group.backups[0].filename)}${group.uid ? ` · ${group.uid}` : ''}`
-        + (use ? ` · ${use.account ? `${use.account.name}, ` : ''}${use.where ?? 'in use'}` : ' · unused'),
+        + (use ? ` · ${use.account ? `${use.account.name}, ` : ''}${use.where ?? 'in use'}` : pages ? '' : ' · unused')
+        + (pages ? ` · ${pages}` : ''),
     };
   }), [offered]);
   const rowsKey = rows.map(user => user.user_id).join(',');
@@ -2318,6 +2332,7 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
       {groups.length > 0 && <div className="max-h-64 overflow-y-auto rounded-panel border border-border" role="listbox" aria-label="Identity">
         {shown.map(group => {
           const use = group.backups[0]?.in_use;
+          const pages = adminOf(bestBackup(group));
           const here = !!group.uid && user.identity?.uid === group.uid;
           return <button key={group.key} type="button" role="option" aria-selected={uid === group.key} onClick={() => choose(group.key)}
             className={`flex w-full items-center gap-3 border-b border-zinc-800/70 px-3 py-2 text-left last:border-b-0 hover:bg-zinc-800/60 ${uid === group.key ? 'bg-blue-500/15' : ''}`}>
@@ -2329,6 +2344,7 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
               {here ? <Badge variant="info">On this user</Badge>
                 : use ? <span className="text-amber-300">{use.account ? `${use.account.name} · ` : ''}{use.where ?? 'In use'}</span>
                   : <span className="text-zinc-500">No account</span>}
+              {pages && <span className="block max-w-56 truncate text-amber-200/90" title={pages}>{pages}</span>}
             </span>
           </button>;
         })}

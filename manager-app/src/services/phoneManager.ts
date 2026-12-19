@@ -363,6 +363,8 @@ export interface OwnBackup {
   /** Who uses this backup's identity now: the active account that is it (and where), or only the
    * phone user last seen holding it (account null). Null when nothing uses it. */
   in_use?: { account: { profile_id: string; name: string } | null; where: string | null; surface?: 'pc' | 'phone' } | null;
+  /** The Pages this backup's identity is an admin of in Page Manager. */
+  pages?: { page_id: string; name: string }[];
 }
 
 export type BackupSource = 'phone_manager' | 'hybrid';
