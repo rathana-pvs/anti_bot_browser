@@ -1,3 +1,22 @@
+# Version 3.2.2
+
+- **Devices shows each phone user's real proxy.** After setup or **Verify
+  now**, the row shows the proxy the phone holds instead of an old "no proxy"
+  read before the proxy was sent. When the phone shows none, the row says
+  **Direct · phone's internet** for a Direct account, or the account's proxy
+  with "not seen on phone" (amber) so it never looks like Direct by mistake.
+- **Central server proxies are never picked automatically.** New accounts
+  given a proxy automatically, and the proxy the PC and phone account forms
+  choose for you, skip proxies leased from the central server. You can still
+  choose one by hand, and the Gemini link is unchanged.
+- **Phone Manager backups show the Pages their identity admins.** Such an
+  identity is no longer "unused": it leaves **Ready to restore** and the Unused
+  filter, isn't filled into new users by itself, and each backup and restore
+  picker says "Admin of …".
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.2.1
 
 - **Restores no longer fail when Facebook starts on the phone.** A restore now
