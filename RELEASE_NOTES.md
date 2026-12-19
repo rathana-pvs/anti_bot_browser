@@ -1,3 +1,22 @@
+# Version 3.2.0
+
+- **Update an account's email on the phone**: on Devices, tick phone accounts
+  and choose **Update email**. The code Facebook sends is read from the
+  mailboxes you add in **Settings → Mailboxes**.
+- **Create a Page on a phone account** from the Pages page or from Devices.
+- **Identity notes** in Phone Manager: keep a note on each recorded identity.
+- **Backup folders**: file Phone Manager backups into named folders (create,
+  rename, delete, move).
+- **Set up existing phone users** from their recorded identity or companion
+  label, then run normal setup. **Clean** selected phone accounts and remove
+  them from this PC in one flow.
+- **Update notice**: when a newer app version is out, Settings shows a dot and
+  a version pill that opens App updates. Nothing downloads or installs on its
+  own.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.1.0
 
 - **Restore ticked users**: on Phone Manager's Android users tab, tick users
