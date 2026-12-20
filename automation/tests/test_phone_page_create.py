@@ -328,3 +328,49 @@ def test_a_run_on_an_account_acting_as_a_page_ends_skipped_with_nothing_made(mon
     result = asyncio.run(run_page_create(Device(), {"name": "Lens", "category": "Food"}, lambda **_: None))
     assert result["status"] == "skipped" and result["page"] == "already_page" and result["create_tapped"] is False
     assert result["using_page"] == "Local Report"
+
+
+def test_a_screen_opening_over_the_feed_is_waited_out_before_the_menu():
+    """"Save your login info to Facebook?" can open just after the feed showed; its first frame is blank."""
+    blank = [Line("12:26", (40.0, 50.0))]
+    feed = [Line("facebook", (400.0, 160.0)), Line("What's on your mind?", (500.0, 300.0))]
+    menu = [Line("Your shortcuts", (300.0, 500.0)), Line("Settings and privacy", (300.0, 1500.0))]
+
+    class Device:
+        width, height = 1080, 2274
+
+        def __init__(self):
+            self.screens, self.taps = [blank, feed, menu, menu], []
+
+        def pt(self, x, y):
+            return x, y
+
+        def dimmed(self):
+            return False
+
+        def find_icon(self, name):
+            return None
+
+        async def read(self):
+            return self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
+
+        async def tap(self, point):
+            self.taps.append(point)
+
+        async def settle(self, **_):
+            pass
+
+    class Flows:
+        def __init__(self):
+            self.device, self.log, self.returns = Device(), lambda **_: None, 0
+
+        async def discard_until_feed(self):
+            self.returns += 1
+
+        async def wait_for(self, step, any_of, **_):
+            lines = await self.device.read()
+            return any_of[0], None, lines
+
+    flows = Flows()
+    assert asyncio.run(PageCreator(flows, {"name": "Lens", "category": "Digital creator"}).open_menu()) == menu
+    assert flows.returns == 2 and len(flows.device.taps) == 1

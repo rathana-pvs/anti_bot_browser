@@ -271,6 +271,12 @@ class PageCreator:
             lines = await dev.read()
             logo = feed_bar(lines)
             if logo is None:
+                # A screen that opened over the feed just after it showed ("Save your login info to
+                # Facebook?", still blank while it loads): the next turn's way back to the feed closes it.
+                if attempt < MENU_TRIES:
+                    self.log(event="page_create", step="menu", action="back to the feed", screen=texts(lines, 6))
+                    await dev.settle(timeout=3.0)
+                    continue
                 raise StepFailed(f"menu: the facebook logo is not on screen; {texts(lines)}")
             button = self.menu_button(logo, lines)
             if button is None:

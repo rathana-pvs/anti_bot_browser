@@ -200,6 +200,10 @@ class EmailUpdater:
                 lines = await dev.read()
                 logo = feed_bar(lines)
             if logo is None:
+                if attempt < MENU_TRIES:  # a screen opening over the feed (see PageCreator.open_menu)
+                    self.log(event="email_update", step="menu", action="back to the feed", screen=texts(lines, 6))
+                    await dev.settle(timeout=3.0)
+                    continue
                 raise StepFailed(f"menu: the facebook logo is not on screen; {texts(lines)}")
             button = self.menu_button(logo, lines)
             if button is None:
