@@ -11,6 +11,14 @@ from backend.services import container_lifecycle
 
 
 @pytest.fixture(autouse=True)
+def isolate_backend_data_lock(tmp_path, monkeypatch):
+    from backend import runtime_service
+    data_dir = tmp_path / "runtime-data"
+    data_dir.mkdir()
+    monkeypatch.setattr(runtime_service, "DATA_DIR", data_dir)
+
+
+@pytest.fixture(autouse=True)
 def reset_process_lifecycle_state(monkeypatch):
     """Give every test the same process-start lifecycle state."""
     monkeypatch.setattr(container_lifecycle, "SHUTTING_DOWN", False)

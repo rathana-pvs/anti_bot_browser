@@ -4,6 +4,7 @@ from pathlib import Path
 RELEASE_VERSION = (Path(__file__).resolve().parents[2] / "VERSION").read_text().strip()
 from fastapi.testclient import TestClient
 from backend.main import app
+from backend import runtime_service
 from backend.routers import settings as settings_router
 from backend.services import docker_service, proxy_service, queue_service, resource_service
 
@@ -27,8 +28,10 @@ def client(tmp_path_factory):
     docker_service.settings_manager = isolated_settings
     settings_router.settings_manager = isolated_settings
     try:
-        with TestClient(app) as c:
-            yield c
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(runtime_service, "DATA_DIR", runtime_dir / "data")
+            with TestClient(app) as c:
+                yield c
     finally:
         proxy_service.PROXY_POOL_FILE = original_pool
         queue_service.QUEUE_FILE = original_queue_file

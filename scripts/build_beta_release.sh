@@ -39,6 +39,14 @@ rsync -a \
   --exclude 'tsconfig.tsbuildinfo' \
   --exclude '.env' \
   --exclude '.env.*' \
+  --exclude 'app.sqlite3*' \
+  --exclude 'db-backups/' \
+  --exclude 'db-restore-*/' \
+  --exclude '.database-restore-pending*' \
+  --exclude 'pre-db-backup-*/' \
+  --exclude '*db-migration-report*' \
+  --exclude '*.migrated' \
+  --exclude 'run_context*.json' \
   "${ROOT_DIR}/automation" \
   "${ROOT_DIR}/backend" \
   "${ROOT_DIR}/container" \

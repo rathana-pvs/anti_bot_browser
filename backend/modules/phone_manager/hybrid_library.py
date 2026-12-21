@@ -12,13 +12,13 @@ Hybrid records identities without the Android user serial, so every identity rea
 """
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 from backend.config import DATA_DIR
+from backend.db import settings as settings_store
 from backend.services.profile_service import atomic_write_json
 
 SETTINGS_FILE = DATA_DIR / "phone_manager.json"
@@ -30,11 +30,7 @@ class LibraryUnavailable(RuntimeError):
 
 
 def _settings() -> dict[str, Any]:
-    try:
-        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return settings_store.read(SETTINGS_FILE) or {}
 
 
 def default_data_dir() -> Path:
@@ -60,7 +56,8 @@ def set_data_dir(path: str | None) -> dict[str, Any]:
         settings["hybrid_data_dir"] = str(folder)
     else:
         settings.pop("hybrid_data_dir", None)
-    atomic_write_json(SETTINGS_FILE, settings)
+    if not settings_store.write(SETTINGS_FILE, settings):
+        atomic_write_json(SETTINGS_FILE, settings)
     return status()
 
 

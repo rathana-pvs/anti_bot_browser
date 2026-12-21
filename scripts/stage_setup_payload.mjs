@@ -28,6 +28,8 @@ const excludedNames = new Set([
 const shouldCopy = (source) => {
   const name = source.split(/[\\/]/).pop() ?? '';
   if (excludedNames.has(name)) return false;
+  if (/^(?:app\.sqlite3|pre-db-backup-|db-restore-|\.database-restore-pending|run_context.*\.json$|\.?(?:db-migration-report)(?:[.-]|$))/.test(name)
+      || name === 'db-backups' || name.endsWith('.migrated')) return false;
   return !name.endsWith('.pyc') && !name.endsWith('.log') && !name.endsWith('.pth');
 };
 

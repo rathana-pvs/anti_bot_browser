@@ -9,7 +9,7 @@ def test_default_selection_and_persisted_choice_keep_active_engine_pinned(tmp_pa
     path=tmp_path/'settings.json'
     path.write_text(json.dumps({'resource_mode':'low','other_setting':'keep'}))
     manager=ResourceSettingsManager(path)
-    with patch('backend.services.resource_service.OCR_ENGINE','paddleocr-v5'):
+    with patch.dict('backend.services.resource_service.OCR_RUNTIME', {'engine': 'paddleocr-v5'}):
         assert manager.ocr_selection()['selected']=='paddleocr-v5'
         result=manager.update_ocr_engine('paddleocr-v6')
         assert result['active']=='paddleocr-v5'
@@ -39,7 +39,7 @@ def test_launch_override_locks_selector_without_changing_saved_choice(tmp_path):
     path.write_text(json.dumps({'ocr_engine': 'paddleocr-v6'}))
     manager = ResourceSettingsManager(path)
     with patch('backend.services.resource_service.OCR_ENGINE_OVERRIDE', True), \
-         patch('backend.services.resource_service.OCR_ENGINE', 'easyocr'):
+         patch.dict('backend.services.resource_service.OCR_RUNTIME', {'engine': 'easyocr'}):
         selection = manager.ocr_selection()
         assert selection['selected'] == 'easyocr'
         assert selection['locked'] is True

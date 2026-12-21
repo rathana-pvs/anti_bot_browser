@@ -567,14 +567,17 @@ install_application() {
   fi
 
   mkdir -p "${ROOT_DIR}/profiles/shared_media" "${ROOT_DIR}/data" "${ROOT_DIR}/proxies"
-  if [ ! -f "${ROOT_DIR}/data/posting_queue.json" ]; then
-    printf '{\n  "queue_version": "2.0",\n  "daily_batches": []\n}\n' > "${ROOT_DIR}/data/posting_queue.json"
-  fi
-  if [ ! -f "${ROOT_DIR}/data/manager_settings.json" ]; then
-    printf '{\n  "resource_mode": "auto"\n}\n' > "${ROOT_DIR}/data/manager_settings.json"
-  fi
-  if [ ! -f "${ROOT_DIR}/proxies/proxy_pool.json" ]; then
-    printf '[]\n' > "${ROOT_DIR}/proxies/proxy_pool.json"
+  # The backend owns generation selection once an application database exists.
+  if [ ! -f "${ROOT_DIR}/data/app.sqlite3" ]; then
+    if [ ! -f "${ROOT_DIR}/data/posting_queue.json" ]; then
+      printf '{\n  "queue_version": "2.0",\n  "daily_batches": []\n}\n' > "${ROOT_DIR}/data/posting_queue.json"
+    fi
+    if [ ! -f "${ROOT_DIR}/data/manager_settings.json" ]; then
+      printf '{\n  "resource_mode": "auto"\n}\n' > "${ROOT_DIR}/data/manager_settings.json"
+    fi
+    if [ ! -f "${ROOT_DIR}/proxies/proxy_pool.json" ]; then
+      printf '[]\n' > "${ROOT_DIR}/proxies/proxy_pool.json"
+    fi
   fi
 }
 

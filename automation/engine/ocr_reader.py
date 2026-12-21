@@ -1,8 +1,10 @@
 """One offline OCR contract for shared and local readers. No action decisions."""
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import threading
 
 from .runtime_paths import automation_dir, runtime_root
@@ -47,10 +49,25 @@ def selected_engine():
     if configured:
         return validate_engine(configured)
     try:
-        saved = json.loads((runtime_root()/'data/manager_settings.json').read_text())
-        return validate_engine(saved.get('ocr_engine', DEFAULT_ENGINE))
-    except (OSError, ValueError, TypeError, AttributeError):
+        return validate_engine(_saved_manager_settings().get('ocr_engine', DEFAULT_ENGINE))
+    except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error):
         return DEFAULT_ENGINE
+
+
+def _saved_manager_settings():
+    """Manager settings from app.sqlite3 once settings moved there, else the legacy file."""
+    data = runtime_root()/'data'
+    database = data/'app.sqlite3'
+    if database.is_file():
+        try:
+            with closing(sqlite3.connect(f'{database.as_uri()}?mode=ro', uri=True, timeout=5)) as db:
+                state = db.execute("SELECT state FROM storage_cutover WHERE domain='settings'").fetchone()
+                if state is not None and state[0] == 'db':
+                    row = db.execute("SELECT value FROM settings WHERE key='manager'").fetchone()
+                    return json.loads(row[0]) if row is not None else {}
+        except sqlite3.OperationalError:
+            pass  # database not migrated yet: settings are still in the legacy file
+    return json.loads((data/'manager_settings.json').read_text())
 
 
 def model_root(engine):

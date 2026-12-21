@@ -10,6 +10,7 @@ from backend.config import DATA_DIR
 @contextmanager
 def exclusive_backend():
     path = DATA_DIR / 'backend-service.lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a+b') as stream:
         os.chmod(path, 0o600)
         if os.name == 'nt':
@@ -29,7 +30,7 @@ def exclusive_backend():
             except OSError as error:
                 raise RuntimeError('A backend already owns this data root; attach to the worker service') from error
         try:
-            yield
+            yield path.parent
         finally:
             if os.name == 'nt':
                 stream.seek(0)

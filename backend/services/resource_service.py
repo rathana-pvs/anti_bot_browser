@@ -8,9 +8,9 @@ from backend.config import (
     TOTAL_MEMORY_GB,
     CPU_THREADS,
     OCR_RUNTIME,
-    OCR_ENGINE,
     OCR_ENGINE_OVERRIDE,
 )
+from backend.db import settings as settings_store
 
 from automation.engine.ocr_reader import DEFAULT_ENGINE, ENGINES, ENGINE_LABELS, validate_engine
 
@@ -77,38 +77,39 @@ def resource_admission_decision(
     return {"allowed": True, "reason": "resources_available", "memoryPaused": False}
 
 class ResourceSettingsManager:
-    def __init__(self, file_path: Path):
+    def __init__(self, file_path: Path, *, persist_migration: bool = True):
         self._lock = threading.RLock()
         self.file_path = file_path
-        self._settings = self._load()
+        self._settings = self._load(persist_migration=persist_migration)
 
-    def _load(self) -> dict:
-        if self.file_path.exists():
-            try:
-                with open(self.file_path, "r", encoding="utf-8") as f:
-                    value = json.load(f)
-                    if isinstance(value, dict):
-                        legacy = value.get('resource_mode')
-                        if legacy in RESOURCE_MODE_LIMITS:
-                            limits = RESOURCE_MODE_LIMITS[legacy]
-                            value.update(resource_mode='custom',
-                                         max_parallel=limits['max_total_automation_tasks'],
-                                         max_posts=limits['max_publishers'],
-                                         max_live=limits['max_publishers'])
-                            temporary = self.file_path.with_suffix('.migration.tmp')
-                            temporary.write_text(json.dumps(value, indent=2), encoding='utf-8')
-                            temporary.replace(self.file_path)
-                        return value
-            except Exception:
-                pass
-        return {"resource_mode": "auto", "updated_at": datetime.now(timezone.utc).isoformat()}
+    def _load(self, *, persist_migration: bool = True) -> dict:
+        value = settings_store.read(self.file_path)
+        if value is None:
+            return {"resource_mode": "auto", "updated_at": datetime.now(timezone.utc).isoformat()}
+        legacy = value.get('resource_mode')
+        if isinstance(legacy, str) and legacy in RESOURCE_MODE_LIMITS:
+            limits = RESOURCE_MODE_LIMITS[legacy]
+            value.update(resource_mode='custom', max_parallel=limits['max_total_automation_tasks'],
+                         max_posts=limits['max_publishers'], max_live=limits['max_publishers'])
+            if persist_migration and not settings_store.write(self.file_path, value):
+                temporary = self.file_path.with_suffix('.migration.tmp')
+                temporary.write_text(json.dumps(value, indent=2), encoding='utf-8')
+                temporary.replace(self.file_path)
+        return value
 
-    def _save(self):
-        self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f"{self.file_path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self._settings, f, indent=2)
-        Path(tmp).replace(self.file_path)
+    def reload(self) -> None:
+        with self._lock:
+            self._settings = self._load()
+
+    def _save(self, candidate: dict):
+        candidate["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if not settings_store.write(self.file_path, candidate):
+            self.file_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f"{self.file_path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(candidate, f, indent=2)
+            Path(tmp).replace(self.file_path)
+        self._settings = candidate
 
     @property
     def resource_mode(self) -> str:
@@ -152,9 +153,7 @@ class ResourceSettingsManager:
                         raise ValueError(f'{key} cannot exceed maximum active accounts ({total})')
                     value = total
                 candidate[key] = value
-            candidate['updated_at'] = datetime.now(timezone.utc).isoformat()
-            self._settings = candidate
-            self._save()
+            self._save(candidate)
 
     @property
     def max_parallel(self) -> int | None:
@@ -168,18 +167,18 @@ class ResourceSettingsManager:
 
     def update_adaptive_limits(self, *, max_parallel=None, reserve_percent=None, clear_max=False) -> None:
         with self._lock:
+            candidate = dict(self._settings)
             if clear_max:
-                self._settings.pop("max_parallel", None)
+                candidate.pop("max_parallel", None)
             elif max_parallel is not None:
                 if isinstance(max_parallel, bool) or not isinstance(max_parallel, int) or not 1 <= max_parallel <= 16:
                     raise ValueError("max_parallel must be between 1 and 16")
-                self._settings["max_parallel"] = max_parallel
+                candidate["max_parallel"] = max_parallel
             if reserve_percent is not None:
                 if isinstance(reserve_percent, bool) or not isinstance(reserve_percent, int) or not 0 <= reserve_percent <= 40:
                     raise ValueError("reserve_percent must be between 0 and 40")
-                self._settings["reserve_percent"] = reserve_percent
-            self._settings["updated_at"] = datetime.now(timezone.utc).isoformat()
-            self._save()
+                candidate["reserve_percent"] = reserve_percent
+            self._save(candidate)
 
     @property
     def auto_warming(self) -> bool:
@@ -189,9 +188,7 @@ class ResourceSettingsManager:
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be true or false")
         with self._lock:
-            self._settings["auto_warming"] = enabled
-            self._settings["updated_at"] = datetime.now(timezone.utc).isoformat()
-            self._save()
+            self._save(dict(self._settings, auto_warming=enabled))
 
     POSTING_PLAN_DEFAULTS = {"min_gap_hours": 2.0, "max_gap_hours": 4.0, "max_posts_per_day": 5}
 
@@ -217,9 +214,7 @@ class ResourceSettingsManager:
         if value["max_gap_hours"] < value["min_gap_hours"]:
             raise ValueError("The longest gap can't be shorter than the shortest gap")
         with self._lock:
-            self._settings["posting_plan"] = value
-            self._settings["updated_at"] = datetime.now(timezone.utc).isoformat()
-            self._save()
+            self._save(dict(self._settings, posting_plan=value))
         return value
 
     @property
@@ -228,9 +223,10 @@ class ResourceSettingsManager:
         return value if value in ENGINES else DEFAULT_ENGINE
 
     def ocr_selection(self) -> dict:
-        return {"selected": OCR_ENGINE if OCR_ENGINE_OVERRIDE else self.ocr_engine, "active": OCR_ENGINE,
+        active = OCR_RUNTIME["engine"]
+        return {"selected": active if OCR_ENGINE_OVERRIDE else self.ocr_engine, "active": active,
                 "locked": OCR_ENGINE_OVERRIDE,
-                "restart_required": not OCR_ENGINE_OVERRIDE and self.ocr_engine != OCR_ENGINE,
+                "restart_required": not OCR_ENGINE_OVERRIDE and self.ocr_engine != active,
                 "options": [{"value": e, "label": ENGINE_LABELS[e]} for e in ENGINES]}
 
     def update_ocr_engine(self, engine: str) -> dict:
@@ -238,9 +234,7 @@ class ResourceSettingsManager:
         if OCR_ENGINE_OVERRIDE:
             raise ValueError('OCR engine is set by launch configuration; remove the override to use saved selection')
         with self._lock:
-            self._settings["ocr_engine"] = engine
-            self._settings["updated_at"] = datetime.now(timezone.utc).isoformat()
-            self._save()
+            self._save(dict(self._settings, ocr_engine=engine))
         return self.ocr_selection()
 
     def update_resource_mode(self, mode: str) -> dict:
@@ -276,4 +270,4 @@ class ResourceSettingsManager:
             "updated_at": self._settings.get("updated_at"),
         }
 
-settings_manager = ResourceSettingsManager(MANAGER_SETTINGS_FILE)
+settings_manager = ResourceSettingsManager(MANAGER_SETTINGS_FILE, persist_migration=False)

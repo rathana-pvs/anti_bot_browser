@@ -89,3 +89,17 @@ data/pc_identity.json
 
 # Webshare API key (local only)
 /data/webshare.json
+
+# Private database migration artifacts
+/data/app.sqlite3*
+/data/db-backups/
+/data/db-restore-*/
+/data/.database-restore-pending*
+/data/pre-db-backup-*/
+/data/db-migration-report.md
+/data/.db-migration-report-*
+/data/publish-intents/
+/data/manager_settings.json.*.migrated
+/data/pc_identity.json.*.migrated
+/data/phone_manager.json.*.migrated
+/profiles/*/run_context*.json

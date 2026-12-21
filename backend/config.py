@@ -8,7 +8,7 @@ import psutil
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from automation.engine.runtime_paths import runtime_root
-from automation.engine.ocr_reader import selected_engine
+from automation.engine.ocr_reader import selected_engine, validate_engine
 from automation.engine.ocr_runtime_paths import shared_ocr_python
 
 # Paths
@@ -183,3 +183,15 @@ def detect_ocr_runtime():
 OCR_RUNTIME = detect_ocr_runtime()
 if OCR_RUNTIME['device'] == 'cpu':
     OCR_PYTHON = AUTOMATION_PYTHON
+
+
+def configure_ocr_runtime(saved_engine: str) -> None:
+    global OCR_ENGINE, OCR_PYTHON
+    if OCR_ENGINE_OVERRIDE or saved_engine == OCR_ENGINE:
+        return
+    OCR_ENGINE = validate_engine(saved_engine)
+    os.environ["AUTOMATION_OCR_ENGINE"] = OCR_ENGINE
+    OCR_PYTHON = shared_ocr_python(ROOT_DIR, OCR_ENGINE, AUTOMATION_PYTHON)
+    OCR_RUNTIME.update(detect_ocr_runtime())
+    if OCR_RUNTIME["device"] == "cpu":
+        OCR_PYTHON = AUTOMATION_PYTHON

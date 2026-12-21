@@ -46,7 +46,7 @@ if (fs.existsSync(profilesDir)) {
 readJsonIfPresent(path.join(sourceRoot, 'proxies', 'proxy_pool.json'), sensitiveValues);
 
 const forbiddenPathParts = new Set([
-  'chrome_data', 'automation_evidence', 'node_modules', 'venv', '__pycache__', '.git',
+  'chrome_data', 'automation_evidence', 'node_modules', 'venv', '__pycache__', '.git', 'db-backups',
 ]);
 const textExtensions = new Set([
   '.js', '.jsx', '.mjs', '.ts', '.tsx', '.json', '.md', '.txt', '.yaml', '.yml',
@@ -59,7 +59,9 @@ function walk(directory) {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const fullPath = path.join(directory, entry.name);
     const relative = path.relative(releaseRoot, fullPath);
-    if (relative.split(path.sep).some((part) => forbiddenPathParts.has(part))) {
+    if (relative.split(path.sep).some((part) => forbiddenPathParts.has(part))
+        || /^(?:app\.sqlite3|pre-db-backup-|db-restore-|\.database-restore-pending|run_context.*\.json$|\.?db-migration-report[.-])/.test(entry.name)
+        || entry.name.endsWith('.migrated')) {
       violations.push(`${relative}: forbidden private/cache directory`);
       continue;
     }

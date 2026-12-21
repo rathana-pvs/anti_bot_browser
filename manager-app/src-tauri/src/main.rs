@@ -248,7 +248,7 @@ fn migrate_legacy_user_data(source: &Path, destination: &Path) -> Result<bool, S
     let in_progress_marker = marker_dir.join("legacy_profile_migration_v1.in_progress");
     let resuming = in_progress_marker.is_file();
     if completed_marker.is_file()
-        || (root_has_profiles(destination) && !resuming)
+        || ((root_has_profiles(destination) || marker_dir.join("app.sqlite3").is_file()) && !resuming)
         || !root_has_profiles(source)
     {
         return Ok(false);
@@ -263,6 +263,10 @@ fn migrate_legacy_user_data(source: &Path, destination: &Path) -> Result<bool, S
     // machine stops mid-copy, the next setup run can safely resume it.
     std::fs::write(&in_progress_marker, format!("{}\n", source.display()))
         .map_err(|error| format!("Could not start profile migration: {error}"))?;
+    let source_database = source.join("data/app.sqlite3");
+    if source_database.is_file() {
+        backup_runtime_database(&source_database, &marker_dir.join("app.sqlite3"))?;
+    }
     copy_user_data_tree(&source.join("profiles"), &destination.join("profiles"))?;
     for relative in [
         "data/posting_queue.json",
@@ -289,6 +293,53 @@ fn migrate_legacy_user_data(source: &Path, destination: &Path) -> Result<bool, S
     std::fs::remove_file(&in_progress_marker)
         .map_err(|error| format!("Could not finalize profile migration: {error}"))?;
     Ok(true)
+}
+
+fn backup_runtime_database(source: &Path, destination: &Path) -> Result<(), String> {
+    // Use SQLite's backup API so the destination includes committed WAL frames.
+    let script = r#"
+from contextlib import closing
+from pathlib import Path
+import os
+import sqlite3
+import sys
+import tempfile
+
+source, target = (Path(arg).resolve() for arg in sys.argv[1:])
+fd, temporary = tempfile.mkstemp(prefix='app.sqlite3.new-', dir=target.parent)
+os.close(fd)
+try:
+    with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True, timeout=5)) as original:
+        with closing(sqlite3.connect(temporary)) as copy:
+            original.backup(copy)
+            assert copy.execute('PRAGMA journal_mode=DELETE').fetchone()[0] == 'delete'
+            assert copy.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+    with open(temporary, 'rb') as stream:
+        os.fsync(stream.fileno())
+    os.replace(temporary, target)
+    if os.name != 'nt':
+        directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+finally:
+    Path(temporary).unlink(missing_ok=True)
+"#;
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let result = std::process::Command::new(python)
+        .arg("-I")
+        .arg("-c")
+        .arg(script)
+        .arg(source)
+        .arg(destination)
+        .output()
+        .map_err(|error| format!("Could not start the settings database backup: {error}"))?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(format!("Could not back up the settings database: {}", String::from_utf8_lossy(&result.stderr).trim()))
+    }
 }
 
 fn find_legacy_data_root(destination: &Path) -> Option<PathBuf> {
@@ -663,12 +714,7 @@ fn setup_state(root: Option<&PathBuf>) -> (bool, bool, bool, bool, bool) {
         .map(|path| path.join("automation/venv/bin/python").exists()
             && (development_root().is_some() || runtime_version_current(path)))
         .unwrap_or(false);
-    let configuration_ready = root
-        .map(|path| {
-            path.join("data/manager_settings.json").exists()
-                && path.join("proxies/proxy_pool.json").exists()
-        })
-        .unwrap_or(false);
+    let configuration_ready = root.is_some_and(|path| runtime_configuration_present(path));
     (
         system_ready,
         platform_ready,
@@ -676,6 +722,12 @@ fn setup_state(root: Option<&PathBuf>) -> (bool, bool, bool, bool, bool) {
         image_ready,
         configuration_ready,
     )
+}
+
+fn runtime_configuration_present(root: &Path) -> bool {
+    root.join("data/app.sqlite3").is_file()
+        || (root.join("data/manager_settings.json").is_file()
+            && root.join("proxies/proxy_pool.json").is_file())
 }
 
 /// Ubuntu, Debian, or a system based on them (Linux Mint, Pop!_OS, Zorin...).
@@ -1470,6 +1522,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuration_accepts_sqlite_settings_after_cutover() {
+        let root = std::env::temp_dir().join(format!("automat-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("proxies")).unwrap();
+        std::fs::write(root.join("proxies/proxy_pool.json"), "[]").unwrap();
+        assert!(!runtime_configuration_present(&root));
+        std::fs::write(root.join("data/manager_settings.json"), "{}").unwrap();
+        assert!(runtime_configuration_present(&root));
+        std::fs::remove_file(root.join("data/manager_settings.json")).unwrap();
+        std::fs::write(root.join("data/app.sqlite3"), "fixture").unwrap();
+        assert!(runtime_configuration_present(&root));
+        std::fs::remove_file(root.join("proxies/proxy_pool.json")).unwrap();
+        assert!(runtime_configuration_present(&root));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn ubuntu_based_systems_are_supported() {
