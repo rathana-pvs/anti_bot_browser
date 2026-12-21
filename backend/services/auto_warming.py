@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from backend.config import DATA_DIR, PROFILES_DIR
 from backend.services import account_health, account_hold, active_hours, facebook_page
 from backend.services.profile_service import atomic_write_json
+from backend.stores import accounts as account_store
 
 AUTO_BATCH_PREFIX = "auto_warming_"
 YIELD_FILE = DATA_DIR / "resources" / "yield.json"
@@ -61,7 +62,7 @@ def enabled_for(config: dict) -> bool:
 
 def enabled_for_profile(profile_id: str) -> bool:
     try:
-        config = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read(PROFILES_DIR / profile_id)
     except (OSError, ValueError):
         return False
     return isinstance(config, dict) and enabled_for(config)
@@ -270,9 +271,9 @@ def expire_unstarted(queue: dict, now_ms: float, *, all_pending: bool = False, s
 
 def _profile_configs() -> dict:
     configs = {}
-    for path in PROFILES_DIR.glob("*/config.json"):
+    for profile_dir in account_store.directories(PROFILES_DIR):
         try:
-            config = json.loads(path.read_text(encoding="utf-8"))
+            config = account_store.read(profile_dir)
         except (OSError, ValueError):
             continue
         if isinstance(config, dict) and config.get("id"):

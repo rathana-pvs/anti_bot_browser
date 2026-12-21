@@ -21,6 +21,7 @@ from typing import Callable, IO
 
 from backend.config import PROFILES_DIR
 from backend.services.android_devices import is_android_profile
+from backend.stores import accounts as account_store
 
 MAX_BYTES = 2 * 1024 ** 3
 DOWNLOADS = "/home/chromeuser/Downloads"
@@ -104,7 +105,7 @@ def _run(cmd: list[str], stdin: IO[bytes] | None, timeout: float) -> tuple[int, 
 
 
 def _container(profile_id: str) -> str:
-    if not _PROFILE_ID.fullmatch(profile_id or "") or not (PROFILES_DIR / profile_id / "config.json").is_file():
+    if not _PROFILE_ID.fullmatch(profile_id or "") or not account_store.exists(PROFILES_DIR / profile_id):
         raise FileNotFound("Account not found")
     if is_android_profile(profile_id):
         raise ValueError("This account is on a phone. Use Send files to phone instead.")

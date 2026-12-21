@@ -17,11 +17,11 @@ Both are stored in the account section of the profile config: `on_hold`
 to} or {pending: true, travel_hours, to}).
 """
 
-import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from backend.config import PROFILES_DIR
+from backend.stores import accounts as account_store
 
 RESTART_HOURS = 24
 # Hours a person needs to get from the old proxy's place to the new one.
@@ -55,7 +55,7 @@ def on_hold(config: dict) -> dict | None:
 
 def _load(profile_id: str) -> dict:
     try:
-        config = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read(PROFILES_DIR / profile_id)
     except (OSError, ValueError, TypeError):
         return {}
     return config if isinstance(config, dict) else {}

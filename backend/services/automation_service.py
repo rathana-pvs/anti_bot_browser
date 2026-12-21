@@ -13,10 +13,10 @@ from pathlib import Path
 
 from backend.worker.service import cloud_execution_allowed
 
+from backend.run_context import runner_input
 from backend.config import (
     ROOT_DIR,
     PROFILES_DIR,
-    SCRIPTS_DIR,
     BRAINS_DIR,
     BRAIN_CLI,
     AUTOMATION_PYTHON,
@@ -30,6 +30,7 @@ from backend.services.docker_service import (
     claim_container_start_admission,
     automation_worker_env,
     record_effective_profile_environment,
+    run_profile_launcher,
     get_scheduler_config,
     CONTAINER_START_SPACING_MS,
 )
@@ -65,6 +66,8 @@ from backend.services.queue_service import (
     with_queue_claim_lock,
     persist_queue_execution_stage,
     persist_queue_execution_evidence,
+    heartbeat_queue_execution,
+    queue_uses_database,
     apply_interrupted_execution_recovery,
     complete_queue_preparation,
     execution_logs,
@@ -363,30 +366,13 @@ async def run_profile_lifecycle_action(profile_id: str, action: str, timeout_sec
     if action == "start":
         from backend.services.storage_housekeeping import wait_for_cache_trim
         await wait_for_cache_trim(profile_id)
-    script_path = SCRIPTS_DIR / "run_profile.sh"
-    proc = await asyncio.create_subprocess_exec(
-        "bash", str(script_path), profile_id, action,
-        cwd=str(ROOT_DIR),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
-        if proc.returncode != 0:
-            err_msg = stderr_b.decode("utf-8", errors="replace").strip() or stdout_b.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(err_msg)
-        return stdout_b.decode("utf-8", errors="replace").strip()
-    except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-        raise TimeoutError(f"Lifecycle action '{action}' on {profile_id} timed out")
-    except asyncio.CancelledError:
-        if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
-        raise
+        result = await run_profile_launcher(profile_id, action, timeout=timeout_sec)
+    except TimeoutError as exc:
+        raise TimeoutError(f"Lifecycle action '{action}' on {profile_id} timed out") from exc
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip())
+    return result.stdout.strip()
 
 async def ensure_profile_container_ready(profile_id: str) -> dict:
     lifecycle.mark_used(profile_id, lifecycle.OWNER_TOKEN.get())
@@ -576,16 +562,18 @@ async def launch_manual_automation(
         lifecycle.OWNER_TOKEN.reset(context_token)
     return serialize_task_state(task_record)
 
+async def _launch_runner(profile_id: str, args: list[str], env: dict):
+    with runner_input(PROFILES_DIR / profile_id) as context:
+        return await asyncio.create_subprocess_exec(
+            str(AUTOMATION_PYTHON), *args, "--context-stdin", cwd=str(ROOT_DIR), env=env,
+            stdin=context, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+
+
 async def _run_manual_subprocess(profile_id: str, args: list[str], task_record: dict):
     try:
         lifecycle.mark_used(profile_id, lifecycle.OWNER_TOKEN.get())
-        proc = await asyncio.create_subprocess_exec(
-            str(AUTOMATION_PYTHON), *args,
-            cwd=str(ROOT_DIR),
-            env=automation_worker_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        proc = await _launch_runner(profile_id, args, automation_worker_env())
         task_record["process"] = proc
 
         async def read_stdout():
@@ -723,6 +711,8 @@ def claim_queue_execution(execution_id: str, kind: str = "publisher") -> dict:
 
         if not cloud_execution_allowed(target_exec):
             raise RuntimeError("Cloud attempt is not authorized for dispatch")
+        if kind == "publisher" and _publish_intent_exists(target_exec):
+            raise RuntimeError("Publication intent already exists; review the original attempt")
 
         standalone_warming = target_post.get("type") == "warming"
         prep_mode = target_exec.get("preparation_mode") or "off"
@@ -884,13 +874,7 @@ async def _execute_queue_preparation_inner(execution_id: str):
     preparation_committed = False
 
     # Spawn process
-    proc = await asyncio.create_subprocess_exec(
-        str(AUTOMATION_PYTHON), *args,
-        cwd=str(ROOT_DIR),
-        env=worker_env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    proc = await _launch_runner(profile_id, args, worker_env)
     task_record["process"] = proc
 
     async def read_out():
@@ -1270,13 +1254,8 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
         worker_env["CLOUD_EXECUTION_ID"] = execution_id
     else:
         worker_env.pop("CLOUD_EXECUTION_ID", None)
-    proc = await asyncio.create_subprocess_exec(
-        str(AUTOMATION_PYTHON), *args,
-        cwd=str(ROOT_DIR),
-        env=worker_env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+        worker_env["LOCAL_QUEUE_EXECUTION_ID"] = execution_id
+    proc = await _launch_runner(profile_id, args, worker_env)
     task_record["process"] = proc
 
     async def read_out():
@@ -1540,13 +1519,7 @@ async def _execute_queue_comment_retry_inner(execution_id: str, start_admission_
     if match["execution"].get("post_url"):
         args.extend(["--post-url", match["execution"]["post_url"]])
 
-    proc = await asyncio.create_subprocess_exec(
-        str(AUTOMATION_PYTHON), *args,
-        cwd=str(ROOT_DIR),
-        env=automation_worker_env(),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    proc = await _launch_runner(profile_id, args, automation_worker_env())
     task_record["process"] = proc
 
     async def read_out():
@@ -1690,6 +1663,16 @@ def _handoff_container_statuses() -> dict:
         return {}
 
 
+def _publish_intent_exists(execution):
+    from backend.config import DATA_DIR
+
+    execution_id = execution.get("execution_id") or ""
+    if not re.fullmatch(r"[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}", execution_id):
+        return False
+    directory = "worker/publish-intents" if execution.get("cloud_attempt_id") else "publish-intents"
+    return (DATA_DIR / directory / f"{execution_id}.json").is_file()
+
+
 def recover_stale_queue_executions(reason: str = "expired_scheduler_lease"):
     container_statuses = _handoff_container_statuses()
     # Also runs from the heartbeat thread: keep its read-modify-write atomic.
@@ -1710,6 +1693,11 @@ def _recover_stale_queue_executions_locked(reason: str, container_statuses: dict
         for batch in queue.get("daily_batches", []):
             for post in batch.get("posts", []):
                 for execution in post.get("executions", []):
+                    if (execution.get("status") in {"pending", "ready"}
+                            and not queue_attempt_still_active(execution) and _publish_intent_exists(execution)):
+                        execution.update(status="uncertain", stage="publish_clicked",
+                                         scheduler_recovery_reason="durable_publish_intent")
+                        modified = True
                     if (execution.get('status') in {'uncertain', 'needs_review'}
                             and execution.get('execution_id') not in live_comment_retries
                             and not queue_attempt_still_active(execution)
@@ -1732,11 +1720,8 @@ def _recover_stale_queue_executions_locked(reason: str, container_statuses: dict
             if queue_attempt_still_active(exec_item):
                 continue
             stale_lease = exec_item.get("scheduler_lease")
-            if exec_item.get("cloud_attempt_id"):
-                from backend.config import DATA_DIR
-                marker = DATA_DIR / "worker" / "publish-intents" / (exec_item["execution_id"] + ".json")
-                if marker.exists():
-                    exec_item["stage"] = "publish_clicked"
+            if _publish_intent_exists(exec_item):
+                exec_item["stage"] = "publish_clicked"
             match = find_queue_execution(queue, exec_item.get('execution_id'))
             post_type = match['post'].get('type') if match else None
             if (not recover_completed_publication(PROFILES_DIR, exec_item, post_type)
@@ -1796,7 +1781,7 @@ def heartbeat_scheduler_leases():
 
 def _heartbeat_scheduler_leases_locked():
     now_ms = time.time() * 1000
-    queue = load_posting_queue()
+    queue = None if queue_uses_database() else load_posting_queue()
     queue_modified = False
     scheduler_cfg = get_scheduler_config()
 
@@ -1838,7 +1823,11 @@ def _heartbeat_scheduler_leases_locked():
 
         lease_id = record["scheduler_lease"]["lease_id"]
         q_exec_id = record.get("queue_execution_id")
-        if q_exec_id:
+        if q_exec_id and queue is None:
+            lease = heartbeat_queue_execution(q_exec_id, lease_id, scheduler_cfg, now_ms)
+            if lease:
+                record["scheduler_lease"] = lease
+        elif q_exec_id:
             match = find_queue_execution(queue, q_exec_id)
             if match and refresh_execution_lease(match["execution"], lease_id, scheduler_cfg, now_ms):
                 record["scheduler_lease"] = dict(match["execution"]["scheduler_lease"])

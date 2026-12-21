@@ -44,6 +44,7 @@ from urllib.parse import urlparse
 import httpx
 
 from backend.config import DATA_DIR, PROFILES_DIR
+from backend.stores import accounts as account_store
 
 logger = logging.getLogger(__name__)
 
@@ -377,7 +378,7 @@ def _epoch_ms(value) -> int | None:
 def _profile_ids() -> list[str]:
     if not PROFILES_DIR.exists():
         return []
-    return [entry.name for entry in PROFILES_DIR.iterdir() if entry.is_dir() and (entry / "config.json").exists()]
+    return [entry.name for entry in PROFILES_DIR.iterdir() if entry.is_dir() and account_store.exists(entry)]
 
 
 def _connected_phones() -> dict[str, str]:

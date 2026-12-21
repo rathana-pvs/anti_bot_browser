@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.config import DATA_DIR, PROFILES_DIR
 from backend.services.profile_service import atomic_write_json
+from backend.stores import accounts as account_store
 
 KIT_FILE = DATA_DIR / "page_info_kit.json"
 PHOTOS_FILE = DATA_DIR / "page_info_photos.json"
@@ -226,7 +227,7 @@ def _config(profile_id: str) -> dict:
     if path is None:
         raise ValueError("Unknown account")
     try:
-        return json.loads((path.parent / "config.json").read_text(encoding="utf-8"))
+        return account_store.read(path.parent)
     except (OSError, ValueError):
         raise ValueError("Account not found") from None
 

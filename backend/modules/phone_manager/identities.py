@@ -28,6 +28,7 @@ from typing import Any, Callable
 
 from backend.services import android_devices
 from backend.services.adb_client import FACEBOOK_PACKAGE, AdbClient
+from backend.stores import accounts as account_store
 
 PACKAGE = FACEBOOK_PACKAGE
 MAX_METADATA = 256 * 1024
@@ -159,7 +160,7 @@ def active_account_with(uid: str, *, except_profile: str | None = None) -> dict 
 
 def _config(profile_id: str) -> dict | None:
     try:
-        config = json.loads((android_devices.PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read(android_devices.PROFILES_DIR / profile_id)
     except (OSError, ValueError):
         return None
     return config if isinstance(config, dict) else None

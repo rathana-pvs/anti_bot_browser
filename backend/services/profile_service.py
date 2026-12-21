@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from backend.config import CPU_THREADS, PROFILES_DIR, TOTAL_MEMORY_GB, FALLBACK_TIMEZONE, detect_host_timezone, get_host_timezone
 from backend.services.proxy_service import load_proxy_pool
+from backend.stores import accounts as account_store
 
 
 PROFILE_SCHEMA_VERSION = 5
@@ -147,9 +148,9 @@ def _port_is_available(port: int) -> bool:
 
 
 def allocate_profile_identity(root: Path = PROFILES_DIR) -> tuple[str, int, int]:
-    used_ids: set[str] = set()
+    used_ids: set[str] = set(account_store.reserved_ids(root))
     used_ports: set[int] = set()
-    highest_index = 0
+    highest_index = max((int(match.group(1)) for name in used_ids if (match := PROFILE_ID_RE.fullmatch(name))), default=0)
     if root.exists():
         for directory in root.iterdir():
             if not directory.is_dir() or directory.name == "shared_media":
@@ -158,9 +159,8 @@ def allocate_profile_identity(root: Path = PROFILES_DIR) -> tuple[str, int, int]
             match = PROFILE_ID_RE.fullmatch(directory.name)
             if match:
                 highest_index = max(highest_index, int(match.group(1)))
-            config_path = directory / "config.json"
             try:
-                config = json.loads(config_path.read_text(encoding="utf-8"))
+                config = account_store.read(directory)
                 container = config.get("container") or {}
                 for key in ("vnc_port", "ws_port"):
                     if container.get(key):
@@ -304,11 +304,8 @@ def migrate_profile(profile: dict[str, Any], profile_dir: Path, *, persist: bool
         migrated["schema_version"] = PROFILE_SCHEMA_VERSION
         migrated["configuration_revision"] = int(migrated.get("configuration_revision") or 1) + 1
         if persist:
-            config_path = profile_dir / "config.json"
-            backup = profile_dir / "config.json.v4.bak"
-            if config_path.exists() and not backup.exists():
-                backup.write_bytes(config_path.read_bytes())
-            atomic_write_json(config_path, migrated)
+            account_store.backup_for_schema_version(profile_dir, 4)
+            account_store.write(profile_dir, migrated)
         return migrated, True
     if source_version == 3:
         requested = migrated.get("requested_environment") or {}
@@ -325,11 +322,8 @@ def migrate_profile(profile: dict[str, Any], profile_dir: Path, *, persist: bool
         migrated["restart_required"] = True
         _apply_execution_preferences(migrated)
         if persist:
-            config_path = profile_dir / "config.json"
-            backup = profile_dir / "config.json.v3.bak"
-            if config_path.exists() and not backup.exists():
-                backup.write_bytes(config_path.read_bytes())
-            atomic_write_json(config_path, migrated)
+            account_store.backup_for_schema_version(profile_dir, 3)
+            account_store.write(profile_dir, migrated)
         return migrated, True
     if source_version == 2:
         migrated["schema_version"] = PROFILE_SCHEMA_VERSION
@@ -357,11 +351,8 @@ def migrate_profile(profile: dict[str, Any], profile_dir: Path, *, persist: bool
         migrated["restart_required"] = True
         _apply_execution_preferences(migrated)
         if persist:
-            config_path = profile_dir / "config.json"
-            backup = profile_dir / f"config.json.v{source_version}.bak"
-            if config_path.exists() and not backup.exists():
-                backup.write_bytes(config_path.read_bytes())
-            atomic_write_json(config_path, migrated)
+            account_store.backup_for_schema_version(profile_dir, source_version)
+            account_store.write(profile_dir, migrated)
         return migrated, True
     profile_id = str(migrated.get("id") or profile_dir.name)
     legacy_fp = migrated.get("fingerprint") or {}
@@ -401,11 +392,8 @@ def migrate_profile(profile: dict[str, Any], profile_dir: Path, *, persist: bool
     )
     _apply_execution_preferences(migrated)
     if persist:
-        config_path = profile_dir / "config.json"
-        backup = profile_dir / f"config.json.v{source_version}.bak"
-        if config_path.exists() and not backup.exists():
-            backup.write_bytes(config_path.read_bytes())
-        atomic_write_json(config_path, migrated)
+        account_store.backup_for_schema_version(profile_dir, source_version)
+        account_store.write(profile_dir, migrated)
     return migrated, True
 
 

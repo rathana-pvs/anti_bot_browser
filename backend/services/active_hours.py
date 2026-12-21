@@ -6,12 +6,12 @@ and are never held here, nor are "start now" batches or items whose
 preparation has already started.
 """
 
-import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from automation.engine.behavior_profile import Persona
 from backend.config import PROFILES_DIR
+from backend.stores import accounts as account_store
 
 # Never hold an item longer than this past its due time.
 MAX_HOLD_MS = 8 * 3600 * 1000
@@ -20,7 +20,7 @@ MAX_HOLD_MS = 8 * 3600 * 1000
 def _profile_config(profile_id: str, cache: dict) -> dict:
     if profile_id not in cache:
         try:
-            value = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+            value = account_store.read(PROFILES_DIR / profile_id)
         except (OSError, ValueError, TypeError):
             value = {}
         cache[profile_id] = value if isinstance(value, dict) else {}

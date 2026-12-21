@@ -63,6 +63,7 @@ from backend.services.automation_service import (
     cancel_all_local_posts,
     stop_warming_execution,
 )
+from backend.stores import accounts as account_store
 
 router = APIRouter(prefix="/api/queue", tags=["queue"])
 ETA_CLOCK_STEP_S = 30
@@ -298,7 +299,7 @@ def schedule_preview(payload: dict = Body(...)):
     cache: dict = {}
     accounts = []
     for pid in dict.fromkeys(profile_ids):
-        if not (PROFILES_DIR / pid / "config.json").is_file():
+        if not account_store.exists(PROFILES_DIR / pid):
             continue
         config = active_hours._profile_config(pid, cache)
         hours = active_hours.waking_hours(config)
@@ -501,11 +502,10 @@ async def create_batch(payload: dict = Body(...)):
     skipped_profiles = []
 
     for pid in target_profiles:
-        cfg_path = PROFILES_DIR / pid / "config.json"
-        if cfg_path.exists():
+        profile_dir = PROFILES_DIR / pid
+        if account_store.exists(profile_dir):
             try:
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
+                cfg = account_store.read(profile_dir)
                 if cfg.get("automation") and cfg["automation"].get("enabled") is False and not android_jobs.accepts_automation(cfg):
                     skipped_profiles.append({"profile_id": pid, "reason": cfg["automation"].get("reason") or "manual_control_only"})
                     continue

@@ -1,7 +1,6 @@
 """Fill Page info: the saved kit, a plan per account, and runs on many accounts at once."""
 
 import asyncio
-import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Body, HTTPException
@@ -10,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.config import PROFILES_DIR
 from backend.services import account_hold, page_info
 from backend.services.ai.request import AIConfig
+from backend.stores import accounts as account_store
 
 router = APIRouter(prefix="/api/page-info", tags=["page-info"])
 MAX_ACCOUNTS = 200
@@ -77,7 +77,7 @@ async def run(request: RunRequest):
     ready, errors = [], {}
     for profile_id in dict.fromkeys(request.profile_ids):
         try:
-            config = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+            config = account_store.read(PROFILES_DIR / profile_id)
         except (OSError, ValueError):
             errors[profile_id] = "Account not found"
             continue

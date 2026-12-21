@@ -15,6 +15,7 @@ warnings.filterwarnings("ignore", message=".*torch.quantize_per_tensor.*")
 
 # Ensure automation root is in sys.path
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
+sys.path.insert(1, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from tasks.facebook_warming import FacebookWarmingTask
 from tasks.facebook_post import FacebookPostTask
@@ -24,6 +25,7 @@ from tasks.facebook_preparation import FacebookPreparationTask
 from tasks.facebook_page_info import FacebookPageInfoTask
 from engine.brain_runtime import BrainRegistry
 from engine.runtime_paths import automation_dir, profiles_dir
+from engine import run_context
 from preparation_result import write_result as write_preparation_result
 from modules import build_publishing_pipeline
 
@@ -44,6 +46,7 @@ def main():
     parser.add_argument("--preparation-mode", choices=["brief", "extended"], default="brief")
     parser.add_argument("--plan", help="page_info task: JSON file of the values to fill")
     parser.add_argument("--dry-run", action="store_true", help="page_info task: every editor up to Save, nothing saved")
+    parser.add_argument("--context-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--brain-version",
         default=None,
@@ -61,6 +64,8 @@ def main():
     }
 
     try:
+        if args.context_stdin:
+            run_context.load_from_stream(args.profile, sys.stdin)
         brain_package = None
         if args.task == "preparation":
             task = FacebookPreparationTask(profile_id=args.profile, mode=args.preparation_mode)

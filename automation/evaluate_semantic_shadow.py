@@ -15,12 +15,15 @@ import hashlib
 import json
 import math
 import os
+import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
 import cv2
+
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 
 from engine.screen_state import ScreenState, StateObservation
 from engine.semantic_fallback import (
@@ -94,9 +97,10 @@ class _ReplayRecognizer:
 
 
 def _locale_for_profile(repo_root: Path, profile_id: str) -> str:
-    config_path = repo_root / "profiles" / profile_id / "config.json"
+    from backend.stores import accounts
+
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config = accounts.read(repo_root / "profiles" / profile_id)
         return str(config.get("fingerprint", {}).get("language") or "unknown")
     except (OSError, ValueError, TypeError):
         return "unknown"

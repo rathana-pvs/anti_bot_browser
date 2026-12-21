@@ -24,6 +24,7 @@ from pathlib import Path
 
 from backend.config import PROFILES_DIR
 from backend.services.profile_service import atomic_write_json
+from backend.stores import accounts as account_store
 
 RECORD_FILE = "page_create.json"
 RUN_FILE_PREFIX = ".page_create_run_"
@@ -47,14 +48,14 @@ def _account_dir(profile_id: str) -> Path:
     if not profile_id or "/" in profile_id or "\\" in profile_id or profile_id.startswith("."):
         raise ValueError("Unknown account")
     folder = PROFILES_DIR / profile_id
-    if not (folder / "config.json").is_file():
+    if not account_store.exists(folder):
         raise ValueError("Account not found")
     return folder
 
 
 def _config(profile_id: str) -> dict:
     try:
-        return json.loads((_account_dir(profile_id) / "config.json").read_text(encoding="utf-8"))
+        return account_store.read(_account_dir(profile_id))
     except (OSError, ValueError):
         raise ValueError("Account not found") from None
 

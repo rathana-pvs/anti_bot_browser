@@ -21,7 +21,8 @@ from backend.services import android_devices, android_network, android_ownership
 from backend.services.adb_client import FACEBOOK_PACKAGE, AdbClient, AdbError
 from backend.services.android_devices import CONTROL_USER_ID, DeviceNotFound, _client
 from backend.services.android_network import AGENT_PACKAGE, STATUS_TIMEOUT_S, agent_call
-from backend.services.profile_service import atomic_write_json, utc_now
+from backend.services.profile_service import utc_now
+from backend.stores import accounts as account_store
 
 VENDOR_DIR = Path(__file__).resolve().parents[1] / "vendor" / "android-agent"
 AGENT_APK = VENDOR_DIR / "agent.apk"
@@ -285,20 +286,16 @@ ACTIONS: dict[str, Callable[[_Context], None]] = {
 
 # --- Progress and runs ---------------------------------------------------------------------------
 
-def _config_path(profile_id: str) -> Path:
-    return PROFILES_DIR / profile_id / "config.json"
-
-
 def _update(profile_id: str, change: Callable[[dict], None]) -> dict:
     with android_network._write_lock:
-        path = _config_path(profile_id)
-        config = json.loads(path.read_text(encoding="utf-8"))
+        profile_dir = PROFILES_DIR / profile_id
+        config = account_store.read(profile_dir)
         setup = config.get("android_setup") or {}
         setup.setdefault("steps", {})
         change(setup)
         setup["updated_at"] = utc_now()
         config["android_setup"] = setup
-        atomic_write_json(path, config)
+        account_store.write(profile_dir, config)
         return setup
 
 

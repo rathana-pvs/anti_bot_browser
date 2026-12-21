@@ -8,12 +8,12 @@ trying the new proxy switches the phone to that account's Android user.
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 
 from backend.config import PROFILES_DIR
 from backend.services import account_activity, account_hold, proxy_service, proxy_sources
 from backend.services.proxy_quality import is_poor
+from backend.stores import accounts as account_store
 
 
 class AccountRunning(ValueError):
@@ -21,7 +21,7 @@ class AccountRunning(ValueError):
 
 
 def _config(profile_id: str) -> dict:
-    return json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+    return account_store.read(PROFILES_DIR / profile_id)
 
 
 def _phone_serial(config: dict) -> str | None:

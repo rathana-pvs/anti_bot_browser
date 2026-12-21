@@ -33,6 +33,7 @@ from pathlib import Path
 from backend.config import DATA_DIR, PROFILES_DIR
 from backend.services import mailbox_otp
 from backend.services.profile_service import atomic_write_json
+from backend.stores import accounts as account_store
 
 POOL_FILE = DATA_DIR / "email_mailboxes.json"
 LEGACY_FILE = DATA_DIR / "email_mailbox.json"  # the single mailbox saved before the pool
@@ -76,14 +77,14 @@ def _account_dir(profile_id: str) -> Path:
     if not profile_id or "/" in profile_id or "\\" in profile_id or profile_id.startswith("."):
         raise ValueError("Unknown account")
     folder = PROFILES_DIR / profile_id
-    if not (folder / "config.json").is_file():
+    if not account_store.exists(folder):
         raise ValueError("Account not found")
     return folder
 
 
 def _config(profile_id: str) -> dict:
     try:
-        return json.loads((_account_dir(profile_id) / "config.json").read_text(encoding="utf-8"))
+        return account_store.read(_account_dir(profile_id))
     except (OSError, ValueError):
         raise ValueError("Account not found") from None
 
@@ -502,14 +503,14 @@ def _save_account_email(profile_id: str, address: str) -> str:
     """The confirmed email as the account's email here; returns the one it replaces."""
     from backend.services import android_network
     from backend.services.profile_service import utc_now
-    path = _account_dir(profile_id) / "config.json"
+    profile_dir = _account_dir(profile_id)
     with android_network._write_lock:  # the lock phone code saves account configs with
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = account_store.read(profile_dir)
         account = config.setdefault("account", {})
         previous = account.get("email") or ""
         account["email"] = address
         config["updated_at"] = utc_now()
-        atomic_write_json(path, config)
+        account_store.write(profile_dir, config)
     return previous
 
 

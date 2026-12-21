@@ -1,5 +1,4 @@
 import logging
-import json
 import secrets
 import shutil
 from copy import deepcopy
@@ -15,6 +14,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, Field
+from backend.stores import accounts as account_store
 from backend.services.profile_groups import list_groups, create_group, rename_group, delete_group
 from backend.services import account_activity, account_hold, proxy_change
 from backend.services.account_health import DAILY_POST_LIMITS, OVERRIDE_STAGES, all_health
@@ -31,7 +31,7 @@ from backend.modules.phone_manager import library
 from backend.services.android_devices import ANDROID_RUNTIME, NAME_FROM_FACEBOOK, save_identity_notes
 from backend.services.evidence_cleanup import clean_profile_evidence
 from backend.services.profile_service import (
-    PROFILE_ID_RE, PROFILE_SCHEMA_VERSION, allocate_profile_identity, atomic_write_json,
+    PROFILE_ID_RE, PROFILE_SCHEMA_VERSION, allocate_profile_identity,
     compatibility_fingerprint, creation_lock, migrate_profile,
     profile_defaults, resolve_requested_environment, utc_now, validate_timezone,
 )
@@ -216,14 +216,10 @@ def list_profiles():
     # One docker call for every account: one call each took minutes while a
     # scheduled batch was starting several containers.
     statuses = get_container_statuses()
-    for entry in PROFILES_DIR.iterdir():
-        if not entry.is_dir() or entry.name == "shared_media":
-            continue
-        config_path = entry / "config.json"
-        if not config_path.exists():
+    for entry, data in account_store.inventory(PROFILES_DIR):
+        if entry.name == "shared_media":
             continue
         try:
-            data = json.loads(config_path.read_text(encoding="utf-8"))
             data, _ = migrate_profile(data, entry)
             profile_id = data.get("id", entry.name)
             data["status"] = statuses.get(profile_id, "stopped") if statuses is not None else get_container_status(profile_id)
@@ -240,7 +236,7 @@ def list_profiles():
             from backend.services import facebook_page, live_service
             data["facebook_page"] = facebook_page.load(profile_id)
             try:
-                live_service.launch_settings(profile_id)
+                live_service.launch_settings(profile_id, config=data)
                 data["live"] = {"configured": True}
             except (ValueError, FileNotFoundError):
                 data["live"] = {"configured": False}
@@ -256,8 +252,7 @@ def create_profile(request: ProfileCreateRequest):
     with creation_lock():
         profile_id, vnc_port, ws_port = allocate_profile_identity()
         profile_dir = _profile_dir(profile_id)
-        config_path = profile_dir / "config.json"
-        if config_path.exists():
+        if account_store.exists(profile_dir):
             raise HTTPException(status_code=409, detail="Allocated profile id already exists")
         proxy_reserved = False
         try:
@@ -287,7 +282,7 @@ def create_profile(request: ProfileCreateRequest):
                 "account": _default_account(request.account),
             }
             (profile_dir / "chrome_data").mkdir(parents=True, exist_ok=False)
-            atomic_write_json(config_path, profile)
+            account_store.write(profile_dir, profile)
             return profile
         except HTTPException:
             if proxy_reserved:
@@ -296,7 +291,7 @@ def create_profile(request: ProfileCreateRequest):
         except Exception as exc:
             if proxy_reserved:
                 release_proxy(profile_id)
-            if profile_dir.exists() and not config_path.exists():
+            if profile_dir.exists() and not account_store.exists(profile_dir):
                 shutil.rmtree(profile_dir, ignore_errors=True)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -314,12 +309,11 @@ def move_to_folder(request: MoveToFolderRequest):
     accounts = []
     for profile_id in dict.fromkeys(request.profile_ids):
         profile_dir = _profile_dir(profile_id)
-        config_path = profile_dir / "config.json"
-        if not config_path.exists():
+        if not account_store.exists(profile_dir):
             raise HTTPException(status_code=404, detail=f"Profile not found: {profile_id}")
-        config, _ = migrate_profile(json.loads(config_path.read_text(encoding="utf-8")), profile_dir)
+        config, _ = migrate_profile(account_store.read(profile_dir), profile_dir)
         if config.get("group", "") != request.group:
-            accounts.append((profile_id, config_path, config))
+            accounts.append((profile_id, profile_dir, config))
     phones = {config["runtime"]["device_serial"] for _, _, config in accounts
               if (config.get("runtime") or {}).get("kind") == ANDROID_RUNTIME}
     for serial in phones:  # one check per phone; the phone keeps each account's folder
@@ -328,15 +322,15 @@ def move_to_folder(request: MoveToFolderRequest):
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     on_phones = []
-    for profile_id, config_path, _ in accounts:
+    for profile_id, profile_dir, _ in accounts:
         # Read again at write time, under the lock phone code saves with: a job opening a phone account may
         # have saved its checks since the read above, and only the folder changes here.
         with android_network._write_lock:
-            config, _ = migrate_profile(json.loads(config_path.read_text(encoding="utf-8")), config_path.parent)
+            config, _ = migrate_profile(account_store.read(profile_dir), profile_dir)
             config["group"] = request.group
             config["configuration_revision"] = int(config.get("configuration_revision") or 1) + 1
             config["updated_at"] = utc_now()
-            atomic_write_json(config_path, config)
+            account_store.write(profile_dir, config)
         if (config.get("runtime") or {}).get("kind") == ANDROID_RUNTIME:
             on_phones.append(profile_id)
     if on_phones:
@@ -393,7 +387,7 @@ async def export_profile(profile_id: str, request: ExportRequest):
     """Saves the account as one file to import on another PC. The browser must be stopped."""
     from backend.services import container_lifecycle, profile_transfer
     profile_dir = _profile_dir(profile_id)
-    if not (profile_dir / "config.json").exists():
+    if not account_store.exists(profile_dir):
         raise HTTPException(status_code=404, detail="Profile not found")
     if get_container_status(profile_id) != "stopped":
         raise HTTPException(status_code=409, detail="Stop the browser before exporting, so its login is saved completely.")
@@ -434,10 +428,9 @@ async def export_profile(profile_id: str, request: ExportRequest):
 @router.put("/{profile_id}")
 def update_profile(profile_id: str, request: ProfileUpdateRequest):
     profile_dir = _profile_dir(profile_id)
-    config_path = profile_dir / "config.json"
-    if not config_path.exists():
+    if not account_store.exists(profile_dir):
         raise HTTPException(status_code=404, detail="Profile not found")
-    existing = json.loads(config_path.read_text(encoding="utf-8"))
+    existing = account_store.read(profile_dir)
     existing, _ = migrate_profile(existing, profile_dir)
     original = deepcopy(existing)
     android = (existing.get("runtime") or {}).get("kind") == ANDROID_RUNTIME
@@ -519,7 +512,7 @@ def update_profile(profile_id: str, request: ProfileUpdateRequest):
         existing["updated_at"] = utc_now()
         if runtime_changed:
             existing["restart_required"] = True
-        atomic_write_json(config_path, existing)
+        account_store.write(profile_dir, existing)
         if phone_details_changed:
             android_ownership.try_sync_details(profile_id)
         account = existing.get("account") or {}
@@ -531,13 +524,9 @@ def update_profile(profile_id: str, request: ProfileUpdateRequest):
                 logger.exception("Could not keep the note on identity %s", account["facebook_uid"])
         return existing
     except Exception as exc:
-        release_proxy(profile_id)
         previous = original.get("network") or {}
-        if previous.get("mode") == "pool" and previous.get("proxy_id"):
-            try:
-                assign_proxy_by_id(profile_id, previous["proxy_id"])
-            except Exception:
-                pass
+        from backend.services.proxy_service import restore_hold
+        restore_hold(profile_id, previous.get("proxy_id") if previous.get("mode") == "pool" else None)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -548,7 +537,7 @@ class ProxyChangeRequest(BaseModel):
 
 @router.get("/{profile_id}/proxy-change")
 def proxy_change_options(profile_id: str):
-    if not (_profile_dir(profile_id) / "config.json").exists():
+    if not account_store.exists(_profile_dir(profile_id)):
         raise HTTPException(status_code=404, detail="Profile not found")
     return proxy_change.options(profile_id)
 
@@ -556,7 +545,7 @@ def proxy_change_options(profile_id: str):
 @router.post("/{profile_id}/proxy-change")
 def change_proxy(profile_id: str, request: ProxyChangeRequest):
     """Moves the account to another pool proxy, by hand and never while it runs."""
-    if not (_profile_dir(profile_id) / "config.json").exists():
+    if not account_store.exists(_profile_dir(profile_id)):
         raise HTTPException(status_code=404, detail="Profile not found")
     try:
         proxy_change.change(profile_id, request.proxy_id, lambda pid, proxy_id: update_profile(
@@ -576,17 +565,17 @@ class HoldRequest(BaseModel):
 
 
 def _set_hold(profile_id: str, note: str | None) -> dict:
-    config_path = _profile_dir(profile_id) / "config.json"
-    if not config_path.exists():
+    profile_dir = _profile_dir(profile_id)
+    if not account_store.exists(profile_dir):
         raise HTTPException(status_code=404, detail="Profile not found")
-    config, _ = migrate_profile(json.loads(config_path.read_text(encoding="utf-8")), config_path.parent)
+    config, _ = migrate_profile(account_store.read(profile_dir), profile_dir)
     now = datetime.now(timezone.utc)
     if note is None:
         account_hold.release(config, now)
     else:
         account_hold.hold(config, note, now)
     config["updated_at"] = utc_now()
-    atomic_write_json(config_path, config)
+    account_store.write(profile_dir, config)
     return config
 
 
@@ -612,10 +601,10 @@ async def check_profile(profile_id: str):
     from backend.services import account_check
     from backend.services.automation_service import dispatch_pending_queue
     from backend.services.queue_service import save_posting_queue, with_queue_claim_lock
-    config_path = _profile_dir(profile_id) / "config.json"
-    if not config_path.exists():
+    profile_dir = _profile_dir(profile_id)
+    if not account_store.exists(profile_dir):
         raise HTTPException(status_code=404, detail="Profile not found")
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config = account_store.read(profile_dir)
     if (config.get("runtime") or {}).get("kind") == ANDROID_RUNTIME:
         raise HTTPException(status_code=400, detail="Phone accounts can't be checked yet.")
     if account_hold.on_hold(config):
@@ -648,10 +637,10 @@ async def check_profile(profile_id: str):
 
 @router.post("/{profile_id}/proxy-latency")
 def check_profile_proxy_latency(profile_id: str):
-    config_path = _profile_dir(profile_id) / "config.json"
-    if not config_path.exists():
+    profile_dir = _profile_dir(profile_id)
+    if not account_store.exists(profile_dir):
         raise HTTPException(status_code=404, detail="Profile not found")
-    network = json.loads(config_path.read_text()).get("network") or {}
+    network = account_store.read(profile_dir).get("network") or {}
     host, port = network.get("proxy_host"), network.get("proxy_port")
     if not host or not port or network.get("mode") == "direct":
         raise HTTPException(status_code=400, detail="This profile uses a direct connection")
@@ -661,10 +650,10 @@ def check_profile_proxy_latency(profile_id: str):
 
 @router.post("/{profile_id}/facebook-response")
 def check_profile_facebook_response(profile_id: str):
-    config_path = _profile_dir(profile_id) / "config.json"
-    if not config_path.exists():
+    profile_dir = _profile_dir(profile_id)
+    if not account_store.exists(profile_dir):
         raise HTTPException(status_code=404, detail="Profile not found")
-    network = json.loads(config_path.read_text(encoding="utf-8")).get("network") or {}
+    network = account_store.read(profile_dir).get("network") or {}
     try:
         return {**check_facebook_response(network), "last_checked": utc_now()}
     except ValueError as exc:
@@ -673,10 +662,10 @@ def check_profile_facebook_response(profile_id: str):
 
 @router.post("/{profile_id}/proxy-speed")
 def check_profile_proxy_speed(profile_id: str, direction: Literal["download", "upload"] = Query(...)):
-    config_path = _profile_dir(profile_id) / "config.json"
-    if not config_path.exists():
+    profile_dir = _profile_dir(profile_id)
+    if not account_store.exists(profile_dir):
         raise HTTPException(status_code=404, detail="Profile not found")
-    network = json.loads(config_path.read_text(encoding="utf-8")).get("network") or {}
+    network = account_store.read(profile_dir).get("network") or {}
     try:
         return {**check_proxy_speed(network, direction), "last_checked": utc_now()}
     except ValueError as exc:
@@ -774,13 +763,10 @@ def delete_profile(profile_id: str, deleteData: bool = Query(False)):
     try:
         release_proxy(profile_id)
         remove_container(profile_id)
+        account_store.remove(profile_dir)
         if profile_dir.exists():
             if deleteData:
                 shutil.rmtree(profile_dir, ignore_errors=True)
-            else:
-                config_path = profile_dir / "config.json"
-                if config_path.exists():
-                    config_path.unlink()
         return {"success": True}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc

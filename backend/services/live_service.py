@@ -20,6 +20,7 @@ from automation.live_account_status import ACCOUNT_BLOCK_ERRORS
 from backend.config import DATA_DIR, PROFILES_DIR, SHARED_MEDIA_DIR, AUTOMATION_PYTHON, AUTOMATION_RUNNER, ROOT_DIR, MANAGER_INSTANCE_ID
 from backend.services import automation_service as automation, container_lifecycle as lifecycle
 from backend.services.android_devices import ensure_not_android
+from backend.stores import accounts as account_store
 
 LIVE_DIR = DATA_DIR / 'live'
 DEFAULT_SERVER_URL = 'rtmps://live-api-s.facebook.com:443/rtmp/'
@@ -38,7 +39,7 @@ def profile_path(profile_id):
     if not re.fullmatch(r'profile_\d+', profile_id):
         raise ValueError('Invalid profile ID')
     path = PROFILES_DIR / profile_id
-    if not (path / 'config.json').is_file():
+    if not account_store.exists(path):
         raise FileNotFoundError('Profile not found')
     return path
 
@@ -66,8 +67,11 @@ def read_json(path):
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def launch_settings(profile_id):
-    ensure_not_android(profile_id, 'Live video')
+def launch_settings(profile_id, *, config=None):
+    if config is None:
+        ensure_not_android(profile_id, 'Live video')
+    elif (config.get('runtime') or {}).get('kind') == 'android_user':
+        raise ValueError('Live video is available to browser accounts.')
     # Stored keys are legacy configuration and must never be a sender fallback.
     # The key is copied from Live Producer, so a new account needs no saved settings.
     return validate_settings({'server_url': DEFAULT_SERVER_URL, **read_json(settings_path(profile_id)), 'stream_key': ''}, require_key=False)

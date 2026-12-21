@@ -18,7 +18,6 @@ its working Page keeps its settings: the difference is shown, and the person dec
 from __future__ import annotations
 
 import difflib
-import json
 import time
 from datetime import datetime
 from typing import Any
@@ -26,7 +25,8 @@ from typing import Any
 from backend.modules.page_manager import library
 from backend.modules.page_manager.library import PageError
 from backend.services import android_devices, facebook_page
-from backend.services.profile_service import atomic_write_json, creation_lock
+from backend.services.profile_service import creation_lock
+from backend.stores import accounts as account_store
 
 MIN_LIVE_ADMINS = 2
 # An admin whose account is live but no visit has seen working as the Page for longer than this may
@@ -37,13 +37,13 @@ NOT_SEEN_DAYS = 7
 def _configs() -> list[dict[str, Any]]:
     root = android_devices.PROFILES_DIR
     configs = []
-    for path in sorted(root.glob("*/config.json")) if root.exists() else []:
+    for profile_dir in sorted(account_store.directories(root)):
         try:
-            config = json.loads(path.read_text(encoding="utf-8"))
+            config = account_store.read(profile_dir)
         except (OSError, ValueError):
             continue
         if isinstance(config, dict):
-            config.setdefault("id", path.parent.name)
+            config.setdefault("id", profile_dir.name)
             configs.append(config)
     return configs
 
@@ -478,12 +478,12 @@ def candidates() -> list[dict[str, Any]]:
 
 
 def _update_account_page(profile_id: str, page_id: str | None) -> dict[str, Any]:
-    path = android_devices.PROFILES_DIR / profile_id / "config.json"
-    if "/" in profile_id or "\\" in profile_id or profile_id.startswith(".") or not path.is_file():
+    profile_dir = android_devices.PROFILES_DIR / profile_id
+    if "/" in profile_id or "\\" in profile_id or profile_id.startswith(".") or not account_store.exists(profile_dir):
         raise PageError("That account does not exist.")
     with creation_lock():
         try:
-            config = json.loads(path.read_text(encoding="utf-8"))
+            config = account_store.read(profile_dir)
         except (OSError, ValueError) as error:
             raise PageError("That account's settings could not be read.") from error
         if android_devices.detached_reason(config.get("runtime")):
@@ -493,7 +493,7 @@ def _update_account_page(profile_id: str, page_id: str | None) -> dict[str, Any]
             account.pop("page_id", None)
         else:
             account["page_id"] = page_id
-        atomic_write_json(path, config)
+        account_store.write(profile_dir, config)
     return config
 
 
@@ -510,11 +510,11 @@ def set_working_page(profile_id: str, page_id: str | None) -> dict[str, Any]:
 
 
 def _account_config(profile_id: str) -> dict[str, Any] | None:
-    path = android_devices.PROFILES_DIR / profile_id / "config.json"
+    profile_dir = android_devices.PROFILES_DIR / profile_id
     if not profile_id or "/" in profile_id or "\\" in profile_id or profile_id.startswith("."):
         return None
     try:
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = account_store.read(profile_dir)
     except (OSError, ValueError):
         return None
     return config if isinstance(config, dict) else None
@@ -627,11 +627,11 @@ def change_link(page_id: str, link: str) -> str:
             account = config.get("account") or {}
             if account.get("page_id") != page_id:
                 continue
-            path = android_devices.PROFILES_DIR / config["id"] / "config.json"
+            profile_dir = android_devices.PROFILES_DIR / config["id"]
             try:
-                current = json.loads(path.read_text(encoding="utf-8"))
+                current = account_store.read(profile_dir)
                 current.setdefault("account", {})["page_id"] = new
-                atomic_write_json(path, current)
+                account_store.write(profile_dir, current)
             except (OSError, ValueError) as error:
                 print(f"[Page Manager] Could not move {config['id']} to Page {new}: {error}")
     return new

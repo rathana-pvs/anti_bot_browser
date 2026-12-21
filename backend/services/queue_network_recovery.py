@@ -13,13 +13,14 @@ from backend.services.proxy_service import check_proxy_speed, check_facebook_res
 from backend.services.queue_service import (
     load_posting_queue, save_posting_queue, find_queue_execution, with_queue_claim_lock,
 )
+from backend.stores import accounts as account_store
 
 
 def profile_network(profile_id):
     directory = (PROFILES_DIR / str(profile_id)).resolve()
     if directory.parent != PROFILES_DIR.resolve():
         raise ValueError("Invalid recovery profile")
-    network = json.loads((directory / "config.json").read_text(encoding="utf-8")).get("network") or {}
+    network = account_store.read(directory).get("network") or {}
     if network.get("mode") == "direct" or not network.get("proxy_host") or not network.get("proxy_port"):
         raise ValueError("Recovery requires an assigned proxy")
     return network

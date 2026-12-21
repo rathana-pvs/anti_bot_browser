@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
-import json
 from pathlib import Path
 import random
 from typing import Any
-from .runtime_paths import profiles_dir
 
 
 BEHAVIOR_VERSION = 2
@@ -157,18 +155,18 @@ def load_behavior_session(
     *,
     profiles_root: Path | None = None,
 ) -> BehaviorSession:
-    root = profiles_root if profiles_root is not None else profiles_dir()
-    config_path = root / profile_id / "config.json"
+    from . import run_context
+
     mode = "medium"
     seed = int.from_bytes(sha256(profile_id.encode("utf-8")).digest()[:8], "big")
     try:
-        value = json.loads(config_path.read_text(encoding="utf-8"))
+        value = run_context.read(profile_id, profiles_root=profiles_root)
         configured_mode = str(value.get("behavior_mode") or "medium").casefold()
         mode = configured_mode if configured_mode in PRESETS else "medium"
         configured_seed = value.get("behavior_seed")
         if isinstance(configured_seed, int) and not isinstance(configured_seed, bool) and configured_seed > 0:
             seed = configured_seed
-    except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         pass
     # Natural session is on for every account.
     return BehaviorSession(mode, seed, run_id, natural=True)

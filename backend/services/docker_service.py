@@ -22,8 +22,10 @@ from backend.services.resource_service import (
     recommended_ocr_threads,
     resource_admission_decision,
 )
-from backend.services.profile_service import atomic_write_json, environment_differences, utc_now
+from backend.run_context import encode_input, launcher_settings
+from backend.services.profile_service import creation_lock, environment_differences, utc_now
 from backend.services.android_devices import ensure_not_android
+from backend.stores import accounts as account_store
 
 container_stats_cache: dict[str, dict] = {}
 profile_disk_usage_cache: dict[str, str] = {}
@@ -167,7 +169,7 @@ def sample_profile_disk_usage():
         if not PROFILES_DIR.exists():
             return
         for entry in PROFILES_DIR.iterdir():
-            if entry.is_dir() and (entry / "config.json").exists():
+            if entry.is_dir() and account_store.exists(entry):
                 profile_id = entry.name
                 usage = get_profile_disk_usage(profile_id)
                 if usage:
@@ -399,9 +401,9 @@ def sanitize_profile_action_error(profile_id: str, message: str) -> str:
         r"\1[REDACTED]@",
         str(message or ""),
     )
-    config_path = PROFILES_DIR / profile_id / "config.json"
+    profile_dir = PROFILES_DIR / profile_id
     try:
-        profile = json.loads(config_path.read_text(encoding="utf-8"))
+        profile = account_store.read(profile_dir)
         network = profile.get("network") or {}
         for key in ("proxy_user", "proxy_pass"):
             secret = str(network.get(key) or "")
@@ -421,9 +423,7 @@ async def run_profile_action(profile_id: str, action: str) -> dict:
         from backend.services.storage_housekeeping import wait_for_cache_trim
         await wait_for_cache_trim(profile_id)
     original_status = get_container_status(profile_id)
-    script_path = SCRIPTS_DIR / "run_profile.sh"
-    cmd = ["bash", str(script_path), profile_id, action]
-    proc = await asyncio_subprocess_run(cmd, cwd=str(ROOT_DIR))
+    proc = await run_profile_launcher(profile_id, action, timeout=30)
     if proc.returncode != 0:
         raw_error = proc.stderr.strip() or f"Failed to run {action} on {profile_id}"
         raise RuntimeError(sanitize_profile_action_error(profile_id, raw_error))
@@ -433,6 +433,33 @@ async def run_profile_action(profile_id: str, action: str) -> dict:
         from backend.services.account_activity import note_active
         note_active(profile_id)
     return {"success": True, "message": proc.stdout.strip()}
+
+
+async def run_profile_launcher(profile_id: str, action: str, *, timeout: float):
+    profile_dir = PROFILES_DIR / profile_id
+    script = Path(__file__).resolve().parents[2] / "scripts/run_profile.sh"
+    if not script.is_file():
+        script = SCRIPTS_DIR / "run_profile.sh"
+    payload = launcher_settings(profile_dir) if action == "start" else {}
+    env = {**os.environ, "AUTOMAT_FB_ROOT": str(ROOT_DIR)}
+    with encode_input(payload) as context:
+        result = await asyncio_subprocess_run(["bash", str(script), profile_id, action, "--context-stdin"],
+                                            cwd=str(ROOT_DIR), timeout=timeout, stdin=context, env=env)
+    output = []
+    for line in result.stdout.splitlines():
+        prefix, sep, status = line.partition("=")
+        if sep and prefix == "PROFILE_LAUNCH_STATUS" and status in ("running", "stopped", "paused"):
+            with creation_lock():
+                try:
+                    profile = account_store.read(profile_dir)
+                except FileNotFoundError:
+                    continue
+                if profile.get("status") != status:
+                    profile["status"] = status
+                    account_store.write(profile_dir, profile)
+        else:
+            output.append(line)
+    return SubprocessResult(result.returncode, "\n".join(output), result.stderr)
 
 
 def _container_text(container_name: str, command: str) -> str | None:
@@ -577,9 +604,9 @@ def observe_container_environment(profile_id: str) -> dict:
 
 
 def record_effective_profile_environment(profile_id: str) -> None:
-    config_path = PROFILES_DIR / profile_id / "config.json"
+    profile_dir = PROFILES_DIR / profile_id
     try:
-        profile = json.loads(config_path.read_text(encoding="utf-8"))
+        profile = account_store.read(profile_dir)
         requested = profile.get("requested_environment") or {}
         network = profile.get("network") or {}
         container_id = subprocess.check_output(
@@ -622,7 +649,7 @@ def record_effective_profile_environment(profile_id: str) -> None:
         profile["observed_environment"] = observed
         profile["restart_required"] = False
         profile.setdefault("container", {})["id"] = container_id
-        atomic_write_json(config_path, profile)
+        account_store.write(profile_dir, profile)
     except Exception as exc:
         print(f"Could not record effective environment for {profile_id}: {exc}")
 
@@ -689,11 +716,14 @@ class SubprocessResult:
         self.stdout = stdout
         self.stderr = stderr
 
-async def asyncio_subprocess_run(cmd: list[str], cwd: str | None = None, timeout: float = 30.0) -> SubprocessResult:
+async def asyncio_subprocess_run(cmd: list[str], cwd: str | None = None, timeout: float = 30.0,
+                                *, stdin=None, env=None) -> SubprocessResult:
     import asyncio
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=cwd,
+        stdin=stdin,
+        env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -705,8 +735,12 @@ async def asyncio_subprocess_run(cmd: list[str], cwd: str | None = None, timeout
             stderr_b.decode("utf-8", errors="replace"),
         )
     except asyncio.TimeoutError:
-        try:
+        if proc.returncode is None:
             proc.kill()
-        except Exception:
-            pass
+            await proc.wait()
         raise TimeoutError(f"Command {' '.join(cmd)} timed out after {timeout}s")
+    except asyncio.CancelledError:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        raise

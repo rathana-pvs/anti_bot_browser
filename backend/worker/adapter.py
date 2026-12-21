@@ -5,6 +5,7 @@ from pathlib import Path
 
 from backend.config import PROFILES_DIR
 from backend.services import account_hold
+from backend.stores import accounts as account_store
 from backend.services.queue_service import (
     find_queue_execution, load_posting_queue, save_posting_queue, with_queue_claim_lock,
 )
@@ -27,9 +28,8 @@ class QueueAdapter:
         groups = set(list_groups())
         accounts = []
         for account_id, profile_id in self.config.account_profiles.items():
-            path = PROFILES_DIR / profile_id / 'config.json'
             try:
-                profile = json.loads(path.read_text(encoding='utf-8'))
+                profile = account_store.read(PROFILES_DIR / profile_id)
             except (OSError, ValueError):
                 continue
             group = str(profile.get('group') or '').strip()
@@ -44,10 +44,10 @@ class QueueAdapter:
         profile = self.config.account_profiles.get(account_id)
         if not profile:
             raise ValueError('Account is not assigned to this worker')
-        path = PROFILES_DIR / profile / 'config.json'
-        if not path.is_file():
-            raise ValueError('Assigned local profile does not exist')
-        config = json.loads(path.read_text(encoding='utf-8'))
+        try:
+            config = account_store.read(PROFILES_DIR / profile)
+        except FileNotFoundError as exc:
+            raise ValueError('Assigned local profile does not exist') from exc
         if config.get('automation', {}).get('enabled') is False:
             raise ValueError('Local automation is disabled for this account')
         paused = account_hold.is_paused(config)
@@ -78,7 +78,7 @@ class QueueAdapter:
                          'scheduled_at': now, 'spun_caption': job['caption'],
                          'status': 'pending', 'stage': 'pending', 'stage_history': [],
                          'preparation_mode': 'off', 'preparation_status': 'not_requested',
-                         'retry_count': 0, 'cloud_attempt_id': attempt['id'],
+                         'retry_count': 0, 'cloud_attempt_id': attempt['id'], 'cloud_lease_token': attempt.get('token'),
                          'cloud_account_id': job['account_id'], 'cloud_worker_id': self.config.worker_id}
             queue.setdefault('daily_batches', []).append({
                 'batch_id': attempt['local_id'], 'name': 'Remote post', 'created_at': now,

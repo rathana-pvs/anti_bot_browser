@@ -20,6 +20,7 @@ from backend.services import account_hold
 from backend.services.account_check import CHECK_EXECUTION_PREFIX
 from backend.services.profile_service import atomic_write_json
 from automation.live_account_status import ACCOUNT_BLOCK_ERRORS
+from backend.stores import accounts as account_store
 
 HISTORY_FILE = DATA_DIR / "account_history.json"
 HISTORY_DAYS = 120
@@ -292,9 +293,9 @@ def compute(config: dict, entries: list[dict], now: datetime | None = None) -> d
 
 def _profile_configs() -> dict[str, dict]:
     configs = {}
-    for path in PROFILES_DIR.glob("*/config.json"):
+    for profile_dir in account_store.directories(PROFILES_DIR):
         try:
-            config = json.loads(path.read_text(encoding="utf-8"))
+            config = account_store.read(profile_dir)
         except (OSError, ValueError):
             continue
         if isinstance(config, dict) and config.get("id"):

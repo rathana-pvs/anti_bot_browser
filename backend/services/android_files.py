@@ -24,6 +24,7 @@ from backend.services.adb_client import AdbClient, AdbError
 from backend.services.android_agent import AGENT_AUTHORITY, agent_call
 from backend.services.android_devices import ANDROID_RUNTIME, DeviceNotFound
 from backend.services.profile_service import atomic_write_json, utc_now
+from backend.stores import accounts as account_store
 
 MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4"}
 MAX_BYTES = 2 * 1024 ** 3
@@ -59,7 +60,7 @@ def _runtime(profile_id: str) -> dict:
         raise DeviceNotFound("Account not found")
     runtime = android_devices.read_profile_runtime(profile_id)
     if runtime is None:
-        if not (PROFILES_DIR / profile_id / "config.json").is_file():
+        if not account_store.exists(PROFILES_DIR / profile_id):
             raise DeviceNotFound("Account not found")
         raise ValueError("This account is not on a phone.")
     if runtime.get("kind") != ANDROID_RUNTIME or runtime.get("android_user_id") is None:

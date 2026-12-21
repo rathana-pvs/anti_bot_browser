@@ -13,6 +13,7 @@ keeps its fingerprint, timezone, name, folder and warming state.
 from __future__ import annotations
 
 import json
+
 import os
 import shutil
 import subprocess
@@ -24,8 +25,9 @@ from typing import Iterator
 
 from backend.config import CPU_THREADS, PROFILES_DIR, TOTAL_MEMORY_GB
 from backend.services.profile_service import (
-    PROFILE_ID_RE, PROFILE_SCHEMA_VERSION, allocate_profile_identity, atomic_write_json, creation_lock, utc_now,
+    PROFILE_ID_RE, PROFILE_SCHEMA_VERSION, allocate_profile_identity, creation_lock, utc_now,
 )
+from backend.stores import accounts as account_store
 
 FORMAT = "anti-bot-browser-profile"
 FORMAT_VERSION = 1
@@ -109,10 +111,9 @@ def build_export(profile_id: str, work_dir: Path) -> tuple[Path, str]:
     if not PROFILE_ID_RE.fullmatch(profile_id):
         raise TransferError("Invalid profile id")
     profile_dir = PROFILES_DIR / profile_id
-    config_path = profile_dir / CONFIG
-    if not config_path.is_file():
+    if not account_store.exists(profile_dir):
         raise TransferError("Account not found")
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config = account_store.read(profile_dir)
     if (config.get("runtime") or {}).get("kind") == "android":
         raise TransferError("Phone accounts live on their phone and cannot be exported. Only PC accounts move this way.")
 
@@ -274,11 +275,15 @@ def import_package(plain_zip: Path) -> dict:
                                        proxy_pass=entry.get("password") or network.get("proxy_pass") or "",
                                        proxy_type=entry.get("type") or network.get("proxy_type") or "socks5")
                         new_config["network"] = network
-                    atomic_write_json(target_dir / CONFIG, new_config)
                     final_dir = PROFILES_DIR / profile_id
                     if final_dir.exists():
                         raise TransferError("Allocated account id already exists. Try again.")
                     target_dir.rename(final_dir)
+                    try:
+                        account_store.write(final_dir, new_config)
+                    except BaseException:
+                        final_dir.rename(target_dir)
+                        raise
                 except BaseException:
                     if reserved:
                         release_proxy(profile_id)

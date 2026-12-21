@@ -2,42 +2,45 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CODE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+ROOT_DIR="${AUTOMAT_FB_ROOT:-$CODE_ROOT}"
 
 PROFILE_ID="${1:-profile_001}"
 ACTION="${2:-start}"
 
-CONFIG_FILE="${ROOT_DIR}/profiles/${PROFILE_ID}/config.json"
 DATA_DIR="${ROOT_DIR}/profiles/${PROFILE_ID}/chrome_data"
 CONTAINER_NAME="isolated_${PROFILE_ID}"
 IMAGE_NAME="isolated-chrome:latest"
 
-if [ ! -f "$CONFIG_FILE" ]; then
-    echo "Error: Configuration file not found: $CONFIG_FILE"
-    exit 1
-fi
+# The backend provides a per-launch snapshot on stdin.
+if [ "$ACTION" = start ]; then
+    if [ "${3:-}" = "--context-stdin" ]; then
+        RUN_CONTEXT="$(cat)"
+    else
+        RUN_CONTEXT="$(PYTHONPATH="$CODE_ROOT" python3 -m backend.run_context "${ROOT_DIR}/profiles/${PROFILE_ID}")"
+    fi
+    # Parse config via jq
+    VNC_PORT=$(jq -r '.container.vnc_port // 5901' <<<"$RUN_CONTEXT")
+    WS_PORT=$(jq -r '.container.ws_port // empty' <<<"$RUN_CONTEXT")
+    if [ -z "$WS_PORT" ]; then
+        WS_PORT=$(( VNC_PORT + 180 ))
+    fi
+    SCREEN_RES=$(jq -r '.requested_environment.screen_resolution // .fingerprint.screen_resolution // "1920x1080"' <<<"$RUN_CONTEXT")
+    COLOR_DEPTH=$(jq -r '.fingerprint.color_depth // 24' <<<"$RUN_CONTEXT")
+    TIMEZONE=$(jq -r '.requested_environment.timezone // .fingerprint.timezone // empty' <<<"$RUN_CONTEXT")
+    if [ -z "$TIMEZONE" ]; then
+        TIMEZONE=$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 2>/dev/null || echo "UTC")
+    fi
+    LANG_VAL=$(jq -r '.requested_environment.language // .fingerprint.language // "en-US"' <<<"$RUN_CONTEXT")
+    RENDERING_MODE=$(jq -r '.requested_environment.rendering_mode // "host_gpu"' <<<"$RUN_CONTEXT")
+    CPU_LIMIT=$(jq -r '.resources.cpu_limit // 4' <<<"$RUN_CONTEXT")
+    MEMORY_LIMIT_MB=$(jq -r '.resources.memory_mb // 4096' <<<"$RUN_CONTEXT")
 
-# Parse config via jq
-VNC_PORT=$(jq -r '.container.vnc_port // 5901' "$CONFIG_FILE")
-WS_PORT=$(jq -r '.container.ws_port // empty' "$CONFIG_FILE")
-if [ -z "$WS_PORT" ]; then
-    WS_PORT=$(( VNC_PORT + 180 ))
+    PROXY_HOST=$(jq -r '.network.proxy_host // ""' <<<"$RUN_CONTEXT")
+    PROXY_PORT=$(jq -r '.network.proxy_port // ""' <<<"$RUN_CONTEXT")
+    PROXY_USER=$(jq -r '.network.proxy_user // ""' <<<"$RUN_CONTEXT")
+    PROXY_PASS=$(jq -r '.network.proxy_pass // ""' <<<"$RUN_CONTEXT")
 fi
-SCREEN_RES=$(jq -r '.requested_environment.screen_resolution // .fingerprint.screen_resolution // "1920x1080"' "$CONFIG_FILE")
-COLOR_DEPTH=$(jq -r '.fingerprint.color_depth // 24' "$CONFIG_FILE")
-TIMEZONE=$(jq -r '.requested_environment.timezone // .fingerprint.timezone // empty' "$CONFIG_FILE")
-if [ -z "$TIMEZONE" ]; then
-    TIMEZONE=$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --value 2>/dev/null || echo "UTC")
-fi
-LANG_VAL=$(jq -r '.requested_environment.language // .fingerprint.language // "en-US"' "$CONFIG_FILE")
-RENDERING_MODE=$(jq -r '.requested_environment.rendering_mode // "host_gpu"' "$CONFIG_FILE")
-CPU_LIMIT=$(jq -r '.resources.cpu_limit // 4' "$CONFIG_FILE")
-MEMORY_LIMIT_MB=$(jq -r '.resources.memory_mb // 4096' "$CONFIG_FILE")
-
-PROXY_HOST=$(jq -r '.network.proxy_host // ""' "$CONFIG_FILE")
-PROXY_PORT=$(jq -r '.network.proxy_port // ""' "$CONFIG_FILE")
-PROXY_USER=$(jq -r '.network.proxy_user // ""' "$CONFIG_FILE")
-PROXY_PASS=$(jq -r '.network.proxy_pass // ""' "$CONFIG_FILE")
 
 case "$ACTION" in
     start)
@@ -55,6 +58,7 @@ case "$ACTION" in
 
         # Check if already running or stopped
         if [ "$(docker ps -q -f name=^/${CONTAINER_NAME}$)" ]; then
+            printf 'PROFILE_LAUNCH_STATUS=%s\n' running
             echo "Container ${CONTAINER_NAME} is already running."
             exit 0
         fi
@@ -128,7 +132,7 @@ case "$ACTION" in
             if ! docker inspect -f '{{.State.Running}}' "$CONTAINER_ID" 2>/dev/null | grep -q '^true$'; then
                 echo "Error: Container stopped before network preflight completed." >&2
                 docker logs "$CONTAINER_ID" >&2 || true
-                jq '.status = "stopped"' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+                printf 'PROFILE_LAUNCH_STATUS=%s\n' "stopped"
                 exit 1
             fi
             if docker exec "$CONTAINER_ID" test -f /run/network-preflight.ok 2>/dev/null; then
@@ -141,12 +145,12 @@ case "$ACTION" in
             echo "Error: Network preflight did not complete within 20 seconds." >&2
             docker logs "$CONTAINER_ID" >&2 || true
             docker stop "$CONTAINER_ID" >/dev/null 2>&1 || true
-            jq '.status = "stopped"' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+            printf 'PROFILE_LAUNCH_STATUS=%s\n' "stopped"
             exit 1
         fi
 
-        # Update status in config.json
-        jq '.status = "running"' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+        # The parent records the status through the account store.
+        printf 'PROFILE_LAUNCH_STATUS=%s\n' "running"
 
         echo "✅ Profile ${PROFILE_ID} launched successfully!"
         echo "👉 Open noVNC: http://127.0.0.1:${WS_PORT}/vnc.html"
@@ -155,21 +159,21 @@ case "$ACTION" in
     stop)
         echo "Stopping profile container ${CONTAINER_NAME}..."
         docker stop "$CONTAINER_NAME" || true
-        jq '.status = "stopped"' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+        printf 'PROFILE_LAUNCH_STATUS=%s\n' "stopped"
         echo "✅ Profile stopped."
         ;;
 
     pause)
         echo "Pausing profile container ${CONTAINER_NAME}..."
         docker pause "$CONTAINER_NAME"
-        jq '.status = "paused"' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+        printf 'PROFILE_LAUNCH_STATUS=%s\n' "paused"
         echo "✅ Profile paused (0% CPU, RAM retained)."
         ;;
 
     unpause|resume)
         echo "Resuming profile container ${CONTAINER_NAME}..."
         docker unpause "$CONTAINER_NAME"
-        jq '.status = "running"' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+        printf 'PROFILE_LAUNCH_STATUS=%s\n' "running"
         echo "✅ Profile resumed."
         ;;
 

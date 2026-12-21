@@ -4,6 +4,7 @@ import psutil
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from backend.config import DATA_DIR, PROFILES_DIR, CPU_THREADS, ROOT_DIR, BACKEND_DIR
+from backend.db.runtime import active_domains
 from backend.scheduler.background import scheduler
 from backend.services import container_lifecycle
 from backend.services.queue_service import load_posting_queue
@@ -17,6 +18,7 @@ from backend.services.docker_service import (
     get_current_gpu_percent,
     get_gpu_model,
 )
+from backend.stores import accounts as account_store
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
@@ -70,7 +72,8 @@ def health_snapshot(docker_available: bool | None = None) -> dict:
 @router.get("/health")
 def get_health():
     snapshot = health_snapshot()
-    return {"status": snapshot["status"], "build_version": read_build_version()}
+    return {"status": snapshot["status"], "build_version": read_build_version(),
+            "database_domains": sorted(active_domains())}
 
 
 @router.get("/ready")
@@ -126,7 +129,7 @@ def get_system_stats():
     total_profiles = 0
     if PROFILES_DIR.exists():
         for d in PROFILES_DIR.iterdir():
-            if d.is_dir() and (d / "config.json").exists():
+            if d.is_dir() and account_store.exists(d):
                 total_profiles += 1
 
     vmem = psutil.virtual_memory()

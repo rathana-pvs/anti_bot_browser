@@ -9,7 +9,6 @@ by `android_setup`.
 """
 from __future__ import annotations
 
-import json
 import re
 import threading
 import time
@@ -22,7 +21,8 @@ from backend.services.android_agent import (  # noqa: F401  (re-exported)
     AGENT_AUTHORITY, AGENT_PACKAGE, AgentRefused, agent_call, parse_agent_reply,
 )
 from backend.services.android_devices import ANDROID_RUNTIME, CONTROL_USER_ID, DeviceNotFound, _client
-from backend.services.profile_service import atomic_write_json, utc_now
+from backend.services.profile_service import utc_now
+from backend.stores import accounts as account_store
 
 STATUS_TIMEOUT_S = 15.0
 # The check makes HTTPS requests through the proxy; about 17 s on a Pixel 10 Pro XL.
@@ -39,7 +39,7 @@ def _account(profile_id: str) -> tuple[dict, dict, dict | None]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", profile_id):
         raise DeviceNotFound("Account not found")
     try:
-        config = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read(PROFILES_DIR / profile_id)
     except (OSError, ValueError) as exc:
         raise DeviceNotFound("Account not found") from exc
     runtime = config.get("runtime") or {}
@@ -247,12 +247,12 @@ def apply_privacy(profile_id: str, client, serial: str, user_id: int, language: 
     else:
         blocking = None
     state = {**state, "checked_at": utc_now(), "blocking": blocking}
-    path = PROFILES_DIR / profile_id / "config.json"
+    profile_dir = PROFILES_DIR / profile_id
     try:
         with _write_lock:
-            config = json.loads(path.read_text(encoding="utf-8"))
+            config = account_store.read(profile_dir)
             config["android_privacy"] = {k: v for k, v in state.items()}
-            atomic_write_json(path, config)
+            account_store.write(profile_dir, config)
     except (OSError, ValueError):
         pass
     return state
@@ -280,8 +280,8 @@ def _safe_status(status: dict) -> dict:
 
 
 def _save(profile_id: str, result: dict) -> None:
-    path = PROFILES_DIR / profile_id / "config.json"
+    profile_dir = PROFILES_DIR / profile_id
     with _write_lock:
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = account_store.read(profile_dir)
         config["android_network"] = result
-        atomic_write_json(path, config)
+        account_store.write(profile_dir, config)

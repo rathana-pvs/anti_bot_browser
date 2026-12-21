@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from backend.services import android_devices
+from backend.stores import accounts as account_store
 
 UID_RE = re.compile(r"[0-9]{5,30}")
 COOKIE_PATH = ("chrome_data", "Default", "Cookies")
@@ -95,9 +96,8 @@ def read(profile_id: str) -> dict[str, str | None] | None:
 
 
 def _pc_config(profile_id: str) -> dict | None:
-    import json
     try:
-        config = json.loads((android_devices.PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read(android_devices.PROFILES_DIR / profile_id)
     except (OSError, ValueError):
         return None
     if not isinstance(config, dict) or (config.get("runtime") or {}).get("kind") == android_devices.ANDROID_RUNTIME:

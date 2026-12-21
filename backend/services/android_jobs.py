@@ -24,11 +24,11 @@ from backend.config import AUTOMATION_PYTHON, AUTOMATION_RUNNER, PROFILES_DIR, R
 from backend.services import account_hold, android_devices, android_live, android_network
 from backend.services.adb_client import AdbError
 from backend.services.android_devices import ANDROID_RUNTIME, read_profile_runtime
-from backend.services.profile_service import atomic_write_json
 from backend.services.queue_safety import apply_warming_result
 from backend.services.queue_scheduler import release_execution_lease
 from backend.services.queue_service import (execution_logs, find_queue_execution, load_posting_queue,
                                             persist_queue_execution_stage, save_posting_queue)
+from backend.stores import accounts as account_store
 
 PHONE_RUNNER = AUTOMATION_RUNNER.with_name("phone_runner.py")
 IMAGE_TYPES = (".jpg", ".jpeg", ".png")
@@ -157,13 +157,13 @@ def _update(execution_id: str, lease_id: str | None, change) -> dict | None:
 
 
 def _put_on_hold(profile_id: str, note: str) -> None:
-    path = PROFILES_DIR / profile_id / "config.json"
+    profile_dir = PROFILES_DIR / profile_id
     try:
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = account_store.read(profile_dir)
     except (OSError, ValueError):
         return
     account_hold.hold(config, note, datetime.now(timezone.utc))
-    atomic_write_json(path, config)
+    account_store.write(profile_dir, config)
 
 
 async def _run_runner(args: list[str], record: dict, on_event, hold: tuple[str, str] | None = None) -> dict:
