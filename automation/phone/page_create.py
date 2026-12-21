@@ -33,7 +33,8 @@ from phone.screen import Line, Point, feed_bar, feed_title, match, page_header, 
 
 MENU_BUTTON_X = 69          # 1080-wide px: ☰, at the height of the "facebook" logo
 LOGO_AFTER_MENU_X = 250     # 1080-wide px: the logo's centre lies right of this when a ☰ sits before it
-MENU_TAB_X = 989            # 1080-wide px: the last tab (☰) when the tab bar is at the bottom
+MENU_TAB_X = 989            # 1080-wide px: the last tab (☰) of the tab bar, at the bottom or under the logo
+TOP_TABS_MAX_Y = 500        # 1080-wide px: a tab bar under the logo (the classic layout) lies above this
 MENU_TRIES = 3
 MENU_SCROLLS = 8
 # "Create Facebook Page" sits under the name at the menu's top; the others can be pushed below the screen.
@@ -57,6 +58,18 @@ CREATE = ["Create new Page", "Create a Page", "Create Page", "+ Create", "Create
 GET_STARTED = ["Get started", "Get Started", "Continue"]
 NAME_SCREEN = ["Page name", "Name your Page", "What's the name of your Page?", "Add a name", "Name"]
 NAME_FIELD = ["Page name", "Name", "Add a name", "Enter Page name"]
+# December 2026: before the name, "Which option is best for you?" offers a new Page or professional mode on
+# the person's own profile ("Use your existing profile"). The new Page is always the one chosen.
+PAGE_KIND_SCREEN = ["Which option is best for you"]
+NEW_PAGE_OPTION = "Create a new Page"
+PAGE_KIND_WAIT_S = 10
+# December 2026: "Page type – Select the primary use for your Page", with Business ticked by default and Creator
+# under it, then Next ("You can change this setting every 7 days"). It can show before the name or among the
+# setup steps. Creator is always chosen (older wordings: Personal). Each option is a short line of its own,
+# never a sentence that only mentions the word.
+CREATOR_OPTION = re.compile(r"(for\s+)?(creator|personal)(\s+(use|page|account|purposes?))?", re.I)
+BUSINESS_OPTION = re.compile(r"(for\s+)?(a\s+)?business(\s+(use|page|account|purposes?|or brand))?", re.I)
+KIND_BUTTONS = ["Next", "Continue", "Done", "Save", "Confirm"]
 # December 2026: "What category best describes <name>?" over a "Search for categories" box, with a few
 # "Popular categories" chips under it and a grey Create button at the bottom.
 CATEGORY_SCREEN = ["What category best describes", "Choose a category", "Search category", "Search for categories", "Category", "Categories",
@@ -160,6 +173,19 @@ def category_suggestion(lines: list[Line], wanted: str, field_y: float | None, t
     return pick_category(lines, wanted, field_y + gap, field_y + rows_px)
 
 
+def page_kind_screen(lines: list[Line]) -> bool:
+    """The "Which option is best for you?" screen. Its option texts hold "name", so it must be told apart
+    from the Page name screen before that one is looked for."""
+    return any(match(lines, text) for text in PAGE_KIND_SCREEN)
+
+
+def creator_option(lines: list[Line]) -> Line | None:
+    """On the Page type choice (Business or Creator), the Creator option's line; None on any other screen."""
+    creator = [line for line in lines if CREATOR_OPTION.fullmatch(line.text.strip().rstrip(".:"))]
+    business = [line for line in lines if BUSINESS_OPTION.fullmatch(line.text.strip().rstrip(".:"))]
+    return min(creator, key=lambda line: line.point[1]) if creator and business else None
+
+
 def create_button_line(lines: list[Line], below: float, labels: list[str] = CREATE_BUTTON) -> Line | None:
     """The lowest line reading one of the button `labels` (Create's by default), under `below`."""
     found = [line for line in lines if line.point[1] > below
@@ -252,13 +278,15 @@ class PageCreator:
 
     # --- the menu -----------------------------------------------------------------------------
     def menu_button(self, logo: Point, lines: list[Line] = ()) -> tuple[Point, str] | None:
-        """The ☰ left of the "facebook" logo, or the last tab of a tab bar at the bottom."""
+        """The ☰ left of the "facebook" logo, or the last tab of a tab bar at the bottom or just under the logo."""
         dev = self.dev
         if logo[0] > dev.pt(LOGO_AFTER_MENU_X, 0)[0] or feed_title(lines):
             return (dev.pt(MENU_BUTTON_X, 0)[0], logo[1]), "top"
         home = dev.find_icon("home_tab")
         if home and home[1] > dev.height / 2:
             return (dev.pt(MENU_TAB_X, 0)[0], home[1]), "bottom tab"
+        if home and logo[1] < home[1] < dev.pt(0, TOP_TABS_MAX_Y)[1]:
+            return (dev.pt(MENU_TAB_X, 0)[0], home[1]), "top tab"
         return None
 
     async def open_menu(self) -> list[Line]:
@@ -280,8 +308,14 @@ class PageCreator:
                 raise StepFailed(f"menu: the facebook logo is not on screen; {texts(lines)}")
             button = self.menu_button(logo, lines)
             if button is None:
+                # A screen can open over the feed between reading it and finding its tabs (Facebook's
+                # location request): the next turn's way back to the feed closes it.
+                if attempt < MENU_TRIES:
+                    self.log(event="page_create", step="menu button", action="back to the feed", screen=texts(lines, 6))
+                    await dev.settle(timeout=3.0)
+                    continue
                 dev.snapshot(f"fail_menu_button_{int(time.time())}")
-                raise StepFailed(f"menu: no ☰ beside the logo and no tab bar at the bottom; {texts(lines)}")
+                raise StepFailed(f"menu: no ☰ beside the logo and no tab bar; {texts(lines)}")
             point, place = button
             self.log(event="page_create", step="menu button", place=place, attempt=attempt)
             await dev.tap(point)
@@ -402,15 +436,84 @@ class PageCreator:
 
     # --- creating -----------------------------------------------------------------------------
     async def start_create(self) -> None:
-        """From Pages to the Page name screen, through its intro when Facebook shows one."""
-        found, lines = await self.tap_until("create", CREATE, NAME_SCREEN + GET_STARTED)
+        """From Pages to the Page name screen, through its intro and the choice of a new Page when Facebook
+        shows them."""
+        found, lines = await self.tap_until("create", CREATE, PAGE_KIND_SCREEN + NAME_SCREEN + GET_STARTED)
+        if page_kind_screen(lines):
+            await self.choose_new_page(lines)
+            return
         if found in GET_STARTED and not any(match(lines, text, whole=True) for text in NAME_FIELD):
-            await self.tap_until("get started", GET_STARTED, NAME_SCREEN)
+            await self.tap_until("get started", GET_STARTED, PAGE_KIND_SCREEN + NAME_SCREEN)
         await self.dev.settle(timeout=2.0)
+        await self.choose_new_page()
+
+    async def choose_new_page(self, lines: list[Line] | None = None) -> None:
+        """On "Which option is best for you?": Create a new Page, then Next, until the Page name screen (or
+        its intro, then the name screen) shows. Does nothing on any other screen. Professional mode for the
+        person's own profile is never chosen; a screen this cannot pass fails before anything is made."""
+        dev, flows = self.dev, self.flows
+        lines = lines if lines is not None else await dev.read()
+        if not page_kind_screen(lines):
+            return
+        for attempt in range(1, TAP_TRIES + 1):
+            option = match(lines, NEW_PAGE_OPTION)
+            if option is None:
+                break
+            await dev.tap(option)
+            await dev.settle(timeout=1.5)
+            lines = await dev.read()
+            button = create_button_line(lines, dev.height * BUTTON_BELOW, NEXT)
+            if button is None:
+                break
+            self.log(event="page_create", step="new page option", tap=button.text.strip(), attempt=attempt)
+            await dev.tap(button.point)
+            deadline = dev.now() + PAGE_KIND_WAIT_S
+            while dev.now() < deadline:
+                await dev.settle(timeout=1.5)
+                lines = await dev.read()
+                if page_kind_screen(lines):
+                    continue
+                if any(match(lines, text, exact=True) for text in GET_STARTED) \
+                        and not any(match(lines, text, whole=True) for text in NAME_FIELD):
+                    await self.tap_until("get started", GET_STARTED, NAME_SCREEN)
+                    await dev.settle(timeout=2.0)
+                    return
+                if any(match(lines, text) for text in NAME_SCREEN + NAME_FIELD):
+                    await dev.settle(timeout=2.0)
+                    return
+                await flows.close_interruption(lines)
+            if not page_kind_screen(lines):
+                break
+        dev.snapshot(f"fail_new_page_option_{int(time.time())}")
+        raise StepFailed(f"new page option: {NEW_PAGE_OPTION!r} then Next did not open the Page name; {texts(lines)}")
+
+    async def choose_creator(self, lines: list[Line] | None = None) -> bool:
+        """On the Page type choice: taps Creator, then the screen's button (Next, Continue, Done...) when it
+        has one. True when the choice was on screen. Business, Facebook's default, is never kept by tapping
+        on past it."""
+        dev = self.dev
+        lines = lines if lines is not None else await dev.read()
+        option = creator_option(lines)
+        if option is None:
+            return False
+        self.log(event="page_create", step="page type", tap=option.text.strip())
+        await dev.tap(option.point)
+        await dev.settle(timeout=1.5)
+        dev.snapshot("page_create_creator")
+        lines = await dev.read()
+        button = create_button_line(lines, dev.height * BUTTON_BELOW, KIND_BUTTONS)
+        if button is not None:
+            self.log(event="page_create", step="page type", tap=button.text.strip())
+            await dev.tap(button.point)
+            await dev.settle(timeout=2.5)
+        return True
 
     async def continue_from_menu(self) -> None:
         """After the menu's Create Facebook Page: on to the Page name screen from whichever screen it opened."""
         lines = await self.dev.read()
+        if page_kind_screen(lines):
+            await self.choose_new_page(lines)
+            return
         if any(match(lines, text, exact=True) for text in NAME_SCREEN + NAME_FIELD):
             return
         if any(match(lines, text, exact=True) for text in GET_STARTED):
@@ -421,6 +524,9 @@ class PageCreator:
 
     async def enter_name(self) -> None:
         dev = self.dev
+        if await self.choose_creator():
+            await self.flows.wait_for("name after page type", NAME_SCREEN + NAME_FIELD, timeout=STEP_WAIT_S)
+            await dev.settle(timeout=2.0)
         await self.type_into(NAME_FIELD, self.name, "page name")
         dev.snapshot("page_create_name")
         lines = await dev.read()
@@ -434,7 +540,15 @@ class PageCreator:
         _, _, lines = await self.flows.wait_for("name next", NEXT, timeout=STEP_WAIT_S, exact=True)
         self.log(event="page_create", step="name next")
         await dev.tap(match(lines, "Next", exact=True) or match(lines, "Continue", exact=True))
-        found, _, lines = await self.flows.wait_for("after name", CATEGORY_SCREEN + NAME_ERRORS, timeout=STEP_WAIT_S)
+        found, _, lines = await self.flows.wait_for("after name", CATEGORY_SCREEN + NAME_ERRORS + ["Page type"],
+                                                    timeout=STEP_WAIT_S)
+        if found == "Page type":
+            if await self.choose_creator(lines):
+                found, _, lines = await self.flows.wait_for("after page type", CATEGORY_SCREEN + NAME_ERRORS,
+                                                            timeout=STEP_WAIT_S)
+            elif not any(match(lines, text) for text in CATEGORY_SCREEN + NAME_ERRORS):
+                found, _, lines = await self.flows.wait_for("after name", CATEGORY_SCREEN + NAME_ERRORS,
+                                                            timeout=STEP_WAIT_S)
         if found in NAME_ERRORS:
             dev.snapshot(f"page_create_name_refused_{int(time.time())}")
             raise StepFailed(f"Facebook did not take the Page name: {texts(lines, 8)}")
@@ -513,6 +627,11 @@ class PageCreator:
         if found in NEXT:
             # A version with one more screen (bio, or a summary) before Create: Next until Create shows.
             for _ in range(3):
+                if await self.choose_creator(lines):
+                    found, point, lines = await self.next_or_create()
+                    if found not in NEXT:
+                        break
+                    continue
                 self.log(event="page_create", step="next before create", tap=found)
                 await dev.tap(point)
                 await dev.settle(timeout=2.5)
@@ -561,6 +680,9 @@ class PageCreator:
             # Not the name alone: the create form still shows it in its field.
             if any(match(lines, text) for text in MADE):
                 seen = True
+            if await self.choose_creator(lines):
+                steps += 1
+                continue
             offer = next((text for text in SWITCH_OFFER if match(lines, text, exact=True)), None)
             if offer:
                 self.log(event="page_create", step="switch offer", tap=offer)

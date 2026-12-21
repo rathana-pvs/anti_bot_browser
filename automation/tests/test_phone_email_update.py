@@ -105,3 +105,8 @@ def test_is_dimmed_tells_an_overlay_from_a_normal_screen():
     dark[200:230, 20:400] = 245  # white text in dark mode
     assert not is_dimmed(dark)
     assert is_dimmed((dark * 0.4).astype(np.uint8))
+
+
+def test_the_menu_button_is_the_last_tab_of_a_tab_bar_under_the_logo():
+    point, place = menu_updater(MenuDevice(home=(92.0, 276.0))).menu_button((210.0, 162.0))
+    assert place == "top tab" and point == (989, 276.0)

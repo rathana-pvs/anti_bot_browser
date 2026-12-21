@@ -33,7 +33,8 @@ from phone.screen import Line, Point, feed_bar, feed_title, match, same_screen, 
 # the menu; Accounts Center is now "Meta Account"; contact info sits under the account's card.
 MENU_BUTTON_X = 69          # 1080-wide px: ☰, at the height of the "facebook" logo
 LOGO_AFTER_MENU_X = 250     # 1080-wide px: the logo's centre lies right of this when a ☰ sits before it
-MENU_TAB_X = 989            # 1080-wide px: the last tab (☰) when the tab bar is at the bottom
+MENU_TAB_X = 989            # 1080-wide px: the last tab (☰) of the tab bar, at the bottom or under the logo
+TOP_TABS_MAX_Y = 500        # 1080-wide px: a tab bar under the logo (the classic layout) lies above this
 MENU_TRIES = 3
 OVERLAY_BACKS = 2
 # Only the menu's own rows: "See more" also shows under long posts in the feed.
@@ -180,13 +181,15 @@ class EmailUpdater:
 
     def menu_button(self, logo: Point, lines: list[Line] = ()) -> tuple[Point, str] | None:
         """The menu's button: the ☰ left of the "facebook" logo, or, when the logo starts at the left edge,
-        the last tab of the tab bar at the bottom (Facebook shows either layout)."""
+        the last tab of the tab bar, at the bottom or just under the logo (Facebook shows each layout)."""
         dev = self.dev
         if logo[0] > dev.pt(LOGO_AFTER_MENU_X, 0)[0] or feed_title(lines):
             return (dev.pt(MENU_BUTTON_X, 0)[0], logo[1]), "top"
         home = dev.find_icon("home_tab")
         if home and home[1] > dev.height / 2:
             return (dev.pt(MENU_TAB_X, 0)[0], home[1]), "bottom tab"
+        if home and logo[1] < home[1] < dev.pt(0, TOP_TABS_MAX_Y)[1]:
+            return (dev.pt(MENU_TAB_X, 0)[0], home[1]), "top tab"
         return None
 
     async def open_menu(self) -> None:
@@ -207,8 +210,14 @@ class EmailUpdater:
                 raise StepFailed(f"menu: the facebook logo is not on screen; {texts(lines)}")
             button = self.menu_button(logo, lines)
             if button is None:
+                # A screen can open over the feed between reading it and finding its tabs (Facebook's
+                # location request): the next turn's way back to the feed closes it.
+                if attempt < MENU_TRIES:
+                    self.log(event="email_update", step="menu button", action="back to the feed", screen=texts(lines, 6))
+                    await dev.settle(timeout=3.0)
+                    continue
                 dev.snapshot(f"fail_menu_button_{int(time.time())}")
-                raise StepFailed(f"menu: no ☰ beside the logo and no tab bar at the bottom; {texts(lines)}")
+                raise StepFailed(f"menu: no ☰ beside the logo and no tab bar; {texts(lines)}")
             point, place = button
             self.log(event="email_update", step="menu button", place=place, attempt=attempt)
             await dev.tap(point)

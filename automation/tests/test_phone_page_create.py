@@ -374,3 +374,130 @@ def test_a_screen_opening_over_the_feed_is_waited_out_before_the_menu():
     flows = Flows()
     assert asyncio.run(PageCreator(flows, {"name": "Lens", "category": "Digital creator"}).open_menu()) == menu
     assert flows.returns == 2 and len(flows.device.taps) == 1
+
+
+class FakeDevice:
+    """1080 px wide (pt is identity); shows `screens` in turn, keeping the last one, and records taps."""
+    width, height = 1080, 2274
+
+    def __init__(self, screens, home=None):
+        self.screens, self.home, self.taps, self.clock = list(screens), home, [], 0.0
+
+    def pt(self, x, y):
+        return x, y
+
+    def now(self):
+        self.clock += 1.0
+        return self.clock
+
+    def dimmed(self):
+        return False
+
+    def find_icon(self, name):
+        return self.home
+
+    def snapshot(self, name):
+        return None
+
+    async def read(self):
+        return self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
+
+    async def tap(self, point):
+        self.taps.append(point)
+
+    async def settle(self, **_):
+        pass
+
+
+class FakeFlows:
+    def __init__(self, device):
+        self.device, self.log, self.returns = device, lambda **_: None, 0
+
+    async def discard_until_feed(self):
+        self.returns += 1
+
+    async def close_interruption(self, lines):
+        return False
+
+    async def wait_for(self, step, any_of, **_):
+        lines = await self.device.read()
+        return any_of[0], None, lines
+
+
+PAGE_KIND = [Line("Create", (540.0, 162.0)), Line("Which option is best for you?", (450.0, 316.0)),
+             Line("Create a new Page", (400.0, 452.0)),
+             Line("Start fresh with a new name, separate", (530.0, 507.0)),
+             Line("Use your existing profile", (400.0, 723.0)),
+             Line("Next", (540.0, 1872.0)), Line("Compare options", (540.0, 2028.0))]
+NAME_PAGE = [Line("Create a Page", (540.0, 162.0)), Line("Page name", (300.0, 500.0)), Line("Next", (540.0, 2100.0))]
+
+
+def test_a_new_page_is_chosen_over_professional_mode_before_the_name():
+    """December 2026: "Which option is best for you?" comes before the name, and its texts hold "name"."""
+    dev = FakeDevice([PAGE_KIND, PAGE_KIND, PAGE_KIND, NAME_PAGE])
+    creator = PageCreator(FakeFlows(dev), {"name": "Lens", "category": "Digital creator"})
+    asyncio.run(creator.continue_from_menu())
+    assert dev.taps == [(400.0, 452.0), (540.0, 1872.0)]
+    assert (400.0, 723.0) not in dev.taps
+
+
+def test_an_option_screen_that_will_not_pass_fails_before_anything_is_made():
+    dev = FakeDevice([PAGE_KIND])
+    creator = PageCreator(FakeFlows(dev), {"name": "Lens", "category": "Digital creator"})
+    with pytest.raises(StepFailed, match="new page option"):
+        asyncio.run(creator.choose_new_page())
+    assert (400.0, 723.0) not in dev.taps and creator.create_tapped is False
+
+
+def test_the_menu_button_is_the_last_tab_of_a_tab_bar_under_the_logo():
+    """The classic layout: logo at the left edge, the tabs (Home ... ☰) in a row right under it."""
+    creator = PageCreator(FakeFlows(FakeDevice([[]], home=(92.0, 276.0))), {"name": "Lens", "category": "Food"})
+    assert creator.menu_button((210.0, 162.0)) == ((989, 276.0), "top tab")
+    creator = PageCreator(FakeFlows(FakeDevice([[]], home=(92.0, 1100.0))), {"name": "Lens", "category": "Food"})
+    assert creator.menu_button((210.0, 162.0)) is None
+
+
+def test_a_screen_covering_the_feed_before_its_tabs_are_found_is_waited_out():
+    """Facebook's location request can open between reading the feed and finding its tab bar."""
+    feed = [Line("facebook", (210.0, 162.0)), Line("What's on your mind?", (420.0, 420.0))]
+    menu = [Line("Your shortcuts", (300.0, 500.0)), Line("Settings and privacy", (300.0, 1500.0))]
+
+    class Device(FakeDevice):
+        looks = 0
+
+        def find_icon(self, name):  # the first look lands on the location request
+            self.looks += 1
+            return None if self.looks == 1 else (92.0, 276.0)
+
+    dev = Device([feed, feed, menu, menu])
+    flows = FakeFlows(dev)
+    assert asyncio.run(PageCreator(flows, {"name": "Lens", "category": "Food"}).open_menu()) == menu
+    assert flows.returns == 2 and dev.taps == [(989, 276.0)]
+
+
+def test_the_creator_option_is_found_only_on_the_page_type_choice():
+    from phone.page_create import creator_option
+    assert creator_option(PAGE_TYPE).point == (300.0, 1180.0)
+    assert creator_option([Line("For personal use", (300.0, 600.0)), Line("For a business", (300.0, 800.0))]).text \
+        == "For personal use"
+    assert creator_option([Line("Creator", (300.0, 700.0))]) is None
+    assert creator_option([Line("Best for content creators, public figures and", (300.0, 500.0)),
+                           Line("Business", (300.0, 700.0))]) is None
+
+
+def test_creator_is_tapped_then_next_on_the_page_type_choice():
+    """Facebook ticks Business; the job picks Creator before Next."""
+    dev = FakeDevice([PAGE_TYPE, PAGE_TYPE, NAME_PAGE])
+    creator = PageCreator(FakeFlows(dev), {"name": "Lens", "category": "Food"})
+    assert asyncio.run(creator.choose_creator()) is True
+    assert dev.taps == [(300.0, 1180.0), (540.0, 2120.0)]
+    assert (300.0, 860.0) not in dev.taps
+    assert asyncio.run(creator.choose_creator()) is False and len(dev.taps) == 2
+
+
+# As Facebook showed it in December 2026.
+PAGE_TYPE = [Line("Page type", (170.0, 250.0)), Line("Select the primary use for your Page", (420.0, 310.0)),
+             Line("Get customized features as they become available", (520.0, 400.0)),
+             Line("Business", (230.0, 860.0)), Line("Best for businesses that sell products or", (480.0, 920.0)),
+             Line("Creator", (300.0, 1180.0)), Line("Best for content creators, public figures and", (500.0, 1240.0)),
+             Line("Next", (540.0, 2120.0)), Line("You can change this setting every 7 days.", (540.0, 2240.0))]
