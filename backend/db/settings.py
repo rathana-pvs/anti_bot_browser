@@ -2,10 +2,12 @@
 
 from contextlib import contextmanager
 import json
+import logging
 from pathlib import Path
 
 from backend.db.core import Database
-from backend.db.cutover import SETTINGS_FILES, cutover_settings, export_settings, settings_state
+from backend.db.cutover import (SETTINGS_FILES, cutover_settings, export_settings, publish_legacy_copies,
+                                settings_state)
 from backend.db.domain_cutover import resume_domains
 from backend.db.migrate import application_migrations, migrate
 from backend.db.runtime import bind
@@ -13,6 +15,15 @@ from backend.db.runtime import bind
 
 _active: Database | None = None
 _keys = {filename: key for key, filename in SETTINGS_FILES.items()}
+logger = logging.getLogger(__name__)
+
+
+def _publish_legacy_copies(database: Database, keys=None) -> None:
+    try:
+        publish_legacy_copies(database, keys)
+    except OSError:
+        # The database already holds the value; a later save or start writes the copy again.
+        logger.warning("Could not refresh the legacy settings copies for older app versions")
 
 
 @contextmanager
@@ -33,6 +44,7 @@ def activate(data_dir: Path):
     if state is None or state["state"] != "legacy":
         cutover_settings(database)
         resume_domains(database)
+        _publish_legacy_copies(database)
         _active = database
     try:
         with bind(database):
@@ -67,4 +79,5 @@ def write(path: Path, value: dict) -> bool:
         db.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                    (key, json.dumps(value)))
         _active.changed("settings", key)
+    _publish_legacy_copies(_active, {key})
     return True
