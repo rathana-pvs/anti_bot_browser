@@ -9,12 +9,14 @@ from .runtime_paths import runtime_root
 
 
 def record_cloud_publish_intent():
-    execution_id = os.environ.get('CLOUD_EXECUTION_ID')
+    cloud_id = os.environ.get('CLOUD_EXECUTION_ID')
+    execution_id = cloud_id or os.environ.get('LOCAL_QUEUE_EXECUTION_ID')
     if not execution_id:
         return
-    if not re.fullmatch(r'cloud_[a-f0-9]{64}', execution_id):
-        raise ValueError('Invalid cloud execution identity')
-    directory = runtime_root() / 'data' / 'worker' / 'publish-intents'
+    if (cloud_id and not re.fullmatch(r'cloud_[a-f0-9]{64}', execution_id)
+            or not re.fullmatch(r'[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}', execution_id)):
+        raise ValueError('Invalid publish execution identity')
+    directory = runtime_root() / 'data' / ('worker/publish-intents' if cloud_id else 'publish-intents')
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     destination = directory / (execution_id + '.json')
     # Never overwrite an earlier intent; one local execution may publish only once.

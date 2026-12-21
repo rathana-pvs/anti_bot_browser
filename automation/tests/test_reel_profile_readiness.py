@@ -276,9 +276,10 @@ def test_gallery_discovered_during_comment_verification_uses_exact_permalink():
 
 def test_gallery_permalink_is_preserved_in_publication_result():
     from modules.publishing_pipeline import PublicationResultVerifierModule
-    task = Mock()
+    task = FacebookReelTask.__new__(FacebookReelTask)
     task.result_status = 'pending_profile_verification'
-    task._refresh_until_latest_reel_visible.return_value = True
+    task.publish_attempted = Mock(return_value=True)
+    task._refresh_until_latest_reel_visible = Mock(return_value=True)
     task._verified_reel_gallery_permalink = {'post_url': 'https://www.facebook.com/reel/123',
                                             'permalink_status': 'captured'}
     result = PublicationResultVerifierModule(task, 'reel').run(Mock())

@@ -21,6 +21,8 @@ from backend.config import (
     CPU_THREADS,
     TOTAL_MEMORY_GB,
 )
+from backend.db.runtime import database_for
+from backend.stores import sql_queue
 from backend.services.queue_scheduler import (
     DEFAULT_SCHEDULER_CONFIG,
     is_lease_active,
@@ -126,6 +128,8 @@ def _details_file(execution_id: str) -> Path | None:
 
 
 def _read_details(execution_id: str) -> dict:
+    if database := database_for("queue", QUEUE_FILE):
+        return sql_queue.details(database, execution_id)
     path = _details_file(execution_id)
     if path is None or not path.exists():
         return {}
@@ -230,6 +234,8 @@ def _offload_finished_details(data: dict) -> dict:
 
 def remove_orphan_details(queue: dict, keep_ids: set | None = None) -> int:
     """Delete stored details whose item is no longer in the queue. Call holding _QUEUE_IO_LOCK."""
+    if database_for("queue", QUEUE_FILE):
+        return 0  # SQL child rows follow their execution via the foreign key.
     directory = _details_dir()
     if not directory.is_dir():
         return 0
@@ -248,6 +254,8 @@ def remove_orphan_details(queue: dict, keep_ids: set | None = None) -> int:
 
 
 def load_posting_queue() -> dict:
+    if database := database_for("queue", QUEUE_FILE):
+        return sql_queue.load(database)
     with _QUEUE_IO_LOCK:
         try:
             if QUEUE_FILE.exists():
@@ -296,6 +304,9 @@ def save_posting_queue(data: dict) -> bool:
     global _last_written_signature
     with _QUEUE_IO_LOCK:
         try:
+            if database := database_for("queue", QUEUE_FILE):
+                sql_queue.save(database, data)
+                return True
             # Keep the last known-good generation. A corrupt primary is never
             # promoted over an existing valid backup.
             if QUEUE_FILE.exists() and not _rotate_known_good_backup(QUEUE_FILE, _queue_backup_file()):
@@ -315,6 +326,9 @@ def save_posting_queue(data: dict) -> bool:
             return False
 
 def with_queue_claim_lock(callback):
+    if database := database_for("queue", QUEUE_FILE):
+        with _QUEUE_IO_LOCK, database.transaction():
+            return callback()
     scheduler_cfg = get_scheduler_config()
     fd = None
     try:
@@ -361,6 +375,9 @@ def persist_queue_execution_stage(execution_id: str, stage: str, timestamp: str 
         return False
     if timestamp is None:
         timestamp = datetime.now(timezone.utc).isoformat()
+    if database := database_for("queue", QUEUE_FILE):
+        with _QUEUE_IO_LOCK:
+            return sql_queue.persist_stage(database, execution_id, stage, timestamp, lease_id)
     queue = load_posting_queue()
     match = find_queue_execution(queue, execution_id)
     if not match:
@@ -384,9 +401,33 @@ def persist_queue_execution_stage(execution_id: str, stage: str, timestamp: str 
     return save_posting_queue(queue)
 
 
+def heartbeat_queue_execution(execution_id, lease_id, scheduler_config, now_ms):
+    if database := database_for("queue", QUEUE_FILE):
+        return sql_queue.heartbeat(database, execution_id, lease_id, scheduler_config, now_ms)
+    return None
+
+
+def queue_uses_database():
+    return database_for("queue", QUEUE_FILE) is not None
+
+
 def persist_queue_execution_evidence(execution_id: str, lease_id: str, screenshot: str) -> bool:
     """Link the first saved screenshot while its original attempt still owns the lease."""
     from backend.services.execution_evidence import profile_evidence_root
+    database = database_for("queue", QUEUE_FILE)
+    if database:
+        with database.read() as db:
+            row = db.execute("SELECT profile_id FROM queue_executions WHERE execution_id=?", (execution_id,)).fetchone()
+        if not row:
+            return False
+        root = profile_evidence_root(PROFILES_DIR, row["profile_id"])
+        path = Path(screenshot)
+        directory = path.parent.resolve()
+        if (root is None or path.suffix != '.png' or path.is_symlink() or not path.is_file()
+                or directory == root or not directory.is_relative_to(root)):
+            return False
+        with _QUEUE_IO_LOCK:
+            return sql_queue.record_evidence(database, execution_id, lease_id, row["profile_id"], str(directory))
     with _QUEUE_IO_LOCK:
         queue = load_posting_queue()
         match = find_queue_execution(queue, execution_id)

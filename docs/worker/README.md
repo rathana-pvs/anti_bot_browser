@@ -59,7 +59,9 @@ session policy. The worker runs on Linux only.
 - `data/worker/publish-intents/`: fsynced, single-use intent markers written
   before an irreversible cloud publish click.
 - `profiles/shared_media/worker/`: checksum-verified downloaded media.
-- Existing `data/posting_queue.json`: normal local execution scheduling and outcomes.
+- `data/app.sqlite3`: local scheduling and outcomes after the queue cutover.
+  Legacy runtimes use `data/posting_queue.json` until that cutover completes.
+- `data/publish-intents/`: durable intent markers for desktop queue executions.
 - Existing profile evidence directories: screenshots stay local until the server
   explicitly supplies an authorized upload grant for a named PNG screenshot.
 
