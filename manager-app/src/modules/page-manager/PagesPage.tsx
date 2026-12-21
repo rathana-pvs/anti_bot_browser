@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { watchDatabase } from '../../services/databaseEvents';
 import { AlertTriangle, Archive, Link2Off, ArchiveRestore, Download, ExternalLink, Eye, Flag, OctagonAlert, Pencil, Plus, RefreshCw, RotateCcw, ScanSearch, Search, Smartphone, Monitor, Trash2, Upload, UserMinus, UserPlus, Users } from 'lucide-react';
 import {
   AccountChoice, AdminCandidate, AdminState, CandidateKind, FacebookPage, FollowerReading, NewPage, PageAdmin, PageHealth, RestoreOptions, PageSuggestion, PagesOverview,
@@ -74,7 +75,13 @@ export function PagesPage({ active, focus, onOpenAccount }: {
       setLoading(false);
     }
   }, []);
-  useEffect(() => { if (active) void load(); }, [active, load]);
+  useEffect(() => {
+    if (!active) return;
+    const stream = watchDatabase(['page_library', 'phone_library', 'accounts'],
+      ['page_library', 'phone_library', 'accounts', 'devices', 'proxies', 'operations'], load);
+    void load();
+    return stream.close;
+  }, [active, load]);
   // While an admin is being restored, read again every few seconds: the restore settles on its own.
   const restoring = (overview?.pages ?? []).some(page => page.admins.some(admin => admin.restore?.state === 'running'));
   useEffect(() => {

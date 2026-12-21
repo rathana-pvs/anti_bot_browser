@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { fetchProfiles, fetchQueue, setBatchPaused } from '../../services/api';
 import { setVisibleInterval } from '../../services/visibleInterval';
+import { watchDatabase } from '../../services/databaseEvents';
 import type { Profile } from '../../types/profile';
 import type { QueueDataResponse, QueueExecutionItem } from '../../types/automation';
 import { describe, kindLabel } from '../queue/queueModel';
@@ -32,9 +33,10 @@ function useMiniStatusData() {
     const loadProfiles = () => fetchProfiles().then(list => { if (!cancelled) setProfiles(list); }).catch(() => undefined);
     loadQueue();
     loadProfiles();
-    const stopQueue = setVisibleInterval(loadQueue, QUEUE_POLL_MS);
+    const stream = watchDatabase(['queue'], ['queue'], loadQueue);
+    const stopQueue = setVisibleInterval(() => { if (!stream.live()) void loadQueue(); }, QUEUE_POLL_MS);
     const stopProfiles = setVisibleInterval(loadProfiles, PROFILE_POLL_MS);
-    return () => { cancelled = true; stopQueue(); stopProfiles(); };
+    return () => { cancelled = true; stream.close(); stopQueue(); stopProfiles(); };
   }, [reloadKey]);
   return { queue, profiles, offline, reload: () => setReloadKey(key => key + 1) };
 }

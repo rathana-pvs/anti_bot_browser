@@ -1,5 +1,6 @@
 import { DragEvent, ReactNode, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { phoneOptions } from '../../utils/phoneOptions';
+import { watchDatabase } from '../../services/databaseEvents';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
 import { AlertTriangle, Archive, ArchiveRestore, StickyNote, ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, CircleCheck, Clock, Copy, FileDown, History, Monitor, Download, Eraser, Loader2, Eye, Folder, FolderOpen, FolderPlus, Inbox, Layers, Lock, Pencil, RefreshCw, ScanSearch, Smartphone, Square, Trash2, Upload, Usb, UserRound, Wifi, X } from 'lucide-react';
 import { AndroidDevice, DeviceListResponse } from '../../types/device';
@@ -1311,8 +1312,9 @@ function OwnBackups({ onRestore, phones, visible }: {
   useEffect(() => {
     if (!visible) return;
     if (revision.current === null) void load(); else void check();
-    const timer = window.setInterval(() => void check(), BACKUPS_CHECK_MS);
-    return () => window.clearInterval(timer);
+    const stream = watchDatabase(['phone_library'], ['phone_library', 'accounts'], check);
+    const timer = window.setInterval(() => { if (!stream.live()) void check(); }, BACKUPS_CHECK_MS);
+    return () => { stream.close(); window.clearInterval(timer); };
   }, [visible, load, check]);
   // A restore that ends may add a "Before restore" backup or change who uses an identity.
   const runningRestores = restoreJobs.filter(job => job.state === 'running').length;

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Profile, ProfileCreateRequest, ProfileUpdateRequest, SystemStats } from './types/profile';
 import { ProxyItem } from './types/proxy';
+import { watchDatabase } from './services/databaseEvents';
 import {
   fetchProfiles,
   probeBackendConnection,
@@ -217,12 +218,22 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (setupStatus !== null || !backendReady) return;
     let loading = false;
-    return setVisibleInterval(() => {
+    let lastRefresh = 0;
+    let deferred = false;
+    const refresh = async () => {
       if (!isModalOpenRef.current && !loading) {
         loading = true;
-        void loadData().finally(() => { loading = false; });
+        deferred = false;
+        try { await loadData(); } finally { loading = false; lastRefresh = Date.now(); }
+      } else {
+        deferred = true;
       }
+    };
+    const stream = watchDatabase(['accounts'], ['accounts', 'proxies', 'devices'], refresh);
+    const stopPolling = setVisibleInterval(() => {
+      if (deferred || !stream.live() || Date.now() - lastRefresh >= 15000) void refresh();
     }, 3000);
+    return () => { stream.close(); stopPolling(); };
   }, [setupStatus, backendReady]);
 
   const { executions, reload: reloadExecutions } = useQueueExecutions(backendReady && page === 'accounts');

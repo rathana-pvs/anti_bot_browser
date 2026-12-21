@@ -9,6 +9,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from backend.security import DesktopSessionAuthMiddleware
 from backend.runtime_service import exclusive_backend, publish_session
+from backend.db import settings as settings_store
+from backend.modules.page_manager import restore as page_restore
+from backend.routers import events as database_events
 from backend.worker import service as worker_service
 from backend.idempotency import IdempotencyMiddleware
 from backend.observability import RequestLoggingMiddleware, configure_structured_logging
@@ -64,10 +67,15 @@ async def lifespan(app: FastAPI):
     from backend import loop_profiler
     from backend.config import DATA_DIR
     loop_profiler.start(DATA_DIR / 'debug_loop_profile', DATA_DIR / 'loop_profile.txt')
-    with exclusive_backend():
+    with (exclusive_backend() as data_dir, settings_store.activate(data_dir) as database,
+          database_events.attach(app, database)):
         session_path = None
         try:
             # Startup
+            from backend.config import configure_ocr_runtime
+            from backend.services.resource_service import settings_manager
+            settings_manager.reload()
+            configure_ocr_runtime(settings_manager.ocr_engine)
             # Add the bundled Live family to the existing Brain manager without
             # overwriting user-installed workflow versions or its catalog.
             from automation.engine.live_brain import install_bundled_live_brain
@@ -78,6 +86,8 @@ async def lifespan(app: FastAPI):
             # rest, and keep interrupted maintenance until someone checks the phone.
             from backend.core.resources import phone_reservations
             from backend.services import android_devices  # noqa: F401 (sets the phone identity resolver)
+            from backend.services.android_ownership import reconcile_proxy_moves
+            reconcile_proxy_moves()
             held = phone_reservations.reconcile()
             if held:
                 logger.warning("phone_reservations_kept", extra={"event": "phone_reservations_kept",
@@ -89,6 +99,7 @@ async def lifespan(app: FastAPI):
             if still_running:
                 logger.warning("maintenance_workers_survived", extra={"event": "maintenance_workers_survived",
                                "jobs": still_running})
+            page_restore.watch_if_running()
             container_lifecycle.SHUTTING_DOWN = False
             legacy_queue = load_posting_queue()
             container_lifecycle.import_legacy_owners(legacy_queue)
@@ -107,6 +118,7 @@ async def lifespan(app: FastAPI):
             web_access.resume(backend_port_from_launch())
             yield
         finally:
+            await asyncio.to_thread(page_restore.stop_watching)
             if debug_watchdog is not None:
                 debug_watchdog.cancel()
                 faulthandler.cancel_dump_traceback_later()
@@ -129,6 +141,7 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+app.include_router(database_events.router)
 
 app.add_middleware(DesktopSessionAuthMiddleware)
 app.add_middleware(IdempotencyMiddleware)

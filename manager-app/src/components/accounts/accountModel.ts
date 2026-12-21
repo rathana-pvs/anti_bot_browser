@@ -5,6 +5,7 @@ import { QueueExecutionItem } from '../../types/automation';
 import { fetchQueue } from '../../services/api';
 import { ACTIVE_STATUSES, FAILED_STATUSES, UNCERTAIN_STATUSES, WAITING_STATUSES, commentNeedsRetry, hasOpenRecovery, sectionOf } from '../queue/queueModel';
 import { setVisibleInterval } from '../../services/visibleInterval';
+import { watchDatabase } from '../../services/databaseEvents';
 
 export type AccountTab = 'browser' | 'overview' | 'settings' | 'activity';
 export type HealthTone = 'ok' | 'warn' | 'bad' | 'muted';
@@ -147,7 +148,7 @@ export const TONE_CLASS: Record<HealthTone, string> = {
   ok: 'text-emerald-300', warn: 'text-amber-300', bad: 'text-red-300', muted: 'text-zinc-500',
 };
 
-/** Polls the queue while `active`, so account pages can show today's work. */
+/** Keeps the account view current with the queue. */
 export function useQueueExecutions(active: boolean, intervalMs = 8000) {
   const [executions, setExecutions] = useState<QueueExecutionItem[]>([]);
   const [reloadKey, setReloadKey] = useState(0);
@@ -156,8 +157,9 @@ export function useQueueExecutions(active: boolean, intervalMs = 8000) {
     let cancelled = false;
     const load = () => fetchQueue().then(data => { if (!cancelled) setExecutions(data.executions); }).catch(() => undefined);
     load();
-    const stop = setVisibleInterval(load, intervalMs);
-    return () => { cancelled = true; stop(); };
+    const stream = watchDatabase(['queue'], ['queue'], load);
+    const stop = setVisibleInterval(() => { if (!stream.live()) void load(); }, intervalMs);
+    return () => { cancelled = true; stream.close(); stop(); };
   }, [active, intervalMs, reloadKey]);
   return { executions, reload: () => setReloadKey(key => key + 1) };
 }

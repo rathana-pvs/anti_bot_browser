@@ -210,6 +210,8 @@ def create_app(host, port, password, upstream_port=5173, tls=False, public_origi
 
     @app.api_route('/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
     async def proxy(request: Request, path: str):
+        if request.url.path.rstrip('/') == '/api/events':
+            return PlainTextResponse('Not found', status_code=404)
         raw_path = request.scope.get('raw_path', b'/').decode('ascii')
         if static_root and not raw_path.startswith(BACKEND_PREFIXES):
             if request.method not in ('GET', 'HEAD'):

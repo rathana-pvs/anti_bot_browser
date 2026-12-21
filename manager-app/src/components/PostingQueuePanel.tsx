@@ -34,6 +34,7 @@ import {
   getSharedMediaUrl, rerunBatch, resolveUncertainExecution, retryExecutionComment, runExecutionNow, setBatchPaused, stopExecutionWarming,
 } from '../services/api';
 import { setVisibleInterval } from '../services/visibleInterval';
+import { watchDatabase } from '../services/databaseEvents';
 
 interface PostingQueuePanelProps {
   active?: boolean;
@@ -132,8 +133,9 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
 
   useEffect(() => {
     loadQueue();
-    // Keep the navigation badge current while hidden, with fewer history refreshes.
-    return setVisibleInterval(loadQueue, active ? 5000 : 30000);
+    const stream = watchDatabase(['queue'], ['queue'], loadQueue);
+    const stop = setVisibleInterval(() => { if (!stream.live()) void loadQueue(); }, active ? 5000 : 30000);
+    return () => { stream.close(); stop(); };
   }, [loadQueue, active]);
 
   useEffect(() => { setNextLimit(NEXT_PAGE); setFinishedLimit(FINISHED_PAGE); }, [typeFilter, batchFilter, search, accountFilter, dateFilter]);
