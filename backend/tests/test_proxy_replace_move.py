@@ -160,3 +160,56 @@ def test_a_phone_user_that_keeps_running_stops_the_replacement(world, phone, mon
     with pytest.raises(webshare_service.WebshareError, match="kept running"):
         proxy_replace_move.replace_and_move("old", move_pc=None)
     assert world["replaced"] == []
+
+
+def test_move_to_available_moves_each_account_to_another_proxy_and_keeps_the_old_one(world):
+    world["account"]("profile_001")
+    world["account"]("profile_002")
+    world["browsers"]["profile_001"] = "running"
+    world["proxy"]("old", ["profile_001", "profile_002"], speed_quality="check_failed")
+    world["proxy"]("other_broken", [])  # also selected: no account moves onto it
+    world["proxy"]("free", [])
+    result = proxy_replace_move.move_to_available("old", move_pc=None, avoid={"old", "other_broken"})
+    assert world["stopped_browsers"] == ["profile_001"] and world["replaced"] == []
+    assert [m for _, m in world["moved"]] == ["free", "free"]  # two accounts fit on one proxy here
+    assert [m["profile_id"] for m in result["moved_to"]] == ["profile_001", "profile_002"] and result["move_failed"] == []
+    assert world["pool"]()["old"]["profile_ids"] == []  # kept in the pool, empty
+
+
+def test_move_to_available_skips_unreachable_and_central_proxies_and_tries_the_next(world):
+    world["account"]("profile_001", phone_user=None)
+    world["proxy"]("old", ["profile_001"])
+    world["proxy"]("dead", [], reachable=False)
+    world["proxy"]("leased", [], lease_id="L1")
+    world["proxy"]("refuses", [])
+    world["proxy"]("good", [])
+    tried = []
+
+    def change(profile_id, new_id, move_pc):
+        tried.append(new_id)
+        if new_id == "refuses":
+            raise ValueError("Traffic didn't get through this proxy, so the phone kept its old one.")
+        proxy_service.assign_proxy_by_id(profile_id, new_id)
+    proxy_change.change = change
+    result = proxy_replace_move.move_to_available("old", move_pc=None)
+    assert "dead" not in tried and "leased" not in tried and tried[-1] == "good"
+    assert result["moved_to"][0]["proxy_id"] == "good"
+
+
+def test_move_to_available_reports_an_account_with_nowhere_to_go(world):
+    world["account"]("profile_001")
+    world["proxy"]("old", ["profile_001"])
+    result = proxy_replace_move.move_to_available("old", move_pc=None)
+    assert result["moved_to"] == [] and "no available proxy" in result["move_failed"][0]["error"]
+    assert world["pool"]()["old"]["profile_ids"] == ["profile_001"]
+
+
+def test_move_to_available_leaves_a_proxy_alone_when_a_job_runs(world):
+    world["account"]("profile_001")
+    world["browsers"]["profile_001"] = "running"
+    world["jobs"]["profile_001"] = "A job is running on this account. Change the proxy when it finishes."
+    world["proxy"]("old", ["profile_001"])
+    world["proxy"]("free", [])
+    with pytest.raises(ValueError, match="isn't ready, A job is running"):
+        proxy_replace_move.move_to_available("old", move_pc=None)
+    assert world["stopped_browsers"] == [] and world["moved"] == []

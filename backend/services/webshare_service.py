@@ -401,17 +401,19 @@ class ReplaceRun:
         with self._lock:
             return bool(self._state and self._state["state"] == "running")
 
-    def start(self, proxy_ids: list[str], replace_fn=None) -> dict:
+    def start(self, proxy_ids: list[str], replace_fn=None, kind: str = "webshare") -> dict:
+        """`kind` 'webshare' replaces IPs at Webshare; 'available' only moves accounts to other pool
+        proxies (proxy_replace_move.move_to_available), so no Webshare key is needed."""
         ids = list(dict.fromkeys(proxy_ids))
         by_id = {p.get("id"): p for p in proxy_service.load_proxy_pool()}
         # Every selected proxy needs a Webshare source with a key before anything is replaced.
         for proxy_id in ids:
-            if proxy_id in by_id:
+            if kind == "webshare" and proxy_id in by_id:
                 key_for(by_id[proxy_id])
         with self._lock:
             if self._state and self._state["state"] == "running":
                 raise RuntimeError("Proxies are already being replaced")
-            self._state = {"run_id": uuid.uuid4().hex, "state": "running", "started_at": _now(), "finished_at": None,
+            self._state = {"run_id": uuid.uuid4().hex, "kind": kind, "state": "running", "started_at": _now(), "finished_at": None,
                            "total": len(ids), "done": 0, "running_id": None, "results": []}
         status = self.status()
         threading.Thread(target=self._run, args=(ids, replace_fn or replace_one),

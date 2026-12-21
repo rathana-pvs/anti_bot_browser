@@ -238,11 +238,24 @@ def _move_pc(profile_id: str, proxy_id: str) -> None:
 
 @router.post("/webshare/replace", status_code=202)
 def start_webshare_replace(request: ReplaceRequest):
+    replace_fn = (lambda proxy_id: proxy_replace_move.replace_and_move(proxy_id, _move_pc)) if request.move_accounts else None
+    return _start_run(request.proxy_ids, replace_fn, "webshare")
+
+
+@router.post("/move-to-available", status_code=202)
+def start_move_to_available(request: ProxySelection):
+    """Stops the accounts on each selected proxy and moves them to other pool proxies with room.
+    Nothing is replaced at Webshare; the old proxies stay in the pool, empty."""
+    selected = frozenset(request.proxy_ids)
+    return _start_run(request.proxy_ids,
+                      lambda proxy_id: proxy_replace_move.move_to_available(proxy_id, _move_pc, selected), "available")
+
+
+def _start_run(proxy_ids: list[str], replace_fn, kind: str):
     if proxy_check.runner.status().get("state") == "running":
         raise HTTPException(status_code=409, detail="Wait for the proxy check to finish first.")
-    replace_fn = (lambda proxy_id: proxy_replace_move.replace_and_move(proxy_id, _move_pc)) if request.move_accounts else None
     try:
-        return webshare_service.runner.start(request.proxy_ids, replace_fn)
+        return webshare_service.runner.start(proxy_ids, replace_fn, kind)
     except webshare_service.WebshareError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

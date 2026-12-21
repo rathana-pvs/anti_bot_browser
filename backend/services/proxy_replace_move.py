@@ -15,6 +15,11 @@ on the proxy is ready and inactive:
 
 Nothing is started again afterwards: browsers stay closed and phones stay on their main user. A
 proxy Webshare already replaced whose accounts are still on it only gets step 4.
+
+Move to Available (move_to_available) works for a proxy from any source and replaces nothing: the
+accounts are made inactive the same way, then each moves to another pool proxy with room, ranked as
+Change proxy ranks them (same source, same country, least rest). The old proxy stays in the pool,
+empty, for the user to check or delete.
 """
 from __future__ import annotations
 
@@ -126,3 +131,64 @@ def replace_and_move(proxy_id: str, move_pc: Callable[[str, str], object]) -> di
     if accounts and not still_on_old:
         proxy_service.delete_proxy(proxy_id)
     return {**result, "moved": moved, "move_failed": failed}
+
+
+# A candidate that fails (a phone whose traffic doesn't get through, a proxy taken meanwhile) is
+# skipped for the next one, at most this many per account.
+MOVE_ATTEMPTS = 3
+
+
+def _targets(profile_id: str, avoid: set[str]) -> list[str]:
+    """Pool proxies this account could move to, best first. Never a central server proxy (those are
+    only chosen by hand), one of the proxies being emptied, or one known not to connect."""
+    by_id = proxy_service.pool_by_id()
+    ranked = []
+    for option in proxy_change.options(profile_id)["options"]:
+        proxy = by_id.get(option["id"])
+        if not proxy or option["id"] in avoid or proxy_service.is_central(proxy) or proxy.get("reachable") is False:
+            continue
+        ranked.append(option["id"])
+    return ranked
+
+
+def move_to_available(proxy_id: str, move_pc: Callable[[str, str], object], avoid=frozenset()) -> dict:
+    """One proxy: its accounts made inactive, then each moved to the best other pool proxy with room.
+    `avoid`: the other proxies being emptied in the same run, which no account moves to."""
+    old = next((p for p in proxy_service.load_proxy_pool(raise_errors=True) if p.get("id") == proxy_id), None)
+    if not old:
+        raise ValueError("This proxy is no longer in the pool.")
+    accounts = proxy_service.holders(old)
+    if not accounts:
+        raise ValueError("No account uses this proxy.")
+    for profile_id in accounts:  # a job on any of them leaves all of them untouched, browsers included
+        reason = proxy_change.job_reason(profile_id)
+        if reason:
+            raise ValueError(f"Not moved: {_name(profile_id)} isn't ready, {reason}")
+    for profile_id in accounts:
+        try:
+            make_inactive(profile_id)
+        except NotReady as exc:
+            raise ValueError(f"Not moved: {_name(profile_id)} isn't ready, {exc}.") from exc
+    avoid = set(avoid) | {proxy_id}
+    moved, failed = [], []
+    for profile_id in accounts:
+        try:
+            reason = proxy_change.job_reason(profile_id)  # a job may have started meanwhile
+            if reason:
+                raise NotReady(reason)
+            errors = []
+            for target in _targets(profile_id, avoid)[:MOVE_ATTEMPTS]:
+                try:
+                    proxy_change.change(profile_id, target, move_pc)
+                except Exception as exc:  # the next candidate may work
+                    errors.append(str(exc))
+                    continue
+                entry = proxy_service.pool_by_id().get(target) or {}
+                moved.append({"profile_id": profile_id, "name": _name(profile_id), "proxy_id": target,
+                              "address": f"{entry.get('host')}:{entry.get('port')}"})
+                break
+            else:
+                raise NotReady(errors[-1] if errors else "no available proxy has room for it")
+        except Exception as exc:  # one account failing never stops the others
+            failed.append({"profile_id": profile_id, "name": _name(profile_id), "error": str(exc)[:300]})
+    return {"proxy_id": proxy_id, "old": f"{old.get('host')}:{old.get('port')}", "moved_to": moved, "move_failed": failed}

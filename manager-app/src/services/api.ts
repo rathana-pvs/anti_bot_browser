@@ -519,12 +519,16 @@ export interface WebshareReplaceResult {
   /** Replace and move: the accounts now on the new proxy, and those that stayed on the old one. */
   moved?: string[];
   move_failed?: { profile_id: string; name: string; error: string }[];
+  /** Move to Available: where each account went. */
+  moved_to?: { profile_id: string; name: string; proxy_id: string; address: string }[];
   error: string | null;
 }
 
 export interface WebshareReplaceRun {
   state: 'idle' | 'running' | 'finished';
   run_id?: string;
+  /** 'webshare': IPs replaced at Webshare · 'available': accounts moved to other pool proxies. */
+  kind?: 'webshare' | 'available';
   total?: number;
   done?: number;
   running_id?: string | null;
@@ -539,6 +543,16 @@ export async function startWebshareReplace(proxyIds: string[], moveAccounts = fa
     body: JSON.stringify({ proxy_ids: proxyIds, move_accounts: moveAccounts }),
   });
   if (!res.ok) throw await apiError(res, 'Could not start the Webshare replacement');
+  return res.json();
+}
+
+/** Stops the accounts on each proxy and moves them to other pool proxies with room. Nothing is replaced. */
+export async function startMoveToAvailable(proxyIds: string[]): Promise<WebshareReplaceRun> {
+  const res = await fetch(`${API_BASE}/proxies/move-to-available`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ proxy_ids: proxyIds }),
+  });
+  if (!res.ok) throw await apiError(res, 'Could not move the accounts');
   return res.json();
 }
 
