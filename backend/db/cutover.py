@@ -102,6 +102,25 @@ def _retire(database: Database, state, paths: dict[str, Path]):
         db.execute("UPDATE storage_cutover SET state='db',updated_at=? WHERE domain='settings'", (time(),))
 
 
+def publish_legacy_copies(database: Database, keys=None) -> None:
+    """While settings live in the database, keep the files an older app version reads, rewritten
+    byte for byte from the database. This version never reads them. An older version started after
+    a downgrade finds the current settings and, above all, the same PC identity instead of minting
+    a new one (phones it manages would then see a stranger). Their bytes equal the stored values,
+    so a rollback export verifies them as its own copies."""
+    with database.read() as db:
+        values = dict(db.execute("SELECT key,value FROM settings"))
+    for key, name in SETTINGS_FILES.items():
+        if (keys is not None and key not in keys) or key not in values:
+            continue
+        path = database.path.parent / name
+        raw = values[key].encode()
+        if _read(path) == raw:
+            continue
+        with private_candidate(path) as temporary:
+            temporary.write_bytes(raw)
+
+
 def cutover_settings(database: Database) -> None:
     """Import legacy settings without serving readers until cutover is complete."""
     paths = {key: database.path.parent / name for key, name in SETTINGS_FILES.items()}
@@ -154,6 +173,9 @@ def export_settings(database: Database) -> None:
 
     if state["state"] not in ("exported", "swapping"):
         raise RuntimeError("Finish importing settings before exporting them")
+    if state["state"] == "exported":
+        # A legacy copy a crash left behind an earlier save is refreshed, not treated as a conflict.
+        publish_legacy_copies(database)
     hashes = json.loads(state["source_hash"])
     for key, name in SETTINGS_FILES.items():
         staged = _read(staging / name)

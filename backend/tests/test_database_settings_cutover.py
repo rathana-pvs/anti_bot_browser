@@ -63,7 +63,7 @@ def test_invalid_source_keeps_legacy_authoritative(settings_runtime, tmp_path):
         assert db.execute("SELECT COUNT(*) FROM storage_cutover").fetchone()[0] == 0
 
 
-def test_backend_settings_and_ocr_survive_restart_without_legacy_file(settings_runtime, tmp_path, monkeypatch):
+def test_backend_settings_and_ocr_survive_restart_from_the_database(settings_runtime, tmp_path, monkeypatch):
     from backend import config
     from backend import runtime_service
     from backend.db import settings
@@ -95,8 +95,17 @@ def test_backend_settings_and_ocr_survive_restart_without_legacy_file(settings_r
         assert settings.read(hybrid_library.SETTINGS_FILE) == {}
         assert settings.read(path)["future_setting"] is True
         assert android_ownership.pc_identity()["id"] == "preserved"
-    assert not path.exists()
-    assert not hybrid_library.SETTINGS_FILE.exists()
+        # Older app versions read the legacy files; this version keeps them equal to the database
+        # and never reads them back.
+        path.write_text('{"resource_mode":"edited by hand"}')
+        assert settings.read(path)["future_setting"] is True
+        manager.update_auto_warming(True)
+    with runtime_service.exclusive_backend() as data_dir, settings.activate(data_dir) as database:
+        with database.read() as db:
+            stored = dict(db.execute("SELECT key,value FROM settings"))
+    assert path.read_text() == stored["manager"] and json.loads(stored["manager"])["auto_warming"] is True
+    assert (tmp_path / "pc_identity.json").read_text() == stored["pc_identity"]
+    assert hybrid_library.SETTINGS_FILE.read_text() == stored["phone_manager"]
 
 
 def test_fresh_settings_runtime_starts_without_legacy_files(tmp_path):
@@ -107,7 +116,8 @@ def test_fresh_settings_runtime_starts_without_legacy_files(tmp_path):
         assert settings.read(path) is None
         assert settings.write(path, {"resource_mode": "auto"})
         assert settings.read(path) == {"resource_mode": "auto"}
-    assert not path.exists()
+    assert json.loads(path.read_text()) == {"resource_mode": "auto"}
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_failed_sql_write_does_not_change_resource_settings(settings_runtime, tmp_path, monkeypatch):
@@ -144,7 +154,8 @@ def test_export_resumes_from_partial_swap_and_stays_legacy(settings_runtime, tmp
         patch.setattr(Path, "replace", interrupt)
         with pytest.raises(OSError, match="interrupted during export"):
             export_settings(settings_runtime)
-    assert not (tmp_path / "pc_identity.json").exists()
+    # The legacy copy kept for older versions already holds the database's bytes.
+    assert json.loads((tmp_path / "pc_identity.json").read_text()) == {"id": "preserved"}
     with settings.activate(tmp_path):
         assert not settings.owns(tmp_path / "manager_settings.json")
         assert settings.read(tmp_path / "manager_settings.json") == {"resource_mode": "custom"}
@@ -172,3 +183,30 @@ def test_standalone_ocr_selection_reads_saved_engine_from_database(tmp_path, mon
     with database.transaction() as db:
         db.execute("UPDATE settings SET value='{\"ocr_engine\":\"easyocr\"}' WHERE key='manager'")
     assert ocr_reader.selected_engine() == "easyocr"
+
+
+def test_an_older_version_after_a_downgrade_keeps_the_same_pc_identity(settings_runtime, tmp_path):
+    from backend.db import settings
+
+    with settings.activate(tmp_path):
+        assert settings.write(tmp_path / "manager_settings.json", {"resource_mode": "custom", "max_parallel": 2})
+    # What an older version does at startup: read the files, minting a new identity only if absent.
+    assert json.loads((tmp_path / "pc_identity.json").read_text()) == {"id": "preserved"}
+    assert json.loads((tmp_path / "manager_settings.json").read_text()) == {"resource_mode": "custom", "max_parallel": 2}
+    # The new version starting again still reads only the database.
+    (tmp_path / "manager_settings.json").write_text('{"resource_mode":"from the older version"}')
+    with settings.activate(tmp_path):
+        assert settings.read(tmp_path / "manager_settings.json")["resource_mode"] == "custom"
+    assert json.loads((tmp_path / "manager_settings.json").read_text())["resource_mode"] == "custom"
+
+
+def test_rollback_export_accepts_a_stale_legacy_copy(settings_runtime, tmp_path):
+    from backend.db import settings
+
+    with settings.activate(tmp_path):
+        assert settings.write(tmp_path / "manager_settings.json", {"resource_mode": "custom"})
+    (tmp_path / "manager_settings.json").write_text('{"resource_mode":"stale"}')  # a crash after the commit
+    export_settings(settings_runtime)
+    with settings.activate(tmp_path):
+        assert not settings.owns(tmp_path / "manager_settings.json")
+        assert settings.read(tmp_path / "manager_settings.json") == {"resource_mode": "custom"}
