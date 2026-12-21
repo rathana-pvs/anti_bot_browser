@@ -110,6 +110,13 @@ def test_profiles_list(client):
     assert res.status_code == 200
     assert isinstance(res.json(), list)
 
+def test_unchanged_profile_list_comes_back_as_not_modified(client):
+    first = client.get("/api/profiles")
+    etag = first.headers["ETag"]
+    again = client.get("/api/profiles", headers={"If-None-Match": etag})
+    assert again.status_code == 304 and again.content == b""
+    assert client.get("/api/profiles", headers={"If-None-Match": '"stale"'}).status_code == 200
+
 def test_proxies_list_and_import(client):
     res = client.get("/api/proxies")
     assert res.status_code == 200

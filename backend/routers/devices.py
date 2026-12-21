@@ -6,7 +6,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from backend.http_cache import etag_json
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -107,8 +108,9 @@ def _call(action):
 
 
 @router.get("")
-def list_devices():
-    return android_devices.list_devices()
+def list_devices(request: Request):
+    # Polled while the Devices screen shows; an unchanged list comes back as 304 with no body.
+    return etag_json(request, android_devices.list_devices())
 
 
 @router.post("/{serial}/scan")

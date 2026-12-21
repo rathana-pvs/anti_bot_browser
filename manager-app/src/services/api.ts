@@ -1,3 +1,5 @@
+import { fetchPolledJson } from './polledJson';
+export { fetchPolledJson };
 import {
   AccountHealth, NetworkIntent, Profile, ProfileCreateRequest, ProfileDefaults, ProfileUpdateRequest, SystemStats,
 } from '../types/profile';
@@ -72,10 +74,8 @@ export function getSharedMediaUrl(filename?: string | null): string {
   return `${url}?access_token=${encodeURIComponent(backendToken)}`;
 }
 
-export async function fetchProfiles(): Promise<Profile[]> {
-  const res = await fetch(`${API_BASE}/profiles`);
-  if (!res.ok) throw new Error('Failed to fetch profiles');
-  return res.json();
+export function fetchProfiles(): Promise<Profile[]> {
+  return fetchPolledJson<Profile[]>(`${API_BASE}/profiles`, () => new Error('Failed to fetch profiles'));
 }
 
 export async function apiError(res: Response, fallback: string): Promise<Error> {
@@ -952,24 +952,14 @@ export async function fetchAutomationTasks(): Promise<
 }
 
 // Queue & Batch API Functions
-// The last queue the backend sent for each view; an unchanged queue comes back as 304 with no body.
-const lastQueues = new Map<string, { etag: string; data: import('../types/automation').QueueDataResponse }>();
 
 /**
  * The queue list. `finishedDays` keeps only that many days of finished history (0: none);
  * jobs that are waiting, running or need the user always come back. Omit it for everything.
  */
-export async function fetchQueue(finishedDays?: number): Promise<import('../types/automation').QueueDataResponse> {
+export function fetchQueue(finishedDays?: number): Promise<import('../types/automation').QueueDataResponse> {
   const url = finishedDays === undefined ? `${API_BASE}/queue` : `${API_BASE}/queue?finished_days=${finishedDays}`;
-  const last = lastQueues.get(url);
-  const res = await fetch(url, last ? { headers: { 'If-None-Match': last.etag } } : undefined);
-  if (res.status === 304 && last) return last.data;
-  if (!res.ok) throw new Error('Failed to fetch queue');
-  const data = await res.json();
-  const etag = res.headers.get('ETag');
-  if (etag) lastQueues.set(url, { etag, data });
-  else lastQueues.delete(url);
-  return data;
+  return fetchPolledJson(url, () => new Error('Failed to fetch queue'));
 }
 
 /** One queue item's logs and telemetry; the queue list leaves them out. */

@@ -28,7 +28,7 @@ def measure():
 
     with patch.multiple(profiles, get_container_statuses=lambda: {}, get_container_stats=lambda _: None,
                         get_profile_disk_usage=lambda _: None):
-        return {"queue_ms": elapsed_ms(save), "profiles_ms": elapsed_ms(profiles.list_profiles)}
+        return {"queue_ms": elapsed_ms(save), "profiles_ms": elapsed_ms(profiles._profile_list)}
 
 
 if __name__ == "__main__":

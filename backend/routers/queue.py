@@ -9,6 +9,7 @@ import random
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from backend.http_cache import etag_json
 from fastapi import APIRouter, HTTPException, Body, Request
 from fastapi.responses import FileResponse, Response
 
@@ -123,11 +124,7 @@ def get_queue(request: Request, finished_days: int | None = None):
     # FastAPI's own encoder walked every value on the event loop and stalled the whole backend.
     body = json.dumps(queue_snapshot(finished_days), default=str).encode()
     # An unchanged queue is answered with 304 and no body, so idle polling costs almost no data.
-    etag = '"' + hashlib.blake2b(body, digest_size=16).hexdigest() + '"'
-    headers = {"ETag": etag, "Cache-Control": "no-cache"}
-    if etag in (request.headers.get("if-none-match") or "").split(", "):
-        return Response(status_code=304, headers=headers)
-    return Response(body, media_type="application/json", headers=headers)
+    return etag_json(request, None, encoded=body)
 
 
 def queue_snapshot(finished_days: int | None = None) -> dict:

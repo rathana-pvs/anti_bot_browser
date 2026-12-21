@@ -19,6 +19,15 @@ def isolate_backend_data_lock(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fresh_container_statuses():
+    """The container status cache is process-wide; no test sees another test's docker answer."""
+    from backend.services import docker_service
+    docker_service.invalidate_container_statuses()
+    yield
+    docker_service.invalidate_container_statuses()
+
+
+@pytest.fixture(autouse=True)
 def reset_process_lifecycle_state(monkeypatch):
     """Give every test the same process-start lifecycle state."""
     monkeypatch.setattr(container_lifecycle, "SHUTTING_DOWN", False)

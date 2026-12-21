@@ -262,7 +262,8 @@ def test_recovery_reads_docker_once_and_never_while_holding_the_queue_lock(tmp_p
         f'profile-{i}': {'state': 'handoff'} for i in range(4)})
     lock_free_during_docker = []
 
-    def bulk():
+    def bulk(max_age=None):
+        assert max_age == 0  # recovery never uses a cached answer
         result = []
         probe = threading.Thread(target=lambda: result.append(
             svc._QUEUE_IO_LOCK.acquire(blocking=False) and (svc._QUEUE_IO_LOCK.release() or True)))
@@ -293,5 +294,30 @@ def test_container_statuses_come_from_one_docker_call(monkeypatch):
         'isolated_a\tUp 3 minutes\nisolated_b\tUp 1 hour (Paused)\nisolated_c\tExited (0) 2 hours ago\nother\tUp\n'))
     assert docker_service.get_container_statuses() == {'a': 'running', 'b': 'paused', 'c': 'stopped'}
     assert len(calls) == 1
+    assert docker_service.get_container_statuses() == {'a': 'running', 'b': 'paused', 'c': 'stopped'}
+    assert len(calls) == 1, 'a second caller within the cache window shares the first answer'
+    docker_service.invalidate_container_statuses()  # a container started or stopped
     monkeypatch.setattr(docker_service.subprocess, 'check_output', Mock(side_effect=OSError('docker down')))
     assert docker_service.get_container_statuses() is None
+
+
+def test_concurrent_container_status_callers_share_one_docker_call(monkeypatch):
+    import threading
+    import time as clock
+    from backend.services import docker_service
+    calls = []
+
+    def slow_ps(cmd, **_):
+        calls.append(cmd)
+        clock.sleep(0.2)
+        return 'isolated_a\tUp 3 minutes\n'
+
+    monkeypatch.setattr(docker_service.subprocess, 'check_output', slow_ps)
+    answers = []
+    threads = [threading.Thread(target=lambda: answers.append(docker_service.get_container_statuses())) for _ in range(5)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(calls) == 1 and answers == [{'a': 'running'}] * 5
+    assert docker_service.get_container_statuses(max_age=0) == {'a': 'running'} and len(calls) == 2

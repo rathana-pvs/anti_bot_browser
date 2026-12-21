@@ -1,13 +1,11 @@
 import { AndroidNetwork, Profile } from '../types/profile';
 import { AndroidDevice, AndroidUserRow, DeviceListResponse, SetupProgress, SetupStepStatus, SwitchReadiness, TakeOverResult } from '../types/device';
-import { API_BASE, apiError, backendWebSocketUrl } from './api';
+import { API_BASE, apiError, backendWebSocketUrl, fetchPolledJson } from './api';
 
 const devicePath = (serial: string) => `${API_BASE}/devices/${encodeURIComponent(serial)}`;
 
-export async function fetchDevices(): Promise<DeviceListResponse> {
-  const res = await fetch(`${API_BASE}/devices`);
-  if (!res.ok) throw await apiError(res, 'Failed to load phones');
-  return res.json();
+export function fetchDevices(): Promise<DeviceListResponse> {
+  return fetchPolledJson<DeviceListResponse>(`${API_BASE}/devices`, res => apiError(res, 'Failed to load phones'));
 }
 
 /** A quick scan reads only running users' companion apps; `full` also starts each stopped user to read it. */

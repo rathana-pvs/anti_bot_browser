@@ -9,7 +9,8 @@ from typing import Literal
 import time
 import uuid
 
-from fastapi import APIRouter, Body, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile
+from backend.http_cache import etag_json
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
@@ -210,7 +211,12 @@ def get_profile_defaults():
 
 
 @router.get("")
-def list_profiles():
+def list_profiles(request: Request):
+    # Several windows poll this; an unchanged list comes back as 304 with no body.
+    return etag_json(request, _profile_list())
+
+
+def _profile_list() -> list[dict]:
     PROFILES_DIR.mkdir(parents=True, exist_ok=True)
     profiles = []
     # One docker call for every account: one call each took minutes while a

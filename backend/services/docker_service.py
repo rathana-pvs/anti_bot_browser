@@ -226,12 +226,40 @@ def get_container_status(profile_id: str, *, strict: bool = False) -> str:
             raise
         return "stopped"
 
-def get_container_statuses() -> dict | None:
+# The account list is polled by several windows at once; they share one docker call and reuse its
+# answer this long. Any container start, stop or removal through this module clears it at once.
+CONTAINER_STATUS_TTL_S = 2.0
+_status_flight = threading.Lock()
+_status_cache: tuple[float, int, dict] | None = None
+_status_generation = 0
+
+
+def invalidate_container_statuses() -> None:
+    global _status_cache, _status_generation
+    _status_generation += 1
+    _status_cache = None
+
+
+def get_container_statuses(max_age: float = CONTAINER_STATUS_TTL_S) -> dict | None:
     """Status of every profile container from one docker call; None if docker failed.
 
     Use this instead of get_container_status in a loop: while containers start,
-    each docker call can take seconds.
+    each docker call can take seconds. Concurrent callers wait for the same call; an answer
+    younger than `max_age` seconds is reused (0 always asks docker).
     """
+    global _status_cache
+    with _status_flight:
+        cached = _status_cache
+        if cached is not None and cached[1] == _status_generation and time.monotonic() - cached[0] < max_age:
+            return dict(cached[2])
+        generation = _status_generation
+        statuses = _read_container_statuses()
+        if statuses is not None and generation == _status_generation:
+            _status_cache = (time.monotonic(), generation, statuses)
+        return None if statuses is None else dict(statuses)
+
+
+def _read_container_statuses() -> dict | None:
     try:
         output = subprocess.check_output(
             ["docker", "ps", "-a", "--filter", "name=^/isolated_", "--format={{.Names}}\t{{.Status}}"],
@@ -442,9 +470,13 @@ async def run_profile_launcher(profile_id: str, action: str, *, timeout: float):
         script = SCRIPTS_DIR / "run_profile.sh"
     payload = launcher_settings(profile_dir) if action == "start" else {}
     env = {**os.environ, "AUTOMAT_FB_ROOT": str(ROOT_DIR)}
-    with encode_input(payload) as context:
-        result = await asyncio_subprocess_run(["bash", str(script), profile_id, action, "--context-stdin"],
-                                            cwd=str(ROOT_DIR), timeout=timeout, stdin=context, env=env)
+    invalidate_container_statuses()
+    try:
+        with encode_input(payload) as context:
+            result = await asyncio_subprocess_run(["bash", str(script), profile_id, action, "--context-stdin"],
+                                                cwd=str(ROOT_DIR), timeout=timeout, stdin=context, env=env)
+    finally:
+        invalidate_container_statuses()
     output = []
     for line in result.stdout.splitlines():
         prefix, sep, status = line.partition("=")
@@ -709,6 +741,8 @@ def remove_container(profile_id: str):
         subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=10)
     except Exception:
         pass
+    finally:
+        invalidate_container_statuses()
 
 class SubprocessResult:
     def __init__(self, returncode: int, stdout: str, stderr: str):

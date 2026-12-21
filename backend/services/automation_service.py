@@ -1654,7 +1654,7 @@ def _handoff_container_statuses() -> dict:
         if not profile_ids:
             return {}
         if len(profile_ids) > 1:
-            bulk = get_container_statuses()
+            bulk = get_container_statuses(max_age=0)  # recovery decisions read docker fresh
             if bulk is not None:
                 return {pid: bulk.get(pid, "stopped") for pid in profile_ids}
         return {pid: get_container_status(pid) for pid in profile_ids}
