@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.stores import accounts as account_store
 from backend.services.profile_groups import list_groups, create_group, rename_group, delete_group
 from backend.services import account_activity, account_hold, proxy_change
-from backend.services.account_health import DAILY_POST_LIMITS, OVERRIDE_STAGES, all_health
+from backend.services.account_health import DAILY_POST_LIMITS, OVERRIDE_STAGES, current_health
 from backend.services.queue_service import load_posting_queue
 
 from backend.config import CPU_THREADS, DATA_DIR, PROFILES_DIR, TOTAL_MEMORY_GB, FALLBACK_TIMEZONE, get_host_timezone
@@ -149,7 +149,7 @@ def get_profile_groups():
 @router.get("/health")
 def get_profile_health():
     """Each account's health stage, worked out from its activity history."""
-    return {"profiles": all_health(load_posting_queue()), "daily_limits": DAILY_POST_LIMITS}
+    return {"profiles": current_health(), "daily_limits": DAILY_POST_LIMITS}
 
 
 @router.post("/groups", status_code=201)

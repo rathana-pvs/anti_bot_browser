@@ -8,6 +8,7 @@ import pytest
 
 from backend.services import automation_service as svc, queue_service
 from backend.services.queue_scheduler import DEFAULT_SCHEDULER_CONFIG, is_lease_active
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 @pytest.fixture
@@ -21,7 +22,7 @@ def attempt(tmp_path, monkeypatch):
     queue = {'daily_batches': [{'posts': [{'type': 'reel', 'executions': [execution]}]}]}
     monkeypatch.setattr(queue_service, 'QUEUE_FILE', tmp_path / 'queue.json')
     assert queue_service.save_posting_queue(queue)
-    monkeypatch.setattr(svc, 'load_posting_queue', queue_service.load_posting_queue)
+    patch_queue_loads(monkeypatch, svc, queue_service.load_posting_queue)
     monkeypatch.setattr(svc, 'save_posting_queue', queue_service.save_posting_queue)
     monkeypatch.setattr(svc, 'active_automation_tasks', {})
     monkeypatch.setattr(svc, '_queue_execution_tasks', {})

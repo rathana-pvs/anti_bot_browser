@@ -272,6 +272,53 @@ def load_posting_queue() -> dict:
                 print(f"Error loading posting queue backup: {backup_err}")
     return {"queue_version": "2.0", "daily_batches": []}
 
+
+# Finished history a recent queue snapshot still holds. Posting gaps and daily
+# limits look back about a day; three days leaves a wide margin.
+RECENT_QUEUE_DAYS = 3
+
+
+def load_recent_queue(days: float = RECENT_QUEUE_DAYS) -> dict:
+    """The queue without old finished batches, for paths that run every few seconds.
+
+    Holds every batch with unfinished work, follow-up work, or changes in the last
+    `days`, each batch whole. Parsing the full history took about half a second of
+    CPU per call and starved the event loop. Save it like a full snapshot. Use
+    load_posting_queue() for anything that must see every execution, such as
+    acting on one the user picked or counting the whole history.
+    """
+    if database := database_for("queue", QUEUE_FILE):
+        return sql_queue.load(database, recent_since=time.time() - days * 86400)
+    return load_posting_queue()
+
+
+def queue_batch_count() -> int:
+    """How many batches the queue holds, without loading it (the health check polls this)."""
+    if database := database_for("queue", QUEUE_FILE):
+        with database.read() as db:
+            return db.execute("SELECT COUNT(*) FROM queue_batches").fetchone()[0]
+    batches = load_posting_queue().get("daily_batches", [])
+    if not isinstance(batches, list):
+        raise ValueError("The queue's batches are not a list")
+    return len(batches)
+
+
+def queue_overview() -> dict | None:
+    """Every batch (posts, no executions) with execution counts, read without parsing
+    executions; None when the queue is not in the database."""
+    if database := database_for("queue", QUEUE_FILE):
+        return sql_queue.overview(database)
+    return None
+
+
+def load_queue_for(execution_id: str) -> dict:
+    """A snapshot that holds `execution_id` when the queue does: the recent one
+    almost always (running work is recent), the full queue for an older one."""
+    queue = load_recent_queue()
+    if getattr(queue, "partial", False) and find_queue_execution(queue, execution_id) is None:
+        return load_posting_queue()
+    return queue
+
 # Identity of the queue file this process last wrote. While the file on disk
 # still has it, it is known to be valid and can become the backup without
 # being parsed and rewritten (the queue can be many MB, and every save used
@@ -451,7 +498,7 @@ def complete_queue_preparation(execution_id: str, lease_id: str, result: dict) -
     if result.get('status') != 'completed' or result.get('success') is not True or result.get('error'):
         return False
     with _QUEUE_IO_LOCK:
-        queue = load_posting_queue()
+        queue = load_queue_for(execution_id)
         match = find_queue_execution(queue, execution_id)
         if not match:
             return False

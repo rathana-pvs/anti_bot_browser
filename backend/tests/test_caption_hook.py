@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from backend.services import caption_hook as hooks
 from backend.routers.ai import router
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 @pytest.fixture(autouse=True)
@@ -122,7 +123,7 @@ def test_queue_snapshots_approved_caption_for_every_profile(monkeypatch, tmp_pat
     req, _, approved = approval()
     queue = {'daily_batches': []}
     monkeypatch.setattr(queue_router, 'PROFILES_DIR', tmp_path / 'profiles')
-    monkeypatch.setattr(queue_router, 'load_posting_queue', lambda: queue)
+    patch_queue_loads(monkeypatch, queue_router, lambda: queue)
     monkeypatch.setattr(queue_router, 'save_posting_queue', lambda data: True)
     monkeypatch.setattr(queue_router, 'generate_spun_caption', Mock(side_effect=AssertionError('Approved captions cannot spin')))
     result = asyncio.run(queue_router.create_batch({

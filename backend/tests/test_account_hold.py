@@ -8,6 +8,7 @@ from backend.routers import profiles
 from backend.services import account_hold, auto_warming
 from backend.services.account_health import compute
 from backend.services.account_hold import admits, hold, note_proxy_change, proxy_changed, release
+from backend.tests.queue_fakes import patch_queue_loads
 
 NOW = datetime(2026, 10, 31, 15, 0, tzinfo=timezone.utc)
 NOW_MS = NOW.timestamp() * 1000
@@ -120,7 +121,7 @@ def write_profile(tmp_path, monkeypatch, account=None):
 
 def test_hold_and_release_endpoints(tmp_path, monkeypatch):
     path = write_profile(tmp_path, monkeypatch)
-    monkeypatch.setattr(profiles, "load_posting_queue", lambda: {"daily_batches": []})
+    patch_queue_loads(monkeypatch, profiles, lambda: {"daily_batches": []})
     profiles.hold_profile("profile_001", profiles.HoldRequest(note="new proxy"))
     assert json.loads(path.read_text())["account"]["on_hold"]["note"] == "new proxy"
     assert account_hold.is_on_hold("profile_001")

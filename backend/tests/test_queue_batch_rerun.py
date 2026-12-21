@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from backend.routers import queue as router
 from backend.services import container_lifecycle
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 def configure(monkeypatch, executions, save=True):
@@ -15,7 +16,7 @@ def configure(monkeypatch, executions, save=True):
     queue = {"daily_batches": [{"batch_id": "batch", "posts": [
         {"type": "reel", "executions": executions},
     ]}]}
-    monkeypatch.setattr(router, "load_posting_queue", lambda: deepcopy(queue))
+    patch_queue_loads(monkeypatch, router, lambda: deepcopy(queue))
     monkeypatch.setattr(router, "with_queue_claim_lock", lambda callback: callback())
     saved = Mock(return_value=save)
     monkeypatch.setattr(router, "save_posting_queue", saved)
@@ -127,7 +128,7 @@ def test_rerun_includes_safe_live_failures_and_preserves_unresolved_sessions(mon
                   for i, status in enumerate(statuses)]
     saved, dispatched = configure(monkeypatch, [])
     queue = {'daily_batches': [{'batch_id': 'batch', 'posts': [{'type': 'live', 'executions': executions}]}]}
-    monkeypatch.setattr(router, 'load_posting_queue', lambda: deepcopy(queue))
+    patch_queue_loads(monkeypatch, router, lambda: deepcopy(queue))
     monkeypatch.setattr(live_service, 'get_status', lambda profile: (
         {'status': 'needs_review', 'queue_execution_id': '7'} if profile == 'p7' else {'status': 'failed'}))
 

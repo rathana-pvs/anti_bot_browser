@@ -2,6 +2,7 @@ import pytest
 import asyncio
 from backend.services import container_lifecycle as lifecycle
 from backend.services import automation_service as automation
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +41,7 @@ def test_dispatch_during_update_does_not_claim_or_mutate_queue(monkeypatch):
     monkeypatch.setattr(lifecycle, 'UPDATE_MAINTENANCE', True)
     def forbidden():
         pytest.fail('paused dispatch read/modified the queue')
-    monkeypatch.setattr(automation, 'load_posting_queue', forbidden)
+    patch_queue_loads(monkeypatch, automation, forbidden)
     asyncio.run(automation.dispatch_pending_queue())
     result = asyncio.run(automation._run_dispatched_queue_task('execution', 'publisher'))
     assert result['status'] == 'deferred'

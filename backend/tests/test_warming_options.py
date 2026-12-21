@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from backend.routers import automation, queue
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 def request(router, path, payload):
@@ -32,7 +33,7 @@ def test_manual_launch_forwards_preferences(monkeypatch):
 def test_queue_rejects_invalid_options_before_touching_queue(monkeypatch, options):
     def unexpected_read():
         pytest.fail('Queue must not be accessed for invalid options')
-    monkeypatch.setattr(queue, 'load_posting_queue', unexpected_read)
+    patch_queue_loads(monkeypatch, queue, unexpected_read)
     result = request(queue.router, '/api/queue/batch', {
         'target_profiles': ['test'], 'posts': [{'type': 'warming', 'warming_options': options}],
     })
@@ -42,7 +43,7 @@ def test_queue_rejects_invalid_options_before_touching_queue(monkeypatch, option
 def test_queue_preserves_preferences_for_runner_and_monitor(monkeypatch, tmp_path):
     stored = {'daily_batches': []}
     monkeypatch.setattr(queue, 'PROFILES_DIR', tmp_path)
-    monkeypatch.setattr(queue, 'load_posting_queue', lambda: stored)
+    patch_queue_loads(monkeypatch, queue, lambda: stored)
     monkeypatch.setattr(queue, 'save_posting_queue', lambda value: True)
     options = {'random_scrolls': True, 'min_scrolls': 3, 'max_scrolls': 7, 'pace': 'relaxed'}
     result = request(queue.router, '/api/queue/batch', {

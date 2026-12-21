@@ -15,6 +15,7 @@ from backend.worker import adapter, service
 from backend.worker.adapter import QueueAdapter
 from backend.worker.config import WorkerConfig
 from automation.engine.cloud_publish_guard import record_cloud_publish_intent
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 def cfg():
@@ -105,7 +106,7 @@ def test_cloud_dispatch_is_fail_closed_without_agent():
 def test_cloud_claim_cannot_bypass_dispatch_guard(monkeypatch):
     execution = {'execution_id': 'cloud-1', 'cloud_attempt_id': 'remote-1',
                  'status': 'pending', 'profile_id': 'profile-1'}
-    monkeypatch.setattr(automation_service, 'load_posting_queue', lambda: {})
+    patch_queue_loads(monkeypatch, automation_service, lambda: {})
     monkeypatch.setattr(automation_service, 'find_queue_execution', lambda *_: {
         'execution': execution, 'post': {}, 'batch': {}})
     monkeypatch.setattr(automation_service, 'with_queue_claim_lock', lambda callback: callback())
@@ -114,7 +115,7 @@ def test_cloud_claim_cannot_bypass_dispatch_guard(monkeypatch):
 
 
 def test_desktop_cannot_retry_same_cloud_attempt(monkeypatch):
-    monkeypatch.setattr(queue_router, 'load_posting_queue', lambda: {})
+    patch_queue_loads(monkeypatch, queue_router, lambda: {})
     monkeypatch.setattr(queue_router, 'find_queue_execution', lambda *_: {
         'execution': {'cloud_attempt_id': 'attempt-1', 'status': 'uncertain'}})
     with pytest.raises(HTTPException) as error:
@@ -141,7 +142,7 @@ def test_publish_marker_overrides_stale_pre_publish_stage(tmp_path, monkeypatch)
     marker.parent.mkdir(parents=True)
     marker.write_text('{}')  # Even a partial/corrupt marker is treated as ambiguous.
     monkeypatch.setattr(backend_config, 'DATA_DIR', tmp_path)
-    monkeypatch.setattr(automation_service, 'load_posting_queue', lambda: {'daily_batches': []})
+    patch_queue_loads(monkeypatch, automation_service, lambda: {'daily_batches': []})
     monkeypatch.setattr(automation_service, 'find_stale_running_executions', lambda *_: [execution])
     monkeypatch.setattr(automation_service, 'active_in_memory_scheduler_leases', lambda: [])
     monkeypatch.setattr(automation_service, 'save_posting_queue', Mock(return_value=True))

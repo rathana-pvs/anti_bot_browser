@@ -5,11 +5,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from backend.services import automation_service as svc
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 def setup_queue(monkeypatch, posts):
     queue = {"daily_batches": [{"posts": posts}]}
-    monkeypatch.setattr(svc, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, svc, lambda: queue)
     monkeypatch.setattr(svc, "save_posting_queue", Mock(return_value=True))
     monkeypatch.setattr(svc, "with_queue_claim_lock", lambda callback: callback())
     monkeypatch.setattr(svc, "_queue_execution_tasks", {})

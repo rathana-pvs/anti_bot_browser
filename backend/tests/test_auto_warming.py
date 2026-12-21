@@ -8,6 +8,7 @@ from backend.services import auto_warming
 from backend.services.auto_warming import (
     add_visit, candidates, expire_unstarted, spare_capacity, yield_for_post,
 )
+from backend.tests.queue_fakes import patch_queue_loads
 
 NOW = datetime(2026, 10, 31, 15, 0, tzinfo=timezone.utc)  # 11:00 in New York
 NOW_MS = NOW.timestamp() * 1000
@@ -143,7 +144,7 @@ def test_a_yielded_visit_hands_the_container_to_its_post(monkeypatch):
     q = queue(post)
     saved = []
     handoffs = []
-    monkeypatch.setattr(automation_service, "load_posting_queue", lambda: q)
+    patch_queue_loads(monkeypatch, automation_service, lambda: q)
     monkeypatch.setattr(automation_service, "save_posting_queue", lambda value: saved.append(value) or True)
     monkeypatch.setattr(automation_service.lifecycle, "handoff",
                         lambda pid, token, seconds, execution_id=None: handoffs.append((pid, execution_id)) or True)
@@ -173,7 +174,7 @@ def test_dispatcher_starts_no_visit_while_a_post_waits_for_a_slot(monkeypatch):
         {"batch_id": "batch_1", "posts": [{"type": "photo", "executions": [post]}]},
     ]}
     started, yields = [], []
-    monkeypatch.setattr(automation, "load_posting_queue", lambda: q)
+    patch_queue_loads(monkeypatch, automation, lambda: q)
     monkeypatch.setattr(automation, "recover_stale_queue_executions", lambda reason: None)
     monkeypatch.setattr(automation, "get_scheduler_config", lambda: {
         "max_publishers": 1, "max_preparers": 1, "max_total_automation_tasks": 1,
@@ -271,7 +272,7 @@ def planner(monkeypatch):
 
     def setup(queue, during_choice=lambda store: None):
         store = _Store(queue)
-        monkeypatch.setattr(queue_service, "load_posting_queue", store.load)
+        patch_queue_loads(monkeypatch, queue_service, store.load)
         monkeypatch.setattr(queue_service, "save_posting_queue", store.save)
         monkeypatch.setattr(auto_warming, "enabled", lambda: True)
         monkeypatch.setattr(auto_warming, "_machine_calm", lambda: True)
@@ -383,7 +384,7 @@ def test_summary_counts_visits_and_running_ones_per_device(monkeypatch):
     visits = queue({"profile_id": "pc_1", "status": "completed"}, {"profile_id": "phone_1", "status": "running"},
                    {"profile_id": "phone_1", "status": "completed"},
                    batch_id=f"{auto_warming.AUTO_BATCH_PREFIX}{today}", kind="warming")
-    monkeypatch.setattr(queue_service, "load_posting_queue", lambda: visits)
+    patch_queue_loads(monkeypatch, queue_service, lambda: visits)
     monkeypatch.setattr(auto_warming, "_profile_configs", lambda: {"pc_1": config("pc_1"), "phone_1": phone_config()})
     monkeypatch.setattr(auto_warming, "pc_enabled", lambda: False)
     monkeypatch.setattr(android_devices, "auto_warming_phones", lambda: {"PHONE1": {"label": "Pixel", "enabled": True}})

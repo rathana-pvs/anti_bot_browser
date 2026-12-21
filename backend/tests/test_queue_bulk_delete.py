@@ -5,12 +5,13 @@ import pytest
 from fastapi import HTTPException
 
 from backend.routers import queue as router
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 def setup_queue(monkeypatch, executions):
     queue = {"daily_batches": [{"posts": [{"type": "reel", "executions": executions}]}]}
     save = Mock(return_value=True)
-    monkeypatch.setattr(router, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, router, lambda: queue)
     monkeypatch.setattr(router, "save_posting_queue", save)
     monkeypatch.setattr(router, "with_queue_claim_lock", lambda callback: callback())
     return queue, save

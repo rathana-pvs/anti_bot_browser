@@ -25,10 +25,43 @@ class QueueConflict(RuntimeError):
     pass
 
 
+# Statuses of executions that are done and need nothing more; anything else
+# (waiting, running, failed, unconfirmed, ...) is still open. Mirrors the queue
+# list's SETTLED_STATUSES plus every "skipped_*" status.
+SETTLED_STATUSES = ("cancelled", "completed", "published", "stopped")
+# Follow-up work that can still be open on a settled execution. They mirror
+# android_jobs.COMMENT_PENDING/COMMENT_RUNNING, the queue list's comment that
+# needs the user, and network_recovery.ACTIVE_STATES (a test keeps them equal).
+OPEN_COMMENT_STATES = ("phone_pending", "phone_commenting", "failed_input_not_found")
+OPEN_RECOVERY_STATES = ("waiting_network", "confirming_network", "waiting_review", "ready", "retrying")
+
+
+def _sql_list(values):
+    return ",".join(f"'{value}'" for value in values)
+
+
+# Batches a recent snapshot holds: any batch created since the cutoff, or with an
+# execution that is open, changed since the cutoff, or has open follow-up work.
+# A batch is always loaded whole, so per-batch order, start times and counts stay
+# exact; the batches left out are settled history.
+_RECENT_BATCHES = f"""
+SELECT id FROM queue_batches WHERE created_at >= :since
+UNION
+SELECT p.batch_id FROM queue_executions e JOIN queue_posts p ON p.id = e.post_id
+WHERE (e.status NOT IN ({_sql_list(SETTLED_STATUSES)}) AND e.status NOT LIKE 'skipped%')
+   OR e.updated_at >= :since
+   OR json_extract(e.detail, '$.first_comment_status') IN ({_sql_list(OPEN_COMMENT_STATES)})
+   OR json_extract(e.detail, '$.comment_retry_status') = 'running'
+   OR json_extract(e.detail, '$.network_recovery.state') IN ({_sql_list(OPEN_RECOVERY_STATES)})
+"""
+
+
 class Snapshot(dict):
-    def __init__(self, content, baseline):
+    def __init__(self, content, baseline, partial=False):
         super().__init__(content)
         self.baseline = baseline
+        # A partial snapshot holds only some batches (see load(recent_since=...)).
+        self.partial = partial
 
 
 def _json(value):
@@ -66,18 +99,40 @@ def _execution(row):
     return value
 
 
-def load(database):
+def load(database, recent_since=None):
+    """The queue as the legacy nested dict.
+
+    With ``recent_since`` (epoch seconds) only the batches _RECENT_BATCHES selects
+    are read, so hot paths skip parsing months of finished history. Such a
+    snapshot can still be saved (see save()).
+    """
     cooperate = not database.in_write_transaction
     baseline = {table: {} for table in COLUMNS}
+    partial = recent_since is not None
     with database.read() as db:
         cursor = db.cursor()
         cursor.row_factory = None
+        where = {"queue_metadata": "", "queue_batches": "", "queue_posts": "", "queue_executions": ""}
+        parameters = ()
+        if partial:
+            batch_ids = json.dumps([row[0] for row in cursor.execute(_RECENT_BATCHES, {"since": recent_since})])
+            where = {
+                "queue_metadata": "",
+                "queue_batches": " WHERE id IN (SELECT value FROM json_each(?))",
+                "queue_posts": " WHERE batch_id IN (SELECT value FROM json_each(?))",
+                "queue_executions": " WHERE post_id IN (SELECT id FROM queue_posts WHERE batch_id IN "
+                                    "(SELECT value FROM json_each(?)))",
+            }
+            parameters = (batch_ids,)
         for table, columns in COLUMNS.items():
             if table == "queue_execution_logs":
                 continue
-            baseline[table] = {row[0]: row for row in cursor.execute(f"SELECT {','.join(columns)} FROM {table}").fetchall()}
+            sql = f"SELECT {','.join(columns)} FROM {table}{where[table]}"
+            baseline[table] = {row[0]: row for row in cursor.execute(sql, parameters if where[table] else ()).fetchall()}
         cursor.execute("SELECT l.* FROM queue_execution_logs l JOIN queue_executions e USING(execution_id) "
-                       "WHERE e.status IN ('pending','ready','preparing','running','uncertain','needs_review')")
+                       "WHERE e.status IN ('pending','ready','preparing','running','uncertain','needs_review')"
+                       + (" AND e.execution_id IN (SELECT value FROM json_each(?))" if partial else ""),
+                       (json.dumps(list(baseline["queue_executions"])),) if partial else ())
         baseline["queue_execution_logs"] = {row[0]: row for row in cursor.fetchall()}
 
     root = json.loads(baseline["queue_metadata"].get(1, (1, '{"queue_version":"2.0"}'))[1])
@@ -99,7 +154,33 @@ def load(database):
             value.update({field: json.loads(raw) for field, raw in zip(DETAILS, log_row[1:]) if raw is not None})
         posts[values[1]]["executions"].append(value)
     root["daily_batches"] = list(batches.values())
-    return Snapshot(root, baseline)
+    return Snapshot(root, baseline, partial)
+
+
+def overview(database):
+    """Every batch with its posts (no executions) in queue order, the number of
+    executions per status, and (total, done) per batch, without reading execution
+    details. Lets the queue list show totals while it lists only recent work."""
+    with database.read() as db:
+        cursor = db.cursor()
+        cursor.row_factory = None
+        batch_rows = cursor.execute("SELECT id, data FROM queue_batches ORDER BY position").fetchall()
+        post_rows = cursor.execute("SELECT legacy_post_id, batch_id, type, content FROM queue_posts "
+                                   "ORDER BY position").fetchall()
+        statuses = Counter(dict(cursor.execute("SELECT status, COUNT(*) FROM queue_executions GROUP BY status")))
+        counts = {batch_id: {"total": total, "done": done or 0} for batch_id, total, done in cursor.execute(
+            "SELECT p.batch_id, COUNT(*), SUM(e.status IN ('published','completed')) "
+            "FROM queue_executions e JOIN queue_posts p ON p.id = e.post_id GROUP BY p.batch_id")}
+    batches = {}
+    for batch_id, data in batch_rows:
+        payload = _object(data)
+        payload.update(batch_id=batch_id, posts=[])
+        batches[batch_id] = payload
+    for post_id, batch_id, kind, content in post_rows:
+        payload = _object(content)
+        payload.update(post_id=post_id, type=kind)
+        batches[batch_id]["posts"].append(payload)
+    return {"batches": list(batches.values()), "status_counts": statuses, "batch_counts": counts}
 
 
 def _project_in_chunks(rows, *, position, cooperate):
@@ -121,18 +202,27 @@ def _id(value, label):
     return value
 
 
-def _flatten(queue, baseline):
+def _flatten(queue, baseline, keep_batch_positions=False):
+    """Rows for every table. For a partial snapshot (keep_batch_positions) each
+    loaded batch keeps its stored position, since batches it did not load sit
+    between them; a new batch gets None, numbered by save() inside its write.
+    Posts and executions are always loaded whole per batch, so their positions
+    are exact either way."""
     rows = {table: {} for table in COLUMNS}
     root = dict(queue)
     batches = root.pop("daily_batches", [])
     rows["queue_metadata"][1] = (1, _json(root))
+    stored_batches = baseline["queue_batches"]
     for bi, original in enumerate(batches):
         batch = dict(original)
         batch_id = _id(batch.pop("batch_id", None), "batch ID")
         if batch_id in rows["queue_batches"]:
             raise ValueError("Duplicate legacy queue batch ID")
         posts = batch.pop("posts", [])
-        rows["queue_batches"][batch_id] = (batch_id, bi, str(batch.get("date") or ""), _json(batch), seconds(batch.get("created_at")))
+        position = bi
+        if keep_batch_positions:
+            position = stored_batches[batch_id][1] if batch_id in stored_batches else None
+        rows["queue_batches"][batch_id] = (batch_id, position, str(batch.get("date") or ""), _json(batch), seconds(batch.get("created_at")))
         occurrences = Counter()
         for pi, original_post in enumerate(posts):
             post = dict(original_post)
@@ -195,8 +285,16 @@ def save(database, queue, *, importing=False):
     if not importing and not isinstance(queue, Snapshot):
         raise QueueConflict("Reload the SQL queue before updating it")
     baseline = queue.baseline if isinstance(queue, Snapshot) else {table: {} for table in COLUMNS}
-    rows = _flatten(queue, baseline)
+    partial = getattr(queue, "partial", False)
+    rows = _flatten(queue, baseline, keep_batch_positions=partial)
     with database.transaction() as db:
+        new_batches = [key for key, row in rows["queue_batches"].items() if row[1] is None]
+        if new_batches:
+            # After every stored batch, including those a partial snapshot did not load.
+            start = db.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM queue_batches").fetchone()[0]
+            for offset, key in enumerate(new_batches):
+                row = rows["queue_batches"][key]
+                rows["queue_batches"][key] = (row[0], start + offset, *row[2:])
         for table in reversed(COLUMNS):
             if table == "queue_execution_logs":
                 continue

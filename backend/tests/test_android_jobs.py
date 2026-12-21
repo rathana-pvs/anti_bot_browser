@@ -10,6 +10,7 @@ import pytest
 from backend.config import AUTOMATION_RUNNER, automation_runner
 from backend.services import android_devices, android_jobs, automation_service
 from backend.services import container_lifecycle as lifecycle
+from backend.tests.queue_fakes import patch_queue_loads
 
 SERIAL, USER = "PIXEL", 11
 RUNTIME = {"kind": "android_user", "device_serial": SERIAL, "android_user_id": USER}
@@ -46,7 +47,7 @@ def world(monkeypatch, tmp_path):
              "runs": [], "opened": []}
     monkeypatch.setattr(android_jobs, "SHARED_MEDIA_DIR", media)
     monkeypatch.setattr(android_jobs, "PROFILES_DIR", profiles)
-    monkeypatch.setattr(android_jobs, "load_posting_queue", lambda: copy.deepcopy(state["queue"]))
+    patch_queue_loads(monkeypatch, android_jobs, lambda: copy.deepcopy(state["queue"]))
     monkeypatch.setattr(android_jobs, "save_posting_queue", lambda q: state.update(queue=copy.deepcopy(q)) or True)
     monkeypatch.setattr(android_jobs, "persist_queue_execution_stage",
                         lambda eid, stage, at, lease: state.setdefault("stages", []).append(stage))

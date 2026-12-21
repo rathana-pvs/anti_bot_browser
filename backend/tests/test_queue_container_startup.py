@@ -8,6 +8,7 @@ import pytest
 
 from backend.services import automation_service as svc
 from backend.services import queue_service
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 @pytest.mark.parametrize("worker,post_type,kind", [
@@ -30,9 +31,9 @@ def test_queue_worker_reaches_container_startup(monkeypatch, worker, post_type, 
         "leaseId": "lease-test", "lease": lease,
     })
     monkeypatch.setattr(svc, "claim_queue_execution", claim)
-    monkeypatch.setattr(svc, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, svc, lambda: queue)
     monkeypatch.setattr(svc, "save_posting_queue", Mock(return_value=True))
-    monkeypatch.setattr(queue_service, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, queue_service, lambda: queue)
     monkeypatch.setattr(queue_service, "save_posting_queue", Mock(return_value=True))
     monkeypatch.setattr(svc, "active_automation_tasks", {})
     monkeypatch.setattr(svc, "resolve_brain_pin", lambda *_: None)
@@ -116,7 +117,7 @@ def test_a_finished_warming_visit_saves_its_page_reading(monkeypatch, tmp_path):
     monkeypatch.setattr(svc, "claim_queue_execution", Mock(return_value={
         "targetExec": execution, "targetPost": post, "leaseId": "lease-test", "lease": lease}))
     for module in (svc, queue_service):
-        monkeypatch.setattr(module, "load_posting_queue", lambda: queue)
+        patch_queue_loads(monkeypatch, module, lambda: queue)
         monkeypatch.setattr(module, "save_posting_queue", Mock(return_value=True))
     monkeypatch.setattr(svc, "active_automation_tasks", {})
     monkeypatch.setattr(svc, "resolve_brain_pin", lambda *_: None)

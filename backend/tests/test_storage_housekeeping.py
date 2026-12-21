@@ -9,6 +9,7 @@ from PIL import Image
 
 from backend.services import storage_housekeeping as housekeeping
 from backend.services.evidence_cleanup import clean_profile_evidence
+from backend.tests.queue_fakes import patch_queue_loads
 
 NOW = time.time()
 DAY = 86400
@@ -124,7 +125,7 @@ def test_only_old_finished_batches_are_archived(tmp_path, monkeypatch):
     saved, synced = [], []
     monkeypatch.setattr(housekeeping, "ARCHIVE_DIR", tmp_path / "archive")
     monkeypatch.setattr(queue_service, "QUEUE_FILE", tmp_path / "posting_queue.json")
-    monkeypatch.setattr(queue_service, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, queue_service, lambda: queue)
     monkeypatch.setattr(queue_service, "save_posting_queue", lambda value: saved.append(value) or True)
     monkeypatch.setattr(queue_service, "with_queue_claim_lock", lambda callback: callback())
     monkeypatch.setattr(account_health, "sync_history", lambda q, now: synced.append(1))
@@ -181,7 +182,7 @@ def test_a_background_pass_reports_progress_to_the_end(monkeypatch):
         return step
 
     from backend.services import account_health, queue_service
-    monkeypatch.setattr(queue_service, "load_posting_queue", lambda: {"daily_batches": []})
+    patch_queue_loads(monkeypatch, queue_service, lambda: {"daily_batches": []})
     monkeypatch.setattr(account_health, "_profile_configs", lambda: {})
     monkeypatch.setattr(account_health, "sync_history", lambda q, now: {})
     monkeypatch.setattr(housekeeping, "atomic_write_json", lambda path, value: None)

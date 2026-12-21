@@ -8,6 +8,7 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
 from backend.services import automation_service, queue_service
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 def test_concurrent_queue_saves_never_corrupt_json(tmp_path, monkeypatch):
@@ -183,7 +184,7 @@ def test_unsafe_execution_ids_stay_inline(tmp_path, monkeypatch):
 def test_queue_list_leaves_details_out_and_the_drawer_reads_them(tmp_path, monkeypatch):
     from backend.routers import queue as queue_router
     _details_setup(tmp_path, monkeypatch)
-    monkeypatch.setattr(queue_router, "load_posting_queue", queue_service.load_posting_queue)
+    patch_queue_loads(monkeypatch, queue_router, queue_service.load_posting_queue)
     queue_service.save_posting_queue({"queue_version": "2.0", "daily_batches": [{"batch_id": "b", "posts": [{"type": "post", "executions": [
         {"execution_id": "done", "status": "published", "scheduled_at": "2026-01-01T00:00:00+00:00",
          "logs": ["a", "b"], "telemetry": {"total_duration_ms": 7}},
@@ -206,7 +207,7 @@ def test_unchanged_queue_list_answers_304_without_a_body(tmp_path, monkeypatch):
     from starlette.requests import Request
     from backend.routers import queue as queue_router
     _details_setup(tmp_path, monkeypatch)
-    monkeypatch.setattr(queue_router, "load_posting_queue", queue_service.load_posting_queue)
+    patch_queue_loads(monkeypatch, queue_router, queue_service.load_posting_queue)
     queue_service.save_posting_queue({"queue_version": "2.0", "daily_batches": [{"batch_id": "b", "posts": [{"type": "post", "executions": [
         {"execution_id": "one", "status": "pending", "scheduled_at": "2026-01-01T00:00:00+00:00"},
     ]}]}]})
@@ -233,7 +234,7 @@ def test_unchanged_queue_list_answers_304_without_a_body(tmp_path, monkeypatch):
 def test_queue_list_limits_finished_history_but_keeps_jobs_that_need_the_user(tmp_path, monkeypatch):
     from backend.routers import queue as queue_router
     _details_setup(tmp_path, monkeypatch)
-    monkeypatch.setattr(queue_router, "load_posting_queue", queue_service.load_posting_queue)
+    patch_queue_loads(monkeypatch, queue_router, queue_service.load_posting_queue)
     old, recent = "2026-01-01T00:00:00+00:00", "2026-01-30T12:00:00+00:00"
     monkeypatch.setattr(queue_router.time, "time", lambda: datetime.fromisoformat("2026-01-31T00:00:00+00:00").timestamp())
     jobs = [

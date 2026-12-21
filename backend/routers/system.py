@@ -7,7 +7,7 @@ from backend.config import DATA_DIR, PROFILES_DIR, CPU_THREADS, ROOT_DIR, BACKEN
 from backend.db.runtime import active_domains
 from backend.scheduler.background import scheduler
 from backend.services import container_lifecycle
-from backend.services.queue_service import load_posting_queue
+from backend.services.queue_service import load_posting_queue, queue_batch_count
 from backend.services.reliability_service import build_reliability_scorecard, flatten_queue_executions
 from backend.services.ocr_worker_service import shared_ocr_worker_snapshot
 from backend.worker.service import status as worker_status
@@ -46,11 +46,8 @@ def health_snapshot(docker_available: bool | None = None) -> dict:
     except OSError as error:
         checks["data_directory"] = {"ok": False, "detail": type(error).__name__}
     try:
-        queue = load_posting_queue()
-        checks["queue"] = {
-            "ok": isinstance(queue.get("daily_batches", []), list),
-            "detail": f"{len(queue.get('daily_batches', []))} batches",
-        }
+        # Polled with /stats every few seconds: counted in SQL, never by loading the whole queue.
+        checks["queue"] = {"ok": True, "detail": f"{queue_batch_count()} batches"}
     except Exception as error:
         checks["queue"] = {"ok": False, "detail": type(error).__name__}
     checks["scheduler"] = {"ok": bool(scheduler.running), "detail": "running" if scheduler.running else "stopped"}
@@ -128,9 +125,9 @@ def get_system_stats():
 
     total_profiles = 0
     if PROFILES_DIR.exists():
-        for d in PROFILES_DIR.iterdir():
-            if d.is_dir() and account_store.exists(d):
-                total_profiles += 1
+        # One query for the account list, not one per folder (this endpoint is polled).
+        accounts = {directory.name for directory in account_store.directories(PROFILES_DIR)}
+        total_profiles = sum(1 for d in PROFILES_DIR.iterdir() if d.is_dir() and d.name in accounts)
 
     vmem = psutil.virtual_memory()
     total_mem_mb = round(vmem.total / (1024 * 1024))

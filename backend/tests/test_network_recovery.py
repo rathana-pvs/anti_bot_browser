@@ -8,6 +8,7 @@ import pytest
 from backend.services import network_recovery as policy
 from backend.services import queue_network_recovery as service
 from backend.services.profile_pipeline import ordered_due_executions, batch_iteration_availability
+from backend.tests.queue_fakes import patch_queue_loads
 
 ORIGIN = policy.timestamp("2026-10-25T22:00:00+07:00")
 
@@ -174,7 +175,7 @@ def test_older_recovery_does_not_block_new_batch_on_same_account(state):
 
 def setup_service(monkeypatch, item):
     queue = {"daily_batches": [{"batch_id": "batch", "posts": [{"type": "reel", "executions": [item]}]}]}
-    monkeypatch.setattr(service, "load_posting_queue", lambda: deepcopy(queue))
+    patch_queue_loads(monkeypatch, service, lambda: deepcopy(queue))
     def save(value):
         queue.clear()
         queue.update(deepcopy(value))
@@ -256,7 +257,7 @@ def test_real_claim_counts_publishing_retries_and_stops_at_two(monkeypatch):
     from backend.services import automation_service as automation
     from backend.services.queue_scheduler import DEFAULT_SCHEDULER_CONFIG
     queue = setup_service(monkeypatch, enroll())
-    monkeypatch.setattr(automation, "load_posting_queue", service.load_posting_queue)
+    patch_queue_loads(monkeypatch, automation, service.load_posting_queue)
     monkeypatch.setattr(automation, "save_posting_queue", service.save_posting_queue)
     monkeypatch.setattr(automation, "with_queue_claim_lock", lambda callback: callback())
     monkeypatch.setattr(automation, "get_scheduler_config", lambda: DEFAULT_SCHEDULER_CONFIG)
@@ -288,7 +289,7 @@ def test_claim_rechecks_age_and_proxy_before_acquiring_a_lease(monkeypatch):
     from backend.services import automation_service as automation
     item = enroll()
     queue = setup_service(monkeypatch, item)
-    monkeypatch.setattr(automation, "load_posting_queue", service.load_posting_queue)
+    patch_queue_loads(monkeypatch, automation, service.load_posting_queue)
     monkeypatch.setattr(automation, "with_queue_claim_lock", lambda callback: callback())
     item = queue["daily_batches"][0]["posts"][0]["executions"][0]
     recovered(item, ORIGIN + 300, service.current_fingerprint(item))
@@ -319,7 +320,7 @@ def test_cancel_stops_recovery_without_erasing_unknown_outcome(monkeypatch):
 def test_legacy_failed_timeout_can_be_reviewed(monkeypatch, resolution):
     from backend.routers import queue as router
     queue = setup_service(monkeypatch, enroll(execution("failed_after_publish")))
-    monkeypatch.setattr(router, "load_posting_queue", service.load_posting_queue)
+    patch_queue_loads(monkeypatch, router, service.load_posting_queue)
     monkeypatch.setattr(router, "save_posting_queue", service.save_posting_queue)
     router.resolve_uncertain("recovery", {"resolution": resolution})
     item = queue["daily_batches"][0]["posts"][0]["executions"][0]
@@ -347,7 +348,7 @@ def test_cancel_queued_retry_makes_an_already_dispatched_claim_fail(monkeypatch)
     recovered(item)
     policy.queue_retry(item, ORIGIN + 330)
     queue = setup_service(monkeypatch, item)
-    monkeypatch.setattr(automation, "load_posting_queue", service.load_posting_queue)
+    patch_queue_loads(monkeypatch, automation, service.load_posting_queue)
     monkeypatch.setattr(automation, "with_queue_claim_lock", lambda callback: callback())
     asyncio.run(service.cancel_network_recovery("recovery"))
     item = queue["daily_batches"][0]["posts"][0]["executions"][0]
@@ -374,7 +375,7 @@ def test_preparation_claim_does_not_consume_publishing_retry(monkeypatch):
     item = queue["daily_batches"][0]["posts"][0]["executions"][0]
     recovered(item, ORIGIN + 300, service.current_fingerprint(item))
     policy.queue_retry(item, ORIGIN + 300)
-    monkeypatch.setattr(automation, "load_posting_queue", service.load_posting_queue)
+    patch_queue_loads(monkeypatch, automation, service.load_posting_queue)
     monkeypatch.setattr(automation, "save_posting_queue", service.save_posting_queue)
     monkeypatch.setattr(automation, "with_queue_claim_lock", lambda callback: callback())
     monkeypatch.setattr(automation, "get_scheduler_config", lambda: DEFAULT_SCHEDULER_CONFIG)

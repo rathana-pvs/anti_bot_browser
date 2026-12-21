@@ -11,7 +11,7 @@ from backend.services import container_lifecycle as lifecycle
 from backend.services import network_recovery as policy
 from backend.services.proxy_service import check_proxy_speed, check_facebook_response
 from backend.services.queue_service import (
-    load_posting_queue, save_posting_queue, find_queue_execution, with_queue_claim_lock,
+    load_posting_queue, load_queue_for, load_recent_queue, save_posting_queue, find_queue_execution, with_queue_claim_lock,
 )
 from backend.stores import accounts as account_store
 
@@ -85,7 +85,7 @@ def _measure(network):
 
 def maintain_and_claim_check():
     now = time.time()
-    queue = load_posting_queue()
+    queue = load_recent_queue()
     original = deepcopy(queue)
     candidates = []
     probing = False
@@ -134,11 +134,12 @@ def maintain_and_claim_check():
 
 async def check_network_recovery():
     """One bounded probe per tick; persisted confirmation replaces a blocking sleep."""
-    claim = with_queue_claim_lock(maintain_and_claim_check)
+    # Queue reads and writes run off the event loop, which serves every request.
+    claim = await asyncio.to_thread(with_queue_claim_lock, maintain_and_claim_check)
     if not claim:
         return
     execution_id, token, fingerprint = claim
-    match = find_queue_execution(load_posting_queue(), execution_id)
+    match = await asyncio.to_thread(lambda: find_queue_execution(load_queue_for(execution_id), execution_id))
     if not match:
         return
     try:
@@ -149,7 +150,7 @@ async def check_network_recovery():
         sample = {"error": "Assigned proxy unavailable"}
 
     def commit():
-        queue = load_posting_queue()
+        queue = load_queue_for(execution_id)
         match = find_queue_execution(queue, execution_id)
         if not match:
             return
@@ -169,7 +170,7 @@ async def check_network_recovery():
                 policy.queue_retry(execution, now)
         if not save_posting_queue(queue):
             raise OSError("Could not persist network measurement")
-    with_queue_claim_lock(commit)
+    await asyncio.to_thread(with_queue_claim_lock, commit)
 
 
 async def cancel_network_recovery(execution_id):

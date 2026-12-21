@@ -12,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 
 from backend.services import live_service as live, automation_service as automation, container_lifecycle as lifecycle, android_devices
 from backend.routers.live import router
+from backend.tests.queue_fakes import patch_queue_loads
 
 PROFILE = 'profile_001'
 SETTINGS = {'server_url': 'rtmps://live-api-s.facebook.com:443/rtmp/',
@@ -206,7 +207,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(lifecycle, 'LOCK_FILE', tmp_path / 'owners.lock')
     monkeypatch.setattr(lifecycle, 'SHUTTING_DOWN', False)
     monkeypatch.setattr(automation, 'get_scheduler_config', lambda: {'lease_ttl_ms': 60000})
-    monkeypatch.setattr(automation, 'load_posting_queue', lambda: {})
+    patch_queue_loads(monkeypatch, automation, lambda: {})
     monkeypatch.setattr(automation, 'can_acquire_scheduler_slot', lambda *args, **kwargs: {'allowed': True})
     monkeypatch.setattr(automation, 'get_container_status', lambda *args: 'running')
     live.save_settings(PROFILE, SETTINGS)
@@ -649,7 +650,7 @@ async def test_live_batch_uses_saved_settings_without_copying_secret(sandbox, mo
     from backend.routers import queue as queue_api
     queue = {'daily_batches': []}
     monkeypatch.setattr(queue_api, 'PROFILES_DIR', live.PROFILES_DIR)
-    monkeypatch.setattr(queue_api, 'load_posting_queue', lambda: queue)
+    patch_queue_loads(monkeypatch, queue_api, lambda: queue)
     monkeypatch.setattr(queue_api, 'save_posting_queue', lambda value: True)
     result = await queue_api.create_batch({'target_profiles': [PROFILE],
         'schedule_window': {'session_preparation_mode': 'brief'},
@@ -708,7 +709,7 @@ def queue_record(monkeypatch):
     execution = {'execution_id': 'exec_live', 'profile_id': PROFILE, 'status': 'running',
                  'scheduler_lease': {'lease_id': 'lease_live'}}
     queue = {'daily_batches': [{'posts': [{'type': 'live', 'executions': [execution]}]}]}
-    monkeypatch.setattr(automation, 'load_posting_queue', lambda: queue)
+    patch_queue_loads(monkeypatch, automation, lambda: queue)
     monkeypatch.setattr(automation, 'save_posting_queue', lambda value: True)
     monkeypatch.setattr(automation, 'with_queue_claim_lock', lambda fn: fn())
     record = dict(profile_id=PROFILE, task='live', status='running', stage='preparing',
@@ -797,7 +798,7 @@ async def test_unresolved_live_cannot_run_now_or_resolve_without_end_confirmatio
     record, execution = queue_record(monkeypatch)
     execution['status'] = 'needs_review'
     queue = automation.load_posting_queue()
-    monkeypatch.setattr(queue_api, 'load_posting_queue', lambda: queue)
+    patch_queue_loads(monkeypatch, queue_api, lambda: queue)
     with pytest.raises(HTTPException) as error:
         await queue_api.run_execution_now('exec_live')
     assert error.value.status_code == 409
@@ -854,7 +855,7 @@ def test_queue_live_review_clears_session_only_after_confirming_end(sandbox, mon
     live.update(record, 'needs_review', status='needs_review')
     live.sync_queue(record, finalize=True)
     queue = automation.load_posting_queue()
-    monkeypatch.setattr(queue_api, 'load_posting_queue', lambda: queue)
+    patch_queue_loads(monkeypatch, queue_api, lambda: queue)
     monkeypatch.setattr(queue_api, 'save_posting_queue', lambda value: True)
     result = queue_api.resolve_uncertain('exec_live', {'resolution': 'not_published', 'confirmed_ended': True})
     assert result['execution']['review_status'] == 'resolved_not_published'
@@ -885,7 +886,7 @@ async def test_live_batch_ignores_cached_keys_when_destinations_are_copied(sandb
         (directory / 'config.json').write_text(json.dumps({'name': 'Same name'} if named else {}))
         live.save_settings(pid, {**SETTINGS, 'stream_key': key})
     monkeypatch.setattr(queue_api, 'PROFILES_DIR', live.PROFILES_DIR)
-    monkeypatch.setattr(queue_api, 'load_posting_queue', lambda: {'daily_batches': []})
+    patch_queue_loads(monkeypatch, queue_api, lambda: {'daily_batches': []})
     monkeypatch.setattr(queue_api, 'save_posting_queue', lambda value: True)
     result = await queue_api.create_batch({'target_profiles': profiles,
                                           'posts': [{'type': 'live', 'media_file': 'video.mp4'}]})
@@ -981,7 +982,7 @@ async def test_live_batch_persists_playback_settings(sandbox, monkeypatch):
     from backend.routers import queue as queue_api
     queue = {'daily_batches': []}
     monkeypatch.setattr(queue_api, 'PROFILES_DIR', live.PROFILES_DIR)
-    monkeypatch.setattr(queue_api, 'load_posting_queue', lambda: queue)
+    patch_queue_loads(monkeypatch, queue_api, lambda: queue)
     monkeypatch.setattr(queue_api, 'save_posting_queue', lambda value: True)
     result = await queue_api.create_batch({'target_profiles': [PROFILE], 'posts': [
         {'type': 'live', 'media_file': 'video.mp4', 'playback_mode': 'manual', 'loop': True, 'muted': True, 'max_duration_seconds': 3600}]})
@@ -1075,7 +1076,7 @@ async def test_live_batch_preserves_title_caption_without_spinning(sandbox, monk
     from backend.routers import queue as queue_api
     queue = {'daily_batches': []}
     monkeypatch.setattr(queue_api, 'PROFILES_DIR', live.PROFILES_DIR)
-    monkeypatch.setattr(queue_api, 'load_posting_queue', lambda: queue)
+    patch_queue_loads(monkeypatch, queue_api, lambda: queue)
     monkeypatch.setattr(queue_api, 'save_posting_queue', lambda value: True)
     result = await queue_api.create_batch({'target_profiles': [PROFILE], 'posts': [
         {'type': 'live', 'media_file': 'video.mp4', 'title': '  News title  ',
@@ -1296,7 +1297,7 @@ def test_auto_ignores_hidden_manual_controls():
 async def test_new_live_batch_defaults_to_auto_and_clears_hidden_limits(sandbox, monkeypatch):
     from backend.routers import queue as queue_api
     monkeypatch.setattr(queue_api, 'PROFILES_DIR', live.PROFILES_DIR)
-    monkeypatch.setattr(queue_api, 'load_posting_queue', lambda: {'daily_batches': []})
+    patch_queue_loads(monkeypatch, queue_api, lambda: {'daily_batches': []})
     monkeypatch.setattr(queue_api, 'save_posting_queue', lambda value: True)
     result = await queue_api.create_batch({'target_profiles': [PROFILE], 'posts': [
         {'type': 'live', 'media_file': 'video.mp4', 'loop': True, 'max_duration_seconds': 60}]})
@@ -1324,7 +1325,7 @@ async def test_direct_live_api_defaults_to_automatic(sandbox, monkeypatch):
 async def test_end_after_comment_is_saved_in_batch_and_forwarded_by_direct_api(sandbox, monkeypatch, setting, expected):
     from backend.routers import queue as queue_api
     monkeypatch.setattr(queue_api, 'PROFILES_DIR', live.PROFILES_DIR)
-    monkeypatch.setattr(queue_api, 'load_posting_queue', lambda: {'daily_batches': []})
+    patch_queue_loads(monkeypatch, queue_api, lambda: {'daily_batches': []})
     monkeypatch.setattr(queue_api, 'save_posting_queue', lambda value: True)
     batch = await queue_api.create_batch({'target_profiles':[PROFILE], 'posts':[
         {'type':'live','media_file':'video.mp4','pinned_comment':'Comment',**setting}]})
@@ -1381,7 +1382,7 @@ async def test_same_unresolved_live_cannot_bypass_review_via_failed_retry(sandbo
     prior = {'profile_id': PROFILE, 'status': 'needs_review', 'stage': 'needs_review',
              'queue_execution_id': 'exec_live', 'session_id': 'original-session', 'error': 'Unknown publication'}
     live.private_write(live.state_path(PROFILE), prior)
-    monkeypatch.setattr(queue_api, 'load_posting_queue', automation.load_posting_queue)
+    patch_queue_loads(monkeypatch, queue_api, automation.load_posting_queue)
     save = Mock()
     monkeypatch.setattr(queue_api, 'save_posting_queue', save)
     with pytest.raises(HTTPException) as error:

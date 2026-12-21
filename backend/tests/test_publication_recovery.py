@@ -6,6 +6,7 @@ import pytest
 
 from backend.services import automation_service as svc, queue_service
 from backend.services.publication_recovery import recover_completed_publication
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 @pytest.fixture
@@ -37,7 +38,7 @@ def saved_attempt(tmp_path, monkeypatch):
     monkeypatch.setattr(svc, 'active_automation_tasks', {})
     monkeypatch.setattr(svc, '_queue_execution_tasks', {})
     monkeypatch.setattr(svc, 'active_in_memory_scheduler_leases', lambda: [])
-    monkeypatch.setattr(svc, 'load_posting_queue', queue_service.load_posting_queue)
+    patch_queue_loads(monkeypatch, svc, queue_service.load_posting_queue)
     monkeypatch.setattr(svc, 'save_posting_queue', queue_service.save_posting_queue)
     return profiles, directory, execution, result
 

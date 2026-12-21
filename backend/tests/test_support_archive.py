@@ -5,6 +5,7 @@ import json
 import pytest
 
 from backend.services.queue_service import create_support_archive
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 def test_global_support_archive_is_created_and_readable():
@@ -112,7 +113,7 @@ def test_batch_archive_collects_success_and_failure_evidence_but_not_browser_dat
 def test_batch_support_route_rejects_unknown_batch(monkeypatch):
     from backend.routers import support
     from fastapi import BackgroundTasks, HTTPException
-    monkeypatch.setattr(support, 'load_posting_queue', batch_queue)
+    patch_queue_loads(monkeypatch, support, batch_queue)
     with pytest.raises(HTTPException) as caught:
         support.export_batch_support('missing', BackgroundTasks(), {})
     assert caught.value.status_code == 404
@@ -121,7 +122,7 @@ def test_batch_support_route_rejects_unknown_batch(monkeypatch):
 def test_batch_support_route_passes_options_and_cleans_up(monkeypatch):
     from backend.routers import support
     from fastapi import BackgroundTasks
-    monkeypatch.setattr(support, 'load_posting_queue', batch_queue)
+    patch_queue_loads(monkeypatch, support, batch_queue)
     tasks = BackgroundTasks()
     response = support.export_batch_support('batch_report', tasks, {'include_content': True, 'include_evidence': True})
     try:

@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 from backend.services import website_service as web
+from backend.tests.queue_fakes import patch_queue_loads
 
 HOOKS = [
     'Local residents discuss the proposed park changes as officials explain what comes next for the neighborhood.',
@@ -161,7 +162,7 @@ def test_batch_snapshot_preserves_destinations_and_deduplicates_submission(monke
     prepared = web.prepare(request())
     state = {'daily_batches': []}
     monkeypatch.setattr(router, 'PROFILES_DIR', tmp_path / 'profiles')
-    monkeypatch.setattr(router, 'load_posting_queue', lambda: deepcopy(state))
+    patch_queue_loads(monkeypatch, router, lambda: deepcopy(state))
     def save(value):
         state.update(deepcopy(value))
         return True

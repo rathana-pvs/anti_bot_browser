@@ -271,11 +271,8 @@ def expire_unstarted(queue: dict, now_ms: float, *, all_pending: bool = False, s
 
 def _profile_configs() -> dict:
     configs = {}
-    for profile_dir in account_store.directories(PROFILES_DIR):
-        try:
-            config = account_store.read(profile_dir)
-        except (OSError, ValueError):
-            continue
+    # One read for every account; inventory() skips unreadable ones like the old loop did.
+    for _profile_dir, config in account_store.inventory(PROFILES_DIR):
         if isinstance(config, dict) and config.get("id"):
             configs[config["id"]] = config
     return configs
@@ -301,17 +298,17 @@ def plan_once(now: datetime | None = None) -> dict | None:
     global _last_choice
     from backend.services.automation_service import active_in_memory_scheduler_leases
     from backend.services.docker_service import get_scheduler_config
-    from backend.services.queue_service import _QUEUE_IO_LOCK, load_posting_queue, save_posting_queue
+    from backend.services.queue_service import _QUEUE_IO_LOCK, load_recent_queue, save_posting_queue
 
     now = now or datetime.now(timezone.utc)
     now_ms = now.timestamp() * 1000
     if not enabled():
         with _QUEUE_IO_LOCK:
-            queue = load_posting_queue()
+            queue = load_recent_queue()
             if expire_unstarted(queue, now_ms, all_pending=True):
                 save_posting_queue(queue)
         return None
-    snapshot = load_posting_queue()
+    snapshot = account_health.history_queue()
     # Kept current every tick: posts held after a proxy change wait for a visit to show up here.
     history = account_health.sync_history(snapshot, now)
     choice = None
@@ -324,7 +321,7 @@ def plan_once(now: datetime | None = None) -> dict | None:
             ranked = candidates(snapshot, configs, health, history, now_ms)
             choice = ranked[0] if ranked else None
     with _QUEUE_IO_LOCK:
-        queue = load_posting_queue()
+        queue = load_recent_queue()
         changed = expire_unstarted(queue, now_ms, switched_off=lambda pid: not enabled_for_profile(pid)) > 0
         if choice is not None:
             pid = choice["profile_id"]
@@ -445,8 +442,8 @@ PC_DEVICE = "pc"
 def summary() -> dict:
     """Today's visits overall and per device ("pc" or a phone serial)."""
     from backend.services import android_devices
-    from backend.services.queue_service import load_posting_queue
-    queue = load_posting_queue()
+    from backend.services.queue_service import load_recent_queue
+    queue = load_recent_queue()
     today = datetime.now().astimezone().date().isoformat()
     visits = [execution for batch, _post, execution in _executions(queue)
               if batch.get("batch_id") == f"{AUTO_BATCH_PREFIX}{today}"]

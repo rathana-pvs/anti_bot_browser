@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from backend.services import automation_service as automation
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 @pytest.mark.parametrize("post_type,kind,preparation", [
@@ -19,7 +20,7 @@ def test_dispatch_uses_correct_runner(monkeypatch, post_type, kind, preparation)
     queue = {"daily_batches": [{"posts": [{
         "type": post_type, "executions": [execution],
     }]}]}
-    monkeypatch.setattr(automation, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, automation, lambda: queue)
     prepare = AsyncMock(return_value={"success": True})
     execute = AsyncMock(return_value={"success": True})
     monkeypatch.setattr(automation, "execute_queue_preparation", prepare)
@@ -37,7 +38,7 @@ def test_dispatch_uses_correct_runner(monkeypatch, post_type, kind, preparation)
 
 
 def test_deleted_warming_execution_is_deferred(monkeypatch):
-    monkeypatch.setattr(automation, "load_posting_queue", lambda: {"daily_batches": []})
+    patch_queue_loads(monkeypatch, automation, lambda: {"daily_batches": []})
     execute = AsyncMock()
     monkeypatch.setattr(automation, "execute_queue_item", execute)
 

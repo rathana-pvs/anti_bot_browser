@@ -2,6 +2,7 @@ from automation.warming_options import normalize_warming_options
 from automation.live_encoder import ENCODER_FAILURE_REASONS
 
 import asyncio
+from collections import Counter
 import hashlib
 import json
 import math
@@ -19,7 +20,11 @@ from backend.services.execution_evidence import resolve_execution_evidence
 from backend.services.caption_hook import prepare_scheduled_post
 from backend.services.website_service import snapshot_post, execution_variant
 from backend.services.queue_service import (
+    RECENT_QUEUE_DAYS,
     load_posting_queue,
+    load_queue_for,
+    load_recent_queue,
+    queue_overview,
     save_posting_queue,
     find_queue_execution,
     generate_spun_caption,
@@ -128,7 +133,15 @@ def get_queue(request: Request, finished_days: int | None = None):
 
 
 def queue_snapshot(finished_days: int | None = None) -> dict:
-    queue = load_posting_queue()
+    overview = None
+    if finished_days is None:
+        queue = load_posting_queue()
+    else:
+        # The list leaves out work settled before the cutoff, so only the recent queue is
+        # parsed (it keeps every open item); totals and the batch list come from SQL.
+        queue = load_recent_queue(max(RECENT_QUEUE_DAYS, max(0, finished_days) + 1))
+        if getattr(queue, "partial", False):
+            overview = queue_overview()
     all_executions = []
     for batch in queue.get("daily_batches", []):
         for post in batch.get("posts", []):
@@ -157,16 +170,8 @@ def queue_snapshot(finished_days: int | None = None) -> dict:
 
     all_executions.sort(key=parse_sched)
 
-    stats = {
-        "total": len(all_executions),
-        "pending": len([e for e in all_executions if e.get("status") in ("pending", "ready")]),
-        "running": len([e for e in all_executions if e.get("status") in ("running", "preparing")]),
-        "published": len([e for e in all_executions if e.get("status") == "published"]),
-        "completed": len([e for e in all_executions if e.get("status") == "completed"]),
-        "failed": len([e for e in all_executions if e.get("status") in ("failed", "failed_before_publish", "failed_after_publish")]),
-        "uncertain": len([e for e in all_executions if e.get("status") in ("uncertain", "needs_review")]),
-        "skipped": len([e for e in all_executions if e.get("status") and e["status"].startswith("skipped")]),
-    }
+    status_counts = overview["status_counts"] if overview else Counter(e.get("status") for e in all_executions)
+    stats = _status_stats(status_counts)
 
     scheduler = current_scheduler_snapshot(queue)
     try:
@@ -181,13 +186,10 @@ def queue_snapshot(finished_days: int | None = None) -> dict:
     for item in all_executions:
         if item.get("execution_id") in timing:
             item.update(timing[item["execution_id"]])
+    # Over the executions read: every one, or the recent queue when the list is limited.
     telemetry_summary = build_queue_telemetry_summary(all_executions)
     # Counts cover every job, including finished history the list below may leave out.
-    job_counts: dict = {}
-    for item in all_executions:
-        counts = job_counts.setdefault(item.get("batch_id"), {"total": 0, "done": 0})
-        counts["total"] += 1
-        counts["done"] += item.get("status") in ("published", "completed")
+    job_counts = overview["batch_counts"] if overview else _job_counts(all_executions)
     listed = all_executions
     if finished_days is not None:
         cutoff = time.time() - max(0, finished_days) * 86400
@@ -200,9 +202,34 @@ def queue_snapshot(finished_days: int | None = None) -> dict:
         "scheduler": scheduler,
         "telemetry_summary": telemetry_summary,
         "batches": [{**_batch_without_details(batch), "job_counts": job_counts.get(batch.get("batch_id"), {"total": 0, "done": 0})}
-                    for batch in queue.get("daily_batches", [])],
+                    for batch in (overview["batches"] if overview else queue.get("daily_batches", []))],
         "executions": [_list_item(item) for item in listed],
-        "history": {"finished_days": finished_days, "older_finished": len(all_executions) - len(listed)},
+        "history": {"finished_days": finished_days, "older_finished": stats["total"] - len(listed)},
+    }
+
+
+def _job_counts(executions: list) -> dict:
+    counts: dict = {}
+    for item in executions:
+        batch = counts.setdefault(item.get("batch_id"), {"total": 0, "done": 0})
+        batch["total"] += 1
+        batch["done"] += item.get("status") in ("published", "completed")
+    return counts
+
+
+def _status_stats(counts: Counter) -> dict:
+    """The queue's headline counts from the number of executions per status."""
+    def total(*statuses):
+        return sum(counts.get(status, 0) for status in statuses)
+    return {
+        "total": sum(counts.values()),
+        "pending": total("pending", "ready"),
+        "running": total("running", "preparing"),
+        "published": total("published"),
+        "completed": total("completed"),
+        "failed": total("failed", "failed_before_publish", "failed_after_publish"),
+        "uncertain": total("uncertain", "needs_review"),
+        "skipped": sum(count for status, count in counts.items() if status and status.startswith("skipped")),
     }
 
 
@@ -255,7 +282,7 @@ def _batch_without_details(batch: dict) -> dict:
 @router.get("/execution/{execution_id}/details")
 def get_execution_details(execution_id: str):
     """One item's logs and telemetry, which the queue list leaves out."""
-    match = find_queue_execution(load_posting_queue(), execution_id)
+    match = find_queue_execution(load_queue_for(execution_id), execution_id)
     if not match:
         raise HTTPException(status_code=404, detail="Execution not found")
     details = execution_details(match["execution"])
@@ -1379,7 +1406,7 @@ EVIDENCE_IMAGE_LIMIT_BYTES = 20 * 1024 * 1024
 
 def _execution_evidence_dir(execution_id: str) -> Path | None:
     """Return the execution's evidence folder, only if it is inside its own profile's evidence root."""
-    match = find_queue_execution(load_posting_queue(), execution_id)
+    match = find_queue_execution(load_queue_for(execution_id), execution_id)
     if not match:
         raise HTTPException(status_code=404, detail="Execution not found")
     return resolve_execution_evidence(PROFILES_DIR, match["execution"], match["post"].get("type", ""))

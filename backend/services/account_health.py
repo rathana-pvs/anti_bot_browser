@@ -165,7 +165,25 @@ def sync_history(queue: dict, now: datetime | None = None) -> dict:
                 changed = True
         if changed:
             atomic_write_json(HISTORY_FILE, {"version": 1, "profiles": history})
+        if not getattr(queue, "partial", False):
+            global _full_history_synced
+            _full_history_synced = True
         return history
+
+
+_full_history_synced = False
+
+
+def history_queue() -> dict:
+    """The queue to sync the history from: the whole queue once after start, then
+    the recent one. The history file keeps every older entry, so re-reading months
+    of finished runs on every poll only cost CPU."""
+    from backend.services.queue_service import load_posting_queue, load_recent_queue
+    return load_recent_queue() if _full_history_synced else load_posting_queue()
+
+
+def current_health(now: datetime | None = None) -> dict:
+    return all_health(history_queue(), now)
 
 
 def entries_for(history: dict, profile_id: str) -> list[dict]:
@@ -293,11 +311,8 @@ def compute(config: dict, entries: list[dict], now: datetime | None = None) -> d
 
 def _profile_configs() -> dict[str, dict]:
     configs = {}
-    for profile_dir in account_store.directories(PROFILES_DIR):
-        try:
-            config = account_store.read(profile_dir)
-        except (OSError, ValueError):
-            continue
+    # One read for every account; inventory() skips unreadable ones like the old loop did.
+    for _profile_dir, config in account_store.inventory(PROFILES_DIR):
         if isinstance(config, dict) and config.get("id"):
             configs[config["id"]] = config
     return configs

@@ -11,6 +11,7 @@ import pytest
 from automation.preparation_result import read_result, result_path, write_result
 from backend.services import automation_service as svc, queue_service
 from backend.services.queue_safety import classify_interrupted_execution
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def attempt(tmp_path, monkeypatch):
     queue = {'daily_batches': [{'posts': [{'type': 'reel', 'executions': [execution]}]}]}
     monkeypatch.setattr(queue_service, 'QUEUE_FILE', tmp_path / 'queue.json')
     assert queue_service.save_posting_queue(queue)
-    monkeypatch.setattr(svc, 'load_posting_queue', queue_service.load_posting_queue)
+    patch_queue_loads(monkeypatch, svc, queue_service.load_posting_queue)
     monkeypatch.setattr(svc, 'save_posting_queue', queue_service.save_posting_queue)
     monkeypatch.setattr(svc, 'PROFILES_DIR', tmp_path / 'profiles')
     monkeypatch.setattr(svc, 'active_automation_tasks', {})
@@ -255,7 +256,7 @@ def test_recovery_reads_docker_once_and_never_while_holding_the_queue_lock(tmp_p
     queue = {'daily_batches': [{'posts': [{'type': 'post', 'executions': executions}]}]}
     monkeypatch.setattr(queue_service, 'QUEUE_FILE', tmp_path / 'queue.json')
     assert queue_service.save_posting_queue(queue)
-    monkeypatch.setattr(svc, 'load_posting_queue', queue_service.load_posting_queue)
+    patch_queue_loads(monkeypatch, svc, queue_service.load_posting_queue)
     monkeypatch.setattr(svc, 'save_posting_queue', queue_service.save_posting_queue)
     monkeypatch.setattr(svc, 'active_automation_tasks', {})
     monkeypatch.setattr(svc.lifecycle, 'snapshot', lambda: {

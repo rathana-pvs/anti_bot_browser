@@ -14,7 +14,8 @@ ROUTE_FILES = sorted([*ROOT.glob("routers/*.py"), *ROOT.glob("modules/*/router.p
 # Whole-queue reads and writes, the queue claim (it holds the SQLite writer), proxy pool reads,
 # Docker and ADB calls, file copies and process waits.
 BLOCKING = {
-    "with_queue_claim_lock", "load_posting_queue", "save_posting_queue", "load_proxy_pool",
+    "with_queue_claim_lock", "load_posting_queue", "load_recent_queue", "load_queue_for", "queue_overview",
+    "save_posting_queue", "load_proxy_pool",
     "get_container_status", "get_container_statuses", "count_running_profile_containers",
     "claim_container_start_admission", "phone_rooted", "copyfileobj",
     # Route helpers that do the above.

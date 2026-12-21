@@ -14,13 +14,11 @@ _groups_lock = threading.Lock()
 def list_groups() -> list[str]:
     names = _registered_groups()
     # Keep membership created by older versions available in group pickers.
-    for profile_dir in account_store.directories(PROFILES_DIR):
-        try:
-            name = account_store.read(profile_dir).get("group", "")
-            if isinstance(name, str) and name.strip():
-                names.append(name.strip())
-        except (OSError, ValueError):
-            continue
+    # One read for every account (the groups list is polled), not one per account.
+    for _profile_dir, config in account_store.inventory(PROFILES_DIR):
+        name = config.get("group", "") if isinstance(config, dict) else ""
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
     return sorted(set(names), key=str.casefold)
 
 

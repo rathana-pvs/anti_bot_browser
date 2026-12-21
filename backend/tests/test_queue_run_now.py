@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from backend.routers import queue as queue_router
 from backend.services.queue_scheduler import DEFAULT_SCHEDULER_CONFIG
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 def test_failed_retry_queues_when_preparation_buffer_is_occupied(monkeypatch):
@@ -27,7 +28,7 @@ def test_failed_retry_queues_when_preparation_buffer_is_occupied(monkeypatch):
     queue = {"daily_batches": [{"posts": [post]}]}
     save_queue = Mock()
 
-    monkeypatch.setattr(queue_router, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, queue_router, lambda: queue)
     batch = {"batch_id": "b-1", "posts": [post]}
     monkeypatch.setattr(
         queue_router,
@@ -70,7 +71,7 @@ def test_failed_retry_reuses_ready_preparation(monkeypatch):
     queue = {"daily_batches": [batch]}
     save_queue = Mock(return_value=True)
 
-    monkeypatch.setattr(queue_router, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, queue_router, lambda: queue)
     monkeypatch.setattr(
         queue_router,
         "find_queue_execution",
@@ -114,7 +115,7 @@ def test_unverified_outcome_can_be_retried_directly(monkeypatch, status):
     queue = {"daily_batches": [batch]}
     save_queue = Mock(return_value=True)
 
-    monkeypatch.setattr(queue_router, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, queue_router, lambda: queue)
     monkeypatch.setattr(
         queue_router,
         "find_queue_execution",
@@ -161,7 +162,7 @@ def test_run_now_cannot_prepare_next_iteration_during_profile_delay(monkeypatch)
                   {"type": "reel", "executions": [execution]}],
     }
     queue = {"daily_batches": [batch]}
-    monkeypatch.setattr(queue_router, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, queue_router, lambda: queue)
     with pytest.raises(HTTPException) as error:
         asyncio.run(queue_router.run_execution_now("next"))
     assert error.value.status_code == 409
@@ -187,7 +188,7 @@ def interrupted_retry(monkeypatch):
     dispatched = Mock()
     async def dispatch():
         dispatched()
-    monkeypatch.setattr(queue_router, "load_posting_queue", lambda: deepcopy(queue))
+    patch_queue_loads(monkeypatch, queue_router, lambda: deepcopy(queue))
     monkeypatch.setattr(queue_router, "with_queue_claim_lock", lambda callback: callback())
     monkeypatch.setattr(queue_router, "save_posting_queue", saved)
     monkeypatch.setattr(queue_router, "dispatch_pending_queue", dispatch)

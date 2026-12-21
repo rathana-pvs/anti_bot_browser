@@ -10,6 +10,7 @@ from backend.routers import profiles
 from backend.services import account_check, account_hold
 from backend.services.account_health import compute
 from automation.warming_options import normalize_warming_options
+from backend.tests.queue_fakes import patch_queue_loads
 
 NOW = datetime(2026, 10, 31, 15, 0, tzinfo=timezone.utc)
 
@@ -46,7 +47,7 @@ def setup(tmp_path, monkeypatch):
     path.write_text(json.dumps({"id": "profile_017", "name": "A", "account": {}}))
     queue = {"daily_batches": []}
     from backend.services import automation_service, queue_service
-    monkeypatch.setattr(profiles, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, profiles, lambda: queue)
     monkeypatch.setattr(queue_service, "save_posting_queue", lambda value: True)
     monkeypatch.setattr(queue_service, "with_queue_claim_lock", lambda callback: callback())
     dispatched = []

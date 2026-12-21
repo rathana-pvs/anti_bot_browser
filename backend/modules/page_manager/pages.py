@@ -37,11 +37,8 @@ NOT_SEEN_DAYS = 7
 def _configs() -> list[dict[str, Any]]:
     root = android_devices.PROFILES_DIR
     configs = []
-    for profile_dir in sorted(account_store.directories(root)):
-        try:
-            config = account_store.read(profile_dir)
-        except (OSError, ValueError):
-            continue
+    # One read for every account instead of one per account.
+    for profile_dir, config in sorted(account_store.inventory(root), key=lambda item: item[0]):
         if isinstance(config, dict):
             config.setdefault("id", profile_dir.name)
             configs.append(config)
@@ -50,9 +47,8 @@ def _configs() -> list[dict[str, Any]]:
 
 def _health() -> dict[str, dict]:
     try:
-        from backend.services.account_health import all_health
-        from backend.services.queue_service import load_posting_queue
-        return all_health(load_posting_queue())
+        from backend.services.account_health import current_health
+        return current_health()
     except Exception as error:  # health is advice; Pages still list without it
         print(f"[Page Manager] Could not read account health: {error}")
         return {}

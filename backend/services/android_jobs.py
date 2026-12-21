@@ -27,6 +27,7 @@ from backend.services.android_devices import ANDROID_RUNTIME, read_profile_runti
 from backend.services.queue_safety import apply_warming_result
 from backend.services.queue_scheduler import release_execution_lease
 from backend.services.queue_service import (execution_logs, find_queue_execution, load_posting_queue,
+                                            load_queue_for, load_recent_queue,
                                             persist_queue_execution_stage, save_posting_queue)
 from backend.stores import accounts as account_store
 
@@ -143,7 +144,7 @@ def unsupported_reason(post: dict) -> str | None:
 
 def _update(execution_id: str, lease_id: str | None, change) -> dict | None:
     """Applies `change` to the execution when this attempt still owns it; returns the execution."""
-    queue = load_posting_queue()
+    queue = load_queue_for(execution_id)
     match = find_queue_execution(queue, execution_id)
     if not match:
         return None
@@ -492,9 +493,11 @@ def due_comments(queue: dict, now: float) -> list[tuple[dict, dict]]:
     return due
 
 
-def dispatch_comments(active_profiles: set[str]) -> list[str]:
-    """Starts every due comment whose phone and account are free; returns the started executions."""
-    queue = load_posting_queue()
+def dispatch_comments(active_profiles: set[str], queue: dict | None = None) -> list[str]:
+    """Starts every due comment whose phone and account are free; returns the started executions.
+
+    `queue` is a fresh load_recent_queue() read off the event loop; this saves it."""
+    queue = load_recent_queue() if queue is None else queue
     due = due_comments(queue, time.time())
     changed = False
     for batch in queue.get("daily_batches", []):
@@ -538,7 +541,7 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
     from backend.services import container_lifecycle as lifecycle
     serial = runtime["device_serial"]
     holder = f"comment:{execution_id}"
-    queue = load_posting_queue()
+    queue = load_queue_for(execution_id)
     match = find_queue_execution(queue, execution_id)
     execution = match["execution"] if match else None
     if not execution or execution.get("first_comment_status") != COMMENT_PENDING:

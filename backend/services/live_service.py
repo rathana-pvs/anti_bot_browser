@@ -70,11 +70,18 @@ def read_json(path):
 def launch_settings(profile_id, *, config=None):
     if config is None:
         ensure_not_android(profile_id, 'Live video')
+        path = settings_path(profile_id)
     elif (config.get('runtime') or {}).get('kind') == 'android_user':
         raise ValueError('Live video is available to browser accounts.')
+    else:
+        # The caller already read this account's config, so it exists: the account list
+        # skips a database lookup per account.
+        if not re.fullmatch(r'profile_\d+', profile_id):
+            raise ValueError('Invalid profile ID')
+        path = LIVE_DIR / profile_id / 'settings.json'
     # Stored keys are legacy configuration and must never be a sender fallback.
     # The key is copied from Live Producer, so a new account needs no saved settings.
-    return validate_settings({'server_url': DEFAULT_SERVER_URL, **read_json(settings_path(profile_id)), 'stream_key': ''}, require_key=False)
+    return validate_settings({'server_url': DEFAULT_SERVER_URL, **read_json(path), 'stream_key': ''}, require_key=False)
 
 
 def acquire_stream_destination(settings):
@@ -253,7 +260,7 @@ def live_event(record, event, *, message=None):
 
 def sync_queue(record, finalize=False):
     def persist():
-        queue = automation.load_posting_queue()
+        queue = automation.load_queue_for(record['queue_execution_id'])
         match = automation.find_queue_execution(queue, record['queue_execution_id'])
         if not match:
             raise RuntimeError('Live queue ownership lost; check Facebook')

@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from backend.routers import queue as queue_router
 from backend.services import queue_service
 from automation.engine import evidence as evidence_module
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 @pytest.fixture
@@ -22,7 +23,7 @@ def evidence(tmp_path, monkeypatch):
     execution = {"execution_id": "exec-1", "profile_id": "profile-1", "evidence_dir": str(run)}
     queue = {"daily_batches": [{"posts": [{"executions": [execution]}]}]}
     monkeypatch.setattr(queue_router, "PROFILES_DIR", tmp_path)
-    monkeypatch.setattr(queue_router, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, queue_router, lambda: queue)
     return execution, run
 
 

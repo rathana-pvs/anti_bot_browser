@@ -61,6 +61,8 @@ from backend.services.profile_pipeline import (
 )
 from backend.services.queue_service import (
     load_posting_queue,
+    load_recent_queue,
+    load_queue_for,
     save_posting_queue,
     find_queue_execution,
     with_queue_claim_lock,
@@ -277,7 +279,7 @@ def active_in_memory_scheduler_leases() -> list[dict]:
 
 def current_scheduler_snapshot(queue: dict | None = None) -> dict:
     if queue is None:
-        queue = load_posting_queue()
+        queue = load_recent_queue()
     return scheduler_snapshot(queue, active_in_memory_scheduler_leases(), get_scheduler_config())
 
 def serialize_task_state(task: dict | None) -> dict:
@@ -679,7 +681,7 @@ def stop_automation_task(profile_id: str) -> dict:
 # Queue Claim & Execution Functions
 def claim_queue_execution(execution_id: str, kind: str = "publisher") -> dict:
     def _claim_fn():
-        queue = load_posting_queue()
+        queue = load_queue_for(execution_id)
         match = find_queue_execution(queue, execution_id)
         if not match:
             raise RuntimeError("Execution not found")
@@ -848,7 +850,7 @@ async def _execute_queue_preparation_inner(execution_id: str):
         task_record["scheduler_lease"] = None
         task_record["ended_at"] = datetime.now(timezone.utc).isoformat()
 
-        queue = load_posting_queue()
+        queue = load_queue_for(execution_id)
         match = find_queue_execution(queue, execution_id)
         if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
             match["execution"]["status"] = "failed_before_publish"
@@ -890,7 +892,8 @@ async def _execute_queue_preparation_inner(execution_id: str):
                     if isinstance(parsed, dict) and ("status" in parsed or "success" in parsed):
                         task_record["result"] = parsed
                         if parsed.get('status') == 'completed' and parsed.get('success') is True:
-                            preparation_committed = complete_queue_preparation(execution_id, lease_id, parsed)
+                            preparation_committed = await asyncio.to_thread(
+                                complete_queue_preparation, execution_id, lease_id, parsed)
                             terminal_result.set()
                         continue
                 except Exception:
@@ -900,7 +903,8 @@ async def _execute_queue_preparation_inner(execution_id: str):
             if stage_match:
                 stage = 'ready' if stage_match.group(3) == 'completed' else stage_match.group(3)
                 task_record["current_stage"] = stage
-                persist_queue_execution_stage(execution_id, stage, stage_match.group(1), lease_id)
+                # Awaited before the next line, so stages are saved in order.
+                await asyncio.to_thread(persist_queue_execution_stage, execution_id, stage, stage_match.group(1), lease_id)
 
     async def read_err():
         async for line_b in _iter_process_lines(proc.stderr):
@@ -963,7 +967,7 @@ async def _execute_queue_preparation_inner(execution_id: str):
 
     task_record["status"] = reported_status if reported_status and reported_status.startswith("skipped_") else "failed"
 
-    updated_queue = load_posting_queue()
+    updated_queue = load_queue_for(execution_id)
     match = find_queue_execution(updated_queue, execution_id)
     if match and (match["execution"].get("scheduler_lease") or {}).get("lease_id") == lease_id:
         ex = match["execution"]
@@ -1011,7 +1015,7 @@ def _hand_auto_visit_to_post(profile_id, token, visit_id, result) -> bool:
     target_id = request.get("handoff_to")
     if not (target_id and result.get("success")):
         return False
-    queue = load_posting_queue()
+    queue = load_queue_for(target_id)
     target = find_queue_execution(queue, target_id)
     if not target or target["execution"].get("profile_id") != profile_id or target["execution"].get("status") != "pending":
         return False
@@ -1034,7 +1038,7 @@ def _hand_auto_visit_to_post(profile_id, token, visit_id, result) -> bool:
 async def _run_owned_queue(execution_id, action, *args, preparation=False):
     if execution_id in _queue_execution_tasks:
         raise RuntimeError("Execution is already running")
-    queue = load_posting_queue()
+    queue = load_queue_for(execution_id)
     match = find_queue_execution(queue, execution_id)
     profile_id = match["execution"].get("profile_id") if match else None
     token = uuid.uuid4().hex
@@ -1047,7 +1051,7 @@ async def _run_owned_queue(execution_id, action, *args, preparation=False):
         if not preparation and profile_id and match and match["post"].get("type") == "warming":
             hold = _hand_auto_visit_to_post(profile_id, token, execution_id, result)
         if preparation and result.get("success") and profile_id:
-            prepared_queue = load_posting_queue()
+            prepared_queue = load_queue_for(execution_id)
             prepared = find_queue_execution(prepared_queue, execution_id)
             if prepared and prepared["execution"].get("status") == "ready":
                 from backend.services.adaptive_runtime import handoff_seconds
@@ -1075,7 +1079,7 @@ async def _run_owned_queue(execution_id, action, *args, preparation=False):
                     print(f"Container cleanup failed for {profile_id}: {error}")
         finally:
             if cancelled:
-                queue = load_posting_queue()
+                queue = load_queue_for(execution_id)
                 interrupted = find_queue_execution(queue, execution_id)
                 if interrupted:
                     ex = interrupted["execution"]
@@ -1118,7 +1122,7 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     if target_post.get("type") == "warming" and (target_post.get("warming_options") or {}).get("add_email"):
         # Update email has only a phone flow so far; never let it fall through to a plain PC warm-up.
         reason = "Update email runs on phone accounts only for now."
-        queue = load_posting_queue()
+        queue = load_queue_for(execution_id)
         match = find_queue_execution(queue, execution_id)
         if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
             match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
@@ -1133,7 +1137,7 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     if target_post.get("type") == "warming" and (target_post.get("warming_options") or {}).get("create_page"):
         # Create Page has only a phone flow; never let it fall through to a plain PC warm-up.
         reason = "Create Page runs on phone accounts only."
-        queue = load_posting_queue()
+        queue = load_queue_for(execution_id)
         match = find_queue_execution(queue, execution_id)
         if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
             match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
@@ -1157,7 +1161,7 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     brain_pin = await asyncio.to_thread(resolve_brain_pin, brain_id) if brain_id else None
     if brain_pin:
         args.extend(["--brain-version", brain_pin["directory"]])
-        pin_q = load_posting_queue()
+        pin_q = load_queue_for(execution_id)
         pin_m = find_queue_execution(pin_q, execution_id)
         if pin_m and pin_m["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
             pin_m["execution"]["brain"] = brain_pin
@@ -1170,7 +1174,7 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
         try:
             plan_file = await asyncio.to_thread(page_info.runner_plan_file, profile_id, execution_id)
         except (ValueError, OSError) as error:
-            queue = load_posting_queue()
+            queue = load_queue_for(execution_id)
             match = find_queue_execution(queue, execution_id)
             if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
                 match["execution"].update(status="failed_before_publish", stage="failed_before_publish",
@@ -1223,7 +1227,7 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
         task_record["error"] = str(error)
         task_record["ended_at"] = datetime.now(timezone.utc).isoformat()
 
-        queue = load_posting_queue()
+        queue = load_queue_for(execution_id)
         match = find_queue_execution(queue, execution_id)
         if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
             match["execution"]["status"] = "failed_before_publish"
@@ -1276,12 +1280,14 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
             task_record["logs"].append(entry)
             if entry['message'].startswith('Evidence captured: ') and not task_record.get('evidence_dir'):
                 screenshot = entry['message'].removeprefix('Evidence captured: ')
-                if persist_queue_execution_evidence(execution_id, lease_id, screenshot):
+                if await asyncio.to_thread(persist_queue_execution_evidence, execution_id, lease_id, screenshot):
                     task_record['evidence_dir'] = str(Path(screenshot).parent.resolve())
             stage_match = re.match(r"^\[(.*?)\]\s*\[(.*?)\]\s*\[STAGE\]\s*Execution stage:\s*([a-z_]+)\s*$", line, re.IGNORECASE)
             if stage_match:
                 task_record["current_stage"] = stage_match.group(3)
-                persist_queue_execution_stage(execution_id, stage_match.group(3), stage_match.group(1), lease_id)
+                # Awaited before the next line, so stages (publish_clicked above all) are saved in order.
+                await asyncio.to_thread(persist_queue_execution_stage, execution_id, stage_match.group(3),
+                                        stage_match.group(1), lease_id)
 
     async def read_err():
         async for line_b in _iter_process_lines(proc.stderr):
@@ -1315,7 +1321,7 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
 
     task_record["status"] = final_status
 
-    updated_queue = load_posting_queue()
+    updated_queue = load_queue_for(execution_id)
     match = find_queue_execution(updated_queue, execution_id)
     if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
         ex = match["execution"]
@@ -1386,7 +1392,7 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
             except Exception as error:
                 cleanup_error = str(error)
 
-        cleanup_q = load_posting_queue()
+        cleanup_q = load_queue_for(execution_id)
         cl_match = find_queue_execution(cleanup_q, execution_id)
         if cl_match and handing_off:
             cl_match["execution"]["automation_container_owned"] = False
@@ -1410,7 +1416,7 @@ async def execute_queue_item(execution_id: str, scheduler_kind: str = "publisher
     return await _run_owned_queue(execution_id, _execute_queue_item_inner, scheduler_kind)
 
 async def _execute_queue_comment_retry_inner(execution_id: str, start_admission_claimed: bool = False):
-    queue = load_posting_queue()
+    queue = load_queue_for(execution_id)
     match = find_queue_execution(queue, execution_id)
     if not match:
         raise RuntimeError("Execution not found")
@@ -1496,7 +1502,7 @@ async def _execute_queue_comment_retry_inner(execution_id: str, start_admission_
         task_record["lifecycle_active"] = False
         task_record["status"] = "failed"
         task_record["error"] = str(error)
-        failed_q = load_posting_queue()
+        failed_q = load_queue_for(execution_id)
         failed_m = find_queue_execution(failed_q, execution_id)
         if failed_m:
             failed_m["execution"]["comment_retry_status"] = "failed_to_start"
@@ -1555,7 +1561,7 @@ async def _execute_queue_comment_retry_inner(execution_id: str, start_admission_
     task_record["scheduler_lease"] = None
     task_record["status"] = "completed" if code == 0 else (task_record.get("result", {}).get("status") or "failed")
 
-    up_q = load_posting_queue()
+    up_q = load_queue_for(execution_id)
     up_m = find_queue_execution(up_q, execution_id)
     if up_m:
         apply_comment_retry_result(up_m["execution"], task_record.get("result") or {}, ended_at)
@@ -1641,7 +1647,7 @@ def _handoff_container_statuses() -> dict:
     call can take seconds, and nothing else may read the queue meanwhile.
     """
     try:
-        queue = load_posting_queue()
+        queue = load_recent_queue()
         owners = lifecycle.snapshot()
         live_lease_ids = {l["lease_id"] for l in active_in_memory_scheduler_leases()}
         candidates = [execution for batch in queue.get("daily_batches", [])
@@ -1680,9 +1686,16 @@ def recover_stale_queue_executions(reason: str = "expired_scheduler_lease"):
         _recover_stale_queue_executions_locked(reason, container_statuses)
 
 
+_full_recovery_done = False
+
+
 def _recover_stale_queue_executions_locked(reason: str, container_statuses: dict):
+    global _full_recovery_done
     try:
-        queue = load_posting_queue()
+        # The first pass after start repairs the whole history; later passes (every
+        # 15 s and on each dispatch) only need the recent queue, which holds every
+        # unfinished execution.
+        queue = load_recent_queue() if _full_recovery_done else load_posting_queue()
         modified = False
         live_lease_ids = {l["lease_id"] for l in active_in_memory_scheduler_leases()}
         live_comment_retries = {
@@ -1747,8 +1760,8 @@ def _recover_stale_queue_executions_locked(reason: str, container_statuses: dict
                         execution['scheduler_recovery_reason'] = 'prepared_session_unavailable'
                         modified = True
 
-        if modified:
-            save_posting_queue(queue)
+        if not modified or save_posting_queue(queue):
+            _full_recovery_done = True
     except Exception as err:
         print(f"Error recovering stale queue leases: {err}")
 
@@ -1846,7 +1859,7 @@ def replan_overdue_posts():
     from backend.services import posting_plan
 
     def replan():
-        queue = load_posting_queue()
+        queue = load_recent_queue()
         moved = posting_plan.replan_overdue(queue, time.time() * 1000)
         if moved:
             save_posting_queue(queue)
@@ -1885,7 +1898,7 @@ async def _run_dispatched_queue_task(execution_id: str, kind: str):
         return {"success": False, "status": "deferred", "error": "App update maintenance"}
     try:
         if kind == "preparer":
-            match = find_queue_execution(load_posting_queue(), execution_id)
+            match = find_queue_execution(load_queue_for(execution_id), execution_id)
             if not match:
                 raise RuntimeError("Execution not found")
             if match["post"].get("type") != "warming":
@@ -1922,9 +1935,9 @@ async def dispatch_pending_queue():
     _is_dispatching = True
     try:
         await asyncio.to_thread(recover_stale_queue_executions, "dispatcher_stale_lease")
-        replan_overdue_posts()
+        await asyncio.to_thread(replan_overdue_posts)
         scheduler_cfg = get_scheduler_config()
-        queue_snapshot = await asyncio.to_thread(load_posting_queue)
+        queue_snapshot = await asyncio.to_thread(load_recent_queue)
         # Auto warming visits always come after every post that is due, and a
         # prepared account posts before another account starts preparing.
         due_executions = sorted(ordered_due_executions(queue_snapshot, time.time() * 1000),
@@ -1950,15 +1963,15 @@ async def dispatch_pending_queue():
         from backend.services import auto_warming
         # Phone comment follow-ups first: they finish posts that already went out.
         busy_profiles = {pid for pid, record in active_automation_tasks.items() if is_task_process_active(record)}
-        android_jobs.dispatch_comments(busy_profiles)
+        android_jobs.dispatch_comments(busy_profiles, await asyncio.to_thread(load_recent_queue))
         cooldown_retry_ms = None
         # Once a post could not start in this pass, no auto visit may take a slot.
         post_waiting = False
 
-        def make_room(post_match):
+        async def make_room(post_match):
             nonlocal post_waiting
             post_waiting = True
-            auto_warming.yield_for_post(load_posting_queue(), post_match["execution"])
+            await asyncio.to_thread(lambda: auto_warming.yield_for_post(load_recent_queue(), post_match["execution"]))
 
         for execution in due_executions:
             # A queue can contain many due profiles. Let browser results,
@@ -1966,7 +1979,7 @@ async def dispatch_pending_queue():
             await asyncio.sleep(0)
             exec_id = execution["execution_id"]
             # Read-only snapshot: parsing a multi-MB queue must not stall the event loop.
-            current_q = await asyncio.to_thread(load_posting_queue)
+            current_q = await asyncio.to_thread(load_recent_queue)
             match = find_queue_execution(current_q, exec_id)
             if not match or match["execution"].get("status") not in ("pending", "ready"):
                 continue
@@ -2012,7 +2025,7 @@ async def dispatch_pending_queue():
                 serial = phone.get("device_serial")
                 if android_jobs.phone_busy(serial) or serial in reservations.setdefault("phones", set()):
                     if not auto_visit:
-                        auto_warming.yield_phone_for_post(load_posting_queue(), serial)
+                        await asyncio.to_thread(lambda: auto_warming.yield_phone_for_post(load_recent_queue(), serial))
                     continue
                 if android_devices.phone_rooted(serial):
                     # No post or warming while ADB runs as root: it waits, unclaimed, until root is off.
@@ -2021,11 +2034,11 @@ async def dispatch_pending_queue():
                 if not can_acquire_scheduler_slot(current_q, active_in_memory_scheduler_leases(), phone_slot,
                                                   pid, scheduler_cfg)["allowed"]:
                     if not auto_visit:
-                        make_room(match)
+                        await make_room(match)
                     continue
                 if not _reserve_dispatch_slot(reservations, phone_slot, pid, scheduler_cfg):
                     if not auto_visit:
-                        make_room(match)
+                        await make_room(match)
                     continue
                 reservations["phones"].add(serial)
                 print(f"[Queue Dispatcher] Claiming phone slot for {exec_id} on profile {pid}...")
@@ -2041,7 +2054,7 @@ async def dispatch_pending_queue():
             container_running = await asyncio.to_thread(get_container_status, pid) == 'running'
             if not container_running and await asyncio.to_thread(count_running_profile_containers) >= scheduler_cfg["max_active_profile_containers"]:
                 if not auto_visit:
-                    make_room(match)
+                    await make_room(match)
                 continue
 
             slot_kind = "preparer" if (needs_prep or standalone_warming) else "publisher"
@@ -2051,12 +2064,12 @@ async def dispatch_pending_queue():
             )
             if not availability["allowed"]:
                 if not auto_visit:
-                    make_room(match)
+                    await make_room(match)
                 continue
 
             if not _reserve_dispatch_slot(reservations, slot_kind, pid, scheduler_cfg, workload=workload):
                 if not auto_visit:
-                    make_room(match)
+                    await make_room(match)
                 continue
 
             if not container_running:

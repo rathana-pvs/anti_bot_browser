@@ -9,6 +9,7 @@ import pytest
 from backend.services import automation_service as automation
 from backend.services.queue_scheduler import claim_execution_lease
 from backend.services.resource_service import RESOURCE_MODE_LIMITS
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 def setup_dispatch(monkeypatch, mode, container_status="running", admission=None):
@@ -28,7 +29,7 @@ def setup_dispatch(monkeypatch, mode, container_status="running", admission=None
                   {"type": "reel", "executions": [later]}],
     }]}
     monkeypatch.setattr(automation, "recover_stale_queue_executions", lambda *_: None)
-    monkeypatch.setattr(automation, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, automation, lambda: queue)
     monkeypatch.setattr(automation, "get_scheduler_config", lambda: config)
     monkeypatch.setattr(automation, "active_in_memory_scheduler_leases", lambda: [])
     monkeypatch.setattr(automation, "get_container_status", lambda _: container_status)
@@ -147,7 +148,7 @@ def test_iteration_delay_gates_dispatch_and_claim_for_each_profile(monkeypatch, 
     }]}
     config = {**RESOURCE_MODE_LIMITS["medium"], "lease_ttl_ms": 60000}
     monkeypatch.setattr(automation.time, "time", lambda: now)
-    monkeypatch.setattr(automation, "load_posting_queue", lambda: queue)
+    patch_queue_loads(monkeypatch, automation, lambda: queue)
     monkeypatch.setattr(automation, "recover_stale_queue_executions", lambda *_: None)
     monkeypatch.setattr(automation, "get_scheduler_config", lambda: config)
     monkeypatch.setattr(automation, "active_in_memory_scheduler_leases", lambda: [])

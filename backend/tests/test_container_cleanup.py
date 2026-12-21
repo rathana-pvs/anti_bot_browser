@@ -3,6 +3,7 @@ import asyncio
 from unittest.mock import AsyncMock
 import pytest
 from backend.services import automation_service as svc, container_lifecycle as life
+from backend.tests.queue_fakes import patch_queue_loads
 
 @pytest.fixture(autouse=True)
 def isolated_ownership(tmp_path, monkeypatch):
@@ -28,7 +29,7 @@ def test_stop_retries_transient_failures(monkeypatch):
     assert result['attempts'] == 3
 
 def mock_queue(monkeypatch):
-    monkeypatch.setattr(svc, 'load_posting_queue', lambda: {})
+    patch_queue_loads(monkeypatch, svc, lambda: {})
     monkeypatch.setattr(svc, 'find_queue_execution', lambda *args: {'execution': {'profile_id': 'profile-1'}})
 
 @pytest.mark.parametrize('failure', [RuntimeError('launch failed'), asyncio.CancelledError()])

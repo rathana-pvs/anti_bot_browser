@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -41,6 +42,10 @@ PROVIDER_LABEL = {"manual": "Manual", "webshare": "Webshare", "central": "Centra
 
 _lock = threading.RLock()
 _cache: dict = {"key": None, "sources": []}
+# Proxy lists ask for each proxy's source, so one request read the sources row
+# once per proxy, each on a new SQLite connection. Reads within this long reuse
+# the last one; this process's own writes clear it at once.
+DB_CACHE_SECONDS = 2.0
 
 
 class SourceError(ValueError):
@@ -74,10 +79,12 @@ def _read_json(path: Path) -> dict:
 
 def _write_json(path: Path, data: dict, private: bool = False) -> None:
     if database := database_for("accounts", path):
-        with database.transaction() as db:
-            db.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                       (path.stem, json.dumps(data)))
-            database.changed("proxies")
+        with _lock:
+            with database.transaction() as db:
+                db.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                           (path.stem, json.dumps(data)))
+                database.changed("proxies")
+            _cache["key"] = None
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -128,13 +135,17 @@ def _load() -> list[dict]:
     with _lock:
         path = _sources_file()
         if database_for("accounts", path):
+            key = _cache["key"]
+            if isinstance(key, tuple) and key[0] == "db" and time.monotonic() - key[1] < DB_CACHE_SECONDS:
+                return [dict(s) for s in _cache["sources"]]
             rows = _read_json(path).get("sources")
             if rows is None:
                 return _migrate()
             sources = [_clean(s) for s in rows if isinstance(s, dict) and s.get("id")]
             if not any(s["id"] == DEFAULT_ID for s in sources):
                 sources.insert(0, _clean({"id": DEFAULT_ID, "name": "My proxies"}))
-            return sources
+            _cache.update(key=("db", time.monotonic()), sources=sources)
+            return [dict(s) for s in sources]
         try:
             stat = path.stat()
             key = (str(path), stat.st_mtime_ns, stat.st_size)

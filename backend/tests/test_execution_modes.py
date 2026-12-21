@@ -11,6 +11,7 @@ from backend.services.queue_scheduler import (
     scheduler_snapshot,
 )
 from backend.tests.test_adaptive_resources import Clock, sample
+from backend.tests.queue_fakes import patch_queue_loads
 
 
 @pytest.mark.parametrize('legacy,total,publishers', [('low', 2, 1), ('medium', 4, 2), ('high', 6, 3)])
@@ -143,7 +144,7 @@ def test_dispatch_pass_reserves_post_and_live_caps_before_async_claims(monkeypat
         posts.append({'type': kind, 'executions': [execution]})
     queue = {'daily_batches': [{'batch_id': 'test', 'posts': posts}]}
     monkeypatch.setattr(service, 'recover_stale_queue_executions', lambda *_: None)
-    monkeypatch.setattr(service, 'load_posting_queue', lambda: queue)
+    patch_queue_loads(monkeypatch, service, lambda: queue)
     monkeypatch.setattr(service, 'ordered_due_executions', lambda *_: executions)
     monkeypatch.setattr(service, 'get_scheduler_config', lambda: config)
     monkeypatch.setattr(service, 'active_in_memory_scheduler_leases', lambda: [])

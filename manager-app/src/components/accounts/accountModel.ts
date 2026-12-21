@@ -22,6 +22,9 @@ export const PERIOD_OPTIONS: { value: ActivityPeriod; label: string; column: str
   { value: 7, label: '1 week', column: 'Last 7 days' },
   { value: 30, label: '1 month', column: 'Last 30 days' },
 ];
+/** Finished history the account views load: the longest period plus a day. The full
+ * history (months of runs) took the backend about a second to build on every refresh. */
+const ACCOUNT_HISTORY_DAYS = 31;
 
 /** Start of the window: midnight today, then back `days - 1` calendar days. */
 export function periodStart(days: ActivityPeriod) {
@@ -155,7 +158,8 @@ export function useQueueExecutions(active: boolean, intervalMs = 8000) {
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
-    const load = () => fetchQueue().then(data => { if (!cancelled) setExecutions(data.executions); }).catch(() => undefined);
+    // A month and a day covers the longest activity period; every open item is always included.
+    const load = () => fetchQueue(ACCOUNT_HISTORY_DAYS).then(data => { if (!cancelled) setExecutions(data.executions); }).catch(() => undefined);
     load();
     const stream = watchDatabase(['queue'], ['queue'], load);
     const stop = setVisibleInterval(() => { if (!stream.live()) void load(); }, intervalMs);
