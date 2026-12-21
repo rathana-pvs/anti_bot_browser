@@ -104,6 +104,11 @@ def _private_dir(path: Path) -> Path:
 
 
 def _connect() -> sqlite3.Connection:
+    from backend.stores.library_connection import connect_library
+
+    unified = connect_library("phone_library", LIBRARY_DIR / "library.sqlite3", "phone_library")
+    if unified is not None:
+        return unified
     path = _private_dir(LIBRARY_DIR) / "library.sqlite3"
     path.touch(mode=0o600, exist_ok=True)
     path.chmod(0o600)

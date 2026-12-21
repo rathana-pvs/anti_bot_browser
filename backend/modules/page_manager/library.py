@@ -69,6 +69,11 @@ class PageError(ValueError):
 
 
 def _connect() -> sqlite3.Connection:
+    from backend.stores.library_connection import connect_library
+
+    unified = connect_library("page_library", Path(LIBRARY_DIR) / "pages.sqlite3", "page_library")
+    if unified is not None:
+        return unified
     LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(Path(LIBRARY_DIR) / "pages.sqlite3", timeout=30)
     db.row_factory = sqlite3.Row

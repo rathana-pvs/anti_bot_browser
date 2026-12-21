@@ -25,6 +25,7 @@ RUNNING, LINKED, FAILED, ATTENTION = "running", "linked", "failed", "needs_atten
 WATCH_SECONDS = 15
 _watcher: threading.Thread | None = None
 _watch_lock = threading.Lock()
+_watch_stop = threading.Event()
 
 
 def _phone_manager():
@@ -145,10 +146,10 @@ def watch() -> None:
     with _watch_lock:
         if _watcher is not None and _watcher.is_alive():
             return
+        _watch_stop.clear()
 
         def run() -> None:
-            while True:
-                time.sleep(WATCH_SECONDS)
+            while not _watch_stop.wait(WATCH_SECONDS):
                 try:
                     settle()
                     if not library.restores(state=RUNNING):
@@ -166,6 +167,14 @@ def watch_if_running() -> None:
             watch()
     except Exception as error:
         print(f"[Page Manager] Could not check for running restores: {error}")
+
+
+def stop_watching() -> None:
+    with _watch_lock:
+        watcher = _watcher
+        _watch_stop.set()
+    if watcher is not None:
+        watcher.join()
 
 
 def settle() -> list[dict[str, Any]]:
