@@ -29,6 +29,7 @@ if [ ! -x "$BUILD_PYTHON" ]; then BUILD_PYTHON="python3"; fi
   --exclude-module easyocr \
   --exclude-module scipy \
   --exclude-module pytest \
+  --add-data "${ROOT_DIR}/backend/db/schema:backend/db/schema" \
   --add-data "${ROOT_DIR}/automation/brains:automation/brains" \
   --add-data "${ROOT_DIR}/automation/templates:automation/templates" \
   --add-data "${ROOT_DIR}/backend/services/reel_creator/fonts:backend/services/reel_creator/fonts" \

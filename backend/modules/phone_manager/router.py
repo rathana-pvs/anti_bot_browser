@@ -116,8 +116,14 @@ def list_reservations() -> list[dict]:
 def clear_interrupted_reservation(serial: str) -> dict:
     """Frees a phone whose maintenance was interrupted, after someone has checked the phone."""
     try:
-        record = phone_reservations.clear_interrupted(android_devices.canonical_serial(serial))
-    except phone_reservations.ReservationError as exc:
+        serial = android_devices.canonical_serial(serial)
+        reservation = phone_reservations.holder(serial)
+        if reservation and reservation["state"] == phone_reservations.INTERRUPTED and reservation["holder"].startswith("proxy_move:"):
+            from backend.services.android_ownership import review_proxy_move
+
+            review_proxy_move(serial, reservation["holder"])
+        record = phone_reservations.clear_interrupted(serial)
+    except (phone_reservations.ReservationError, AdbError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _public(record)
 

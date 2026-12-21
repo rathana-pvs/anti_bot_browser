@@ -15,7 +15,6 @@ One proxy per Webshare replacement, so the old→new pair is never ambiguous.
 """
 from __future__ import annotations
 
-import json
 import threading
 import time
 import uuid
@@ -24,6 +23,9 @@ from datetime import datetime, timezone
 import httpx
 
 from backend.services import proxy_service, proxy_sources
+from backend.db.runtime import database_for
+from backend.stores import accounts as account_store
+from backend.stores import proxy_operations
 
 API_BASE = "https://proxy.webshare.io/api"
 REQUEST_TIMEOUT = 20
@@ -185,7 +187,7 @@ def _surface(profile_id: str) -> str | None:
     from backend.config import PROFILES_DIR
     from backend.services.android_devices import ANDROID_RUNTIME
     try:
-        config = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read(PROFILES_DIR / profile_id)
     except (OSError, ValueError):
         return None
     return "phone" if (config.get("runtime") or {}).get("kind") == ANDROID_RUNTIME else "pc"
@@ -277,6 +279,8 @@ def replace_one(proxy_id: str, sleep=time.sleep) -> dict:
         raise WebshareError(f"Already replaced by {old.get('replaced_by_address') or 'another proxy'}.")
     key = key_for(old)
     ip = old["host"]
+    if database := database_for("accounts", proxy_service.PROXY_POOL_FILE):
+        return _replace_durably(database, old, key, sleep)
     found = find_webshare_proxy(ip, key)
     if not found:
         # Webshare may have swapped it already; then only the pool is behind, and is caught up.
@@ -293,7 +297,61 @@ def replace_one(proxy_id: str, sleep=time.sleep) -> dict:
             "country_code": found.get("country_code")}
 
 
-def _adopt(old: dict, new_ip: str, new_port: int, fresh: dict, found: dict) -> dict:
+def _replace_durably(database, old, key, sleep):
+    proxy_id, ip = old["id"], old["host"]
+    kind = "webshare_replace"
+    intent = {"proxy_id": proxy_id, "host": ip, "port": old.get("port"), "source_id": old.get("source_id")}
+    state, receipt = proxy_operations.load(database, kind, proxy_id)
+    if state == "settled":
+        return receipt["result"]
+    if state != "external_done":
+        replacement_id = receipt.get("replacement_id")
+        if replacement_id is None:
+            found = None if state else find_webshare_proxy(ip, key)
+            earlier = None if found else already_replaced(ip, old.get("port"), key)
+            if earlier:
+                new_ip, new_port, fresh = earlier
+                receipt = {"new_ip": new_ip, "new_port": new_port, "fresh": _replacement_details(fresh),
+                           "already_replaced": True}
+            else:
+                if state:
+                    raise WebshareError("The previous replacement has no confirmed outcome. Check Webshare before retrying.")
+                if not found:
+                    raise WebshareError(f"{ip} isn't one of your Webshare proxies.")
+                if not proxy_operations.record(database, kind, proxy_id, "external_running", intent, start=True):
+                    raise WebshareError("A replacement is already tracked for this proxy.")
+                try:
+                    replacement_id = int(_replace(ip, found.get("country_code"), key)["id"])
+                except BaseException:
+                    proxy_operations.record(database, kind, proxy_id, "needs_review", intent)
+                    raise
+                receipt = {"replacement_id": replacement_id, **_replacement_details(found)}
+                proxy_operations.record(database, kind, proxy_id, "external_running", intent, receipt)
+        if replacement_id is not None:
+            _wait_for(replacement_id, key, sleep=sleep)
+            new_ip, new_port = _replaced_with(replacement_id, ip, key)
+            fresh = _replacement_details(find_webshare_proxy(new_ip, key) or {})
+            fresh = {key: fresh.get(key) or receipt.get(key) for key in ("username", "password", "country_code")}
+            receipt.update(new_ip=new_ip, new_port=new_port, fresh=fresh)
+        proxy_operations.record(database, kind, proxy_id, "external_done", intent, receipt)
+    with proxy_service._proxy_assignment_lock, database.transaction():
+        state, current = proxy_operations.load(database, kind, proxy_id)
+        if state == "settled":
+            return current["result"]
+        result = _adopt(old, receipt["new_ip"], receipt["new_port"], receipt["fresh"], {}, refresh=False)
+        result["country_code"] = receipt.get("country_code") or receipt["fresh"].get("country_code")
+        if receipt.get("already_replaced"):
+            result["already_replaced"] = True
+        proxy_operations.record(database, kind, proxy_id, "settled", intent, {"result": result})
+    proxy_service.refresh_proxy_statuses([result["new_id"]])
+    return result
+
+
+def _replacement_details(proxy):
+    return {key: proxy[key] for key in ("username", "password", "country_code") if proxy.get(key)}
+
+
+def _adopt(old: dict, new_ip: str, new_port: int, fresh: dict, found: dict, *, refresh=True) -> dict:
     """Adds the new proxy to the pool as Available; the old one keeps its accounts, marked replaced."""
     proxy_id, ip = old["id"], old["host"]
     username = fresh.get("username") or found.get("username") or old.get("username") or ""
@@ -308,7 +366,8 @@ def _adopt(old: dict, new_ip: str, new_port: int, fresh: dict, found: dict) -> d
     new_id = new_entry["id"]
     proxy_service.update_proxy_metadata([new_id], type=old.get("type") or "socks5",
                                         replaced_from=f"{ip}:{old.get('port')}")
-    proxy_service.refresh_proxy_statuses([new_id])
+    if refresh:
+        proxy_service.refresh_proxy_statuses([new_id])
 
     new_address = f"{new_ip}:{new_port}"
     accounts = proxy_service.holders(old)

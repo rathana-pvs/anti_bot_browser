@@ -11,6 +11,8 @@ import uuid
 import psutil
 
 from backend.config import DATA_DIR, MANAGER_INSTANCE_ID
+from backend.db.runtime import database_for
+from backend.stores import sql_ownership
 
 OWNERS_FILE = DATA_DIR / 'container_owners.json'
 LOCK_FILE = DATA_DIR / 'container_owners.lock'
@@ -24,6 +26,10 @@ UPDATE_MAINTENANCE = False
 
 @contextmanager
 def _locked():
+    if database := database_for("accounts", OWNERS_FILE):
+        with database.transaction(), _LOCAL_LOCK:
+            yield
+        return
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     with _LOCAL_LOCK, LOCK_FILE.open('a+b') as stream:
         if os.name == 'nt':
@@ -47,12 +53,17 @@ def _locked():
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 def _read():
+    if database := database_for("accounts", OWNERS_FILE):
+        return sql_ownership.load(database)
     if not OWNERS_FILE.exists():
         return {}
     with OWNERS_FILE.open() as stream:
         return json.load(stream)  # Fail closed on corrupt ownership data.
 
 def _write(owners):
+    if database := database_for("accounts", OWNERS_FILE):
+        sql_ownership.save(database, owners)
+        return
     OWNERS_FILE.parent.mkdir(parents=True, exist_ok=True)
     fd, path = tempfile.mkstemp(dir=OWNERS_FILE.parent, prefix='.container-owners-')
     try:

@@ -6,7 +6,6 @@ command runs against one explicit serial; nothing here talks to "the" device.
 from __future__ import annotations
 
 import base64
-import json
 import os
 import re
 import shlex
@@ -454,14 +453,9 @@ def wifi_endpoint_serial(endpoint: str) -> str | None:
 
 
 def canonical_serial(serial: str) -> str:
-    """Resolve remembered transport aliases without changing account files."""
-    from backend.config import DATA_DIR
-    try:
-        devices = json.loads((DATA_DIR / "android_devices.json").read_text())["devices"]
-        return next((key for key, value in devices.items()
-                     if serial == key or serial in value.get("aliases", [])), serial)
-    except (OSError, ValueError, KeyError, TypeError):
-        return serial
+    """Resolve remembered transport aliases through the device store (database or legacy file)."""
+    from backend.services import android_devices  # imports this module, so import late
+    return android_devices.canonical_serial(serial)
 
 
 def _describe(args: list[str], limit: int = 160) -> str:

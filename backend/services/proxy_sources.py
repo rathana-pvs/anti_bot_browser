@@ -28,6 +28,7 @@ import uuid
 from pathlib import Path
 
 from backend.config import DATA_DIR
+from backend.db.runtime import database_for
 
 DEFAULT_ID = "default"
 PROVIDERS = ("manual", "webshare", "central")
@@ -60,6 +61,10 @@ def _keys_file() -> Path:
 
 
 def _read_json(path: Path) -> dict:
+    if database := database_for("accounts", path):
+        with database.read() as db:
+            row = db.execute("SELECT value FROM settings WHERE key=?", (path.stem,)).fetchone()
+            return json.loads(row[0]) if row else {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -68,6 +73,12 @@ def _read_json(path: Path) -> dict:
 
 
 def _write_json(path: Path, data: dict, private: bool = False) -> None:
+    if database := database_for("accounts", path):
+        with database.transaction() as db:
+            db.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (path.stem, json.dumps(data)))
+            database.changed("proxies")
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     if private:
@@ -116,6 +127,14 @@ def _migrate() -> list[dict]:
 def _load() -> list[dict]:
     with _lock:
         path = _sources_file()
+        if database_for("accounts", path):
+            rows = _read_json(path).get("sources")
+            if rows is None:
+                return _migrate()
+            sources = [_clean(s) for s in rows if isinstance(s, dict) and s.get("id")]
+            if not any(s["id"] == DEFAULT_ID for s in sources):
+                sources.insert(0, _clean({"id": DEFAULT_ID, "name": "My proxies"}))
+            return sources
         try:
             stat = path.stat()
             key = (str(path), stat.st_mtime_ns, stat.st_size)
@@ -146,7 +165,7 @@ def _set_key(source_id: str, key: str | None) -> None:
     keys = {k: v for k, v in _read_json(_keys_file()).items() if k != source_id}
     if key:
         keys[source_id] = key
-    if keys:
+    if keys or database_for("accounts", _keys_file()):
         _write_json(_keys_file(), keys, private=True)
     else:
         _keys_file().unlink(missing_ok=True)

@@ -19,12 +19,15 @@ from __future__ import annotations
 
 import secrets
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 import psutil
 
 from backend.config import DATA_DIR
+from backend.db.runtime import database_for
+from backend.stores import sql_phone_work
 from backend.services.profile_service import atomic_write_json
 
 RESERVATIONS_FILE = DATA_DIR / "phone_reservations.json"
@@ -38,6 +41,23 @@ INTERRUPTED = "interrupted"
 
 _lock = threading.RLock()
 _records: dict[str, dict[str, Any]] | None = None
+_sql = threading.local()
+
+
+@contextmanager
+def _locked():
+    database = database_for("accounts", RESERVATIONS_FILE)
+    if database is None:
+        with _lock:
+            yield
+        return
+    with database.transaction(), _lock:
+        _sql.records = sql_phone_work.reservations(database)
+        try:
+            yield
+        finally:
+            del _sql.records
+
 _resolve: Callable[[str], str] = lambda serial: serial
 
 
@@ -57,6 +77,8 @@ def _now() -> str:
 
 def _load() -> dict[str, dict[str, Any]]:
     global _records
+    if hasattr(_sql, "records"):
+        return _sql.records
     if _records is None:
         import json
         try:
@@ -70,6 +92,9 @@ def _load() -> dict[str, dict[str, Any]]:
 
 
 def _save() -> None:
+    if database := database_for("accounts", RESERVATIONS_FILE):
+        sql_phone_work.save_reservations(database, _load())
+        return
     atomic_write_json(RESERVATIONS_FILE, {"version": 1, "reservations": list(_load().values())})
 
 
@@ -124,7 +149,7 @@ def acquire(serial: str, holder: str, *, profile_id: str | None = None, recovery
     (False, the reservation that holds it now), so a caller can say who has the phone."""
     if recovery not in (AUTO, REVIEW):
         raise ValueError(f"Unknown recovery mode: {recovery}")
-    with _lock:
+    with _locked():
         _, current = _find(serial)
         if current is not None:
             return False, dict(current)
@@ -141,7 +166,7 @@ def release(serial: str, holder: str | None = None, *, include_interrupted: bool
     cleanup never frees a phone someone else has since reserved. An interrupted reservation is
     released only through `clear_interrupted`, or by its own holder with `include_interrupted`
     once that holder has established the work ended cleanly."""
-    with _lock:
+    with _locked():
         key, record = _find(serial)
         if record is None or (holder is not None and record["holder"] != holder):
             return False
@@ -154,7 +179,7 @@ def release(serial: str, holder: str | None = None, *, include_interrupted: bool
 
 def attach_process(serial: str, holder: str, pid: int) -> None:
     """Records the process doing the work, so a restart can tell whether it is still running."""
-    with _lock:
+    with _locked():
         _, record = _find(serial)
         if record is None or record["holder"] != holder:
             return
@@ -169,7 +194,7 @@ def attach_process(serial: str, holder: str, pid: int) -> None:
 def interrupt(serial: str, holder: str) -> bool:
     """Marks the holder's reservation interrupted: the work stopped without a clean outcome, so the
     phone stays held until someone checks it and clears it."""
-    with _lock:
+    with _locked():
         _, record = _find(serial)
         if record is None or record["holder"] != holder:
             return False
@@ -185,13 +210,13 @@ def process_alive(pid: Any, started: Any) -> bool:
 
 def holder(serial: str) -> dict[str, Any] | None:
     """The reservation holding the phone, or None."""
-    with _lock:
+    with _locked():
         _, record = _find(serial)
         return dict(record) if record else None
 
 
 def reservations() -> list[dict[str, Any]]:
-    with _lock:
+    with _locked():
         return [dict(record) for key in list(_load()) if (record := _settle(key)) is not None]
 
 
@@ -202,7 +227,7 @@ def reconcile() -> list[dict[str, Any]]:
 
 def clear_interrupted(serial: str) -> dict[str, Any]:
     """Frees a phone whose maintenance was interrupted, once someone has checked it."""
-    with _lock:
+    with _locked():
         key, record = _find(serial)
         if record is None or record.get("state") != INTERRUPTED:
             raise ReservationError("This phone has no interrupted reservation to clear.")

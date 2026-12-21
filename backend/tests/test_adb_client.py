@@ -233,3 +233,12 @@ def test_foreground_clipboard_gives_the_user_on_screen_and_its_text():
     with pytest.raises(ValueError):
         adb_client.parse_foreground_clipboard(_clip_reply("hello"))
     assert 'service call clipboard 4 s16 com.android.shell i32 -1 i32 "$u" i32 0' in adb_client.FOREGROUND_CLIPBOARD_COMMAND
+
+
+def test_canonical_serial_resolves_aliases_through_device_store(monkeypatch):
+    from backend.services import android_devices
+
+    monkeypatch.setattr(android_devices, "load_store", lambda: {"devices": {
+        "R58M12345ABC": {"serial": "R58M12345ABC", "aliases": ["R58M12345ABC", "192.168.1.40:5555"]}}})
+    assert adb_client.canonical_serial("192.168.1.40:5555") == "R58M12345ABC"
+    assert adb_client.canonical_serial("unknown") == "unknown"

@@ -158,12 +158,20 @@ def _launch(job_id: str, operation: str, target: dict, title: str, spawn, prepar
     phone is reserved and before the worker starts (a restore copies its source archive)."""
     phone = target["phone"]
     holder = _holder(job_id, operation)
-    acquired, current = android_devices.hold_for_maintenance(phone, holder, attempt_id=job_id)
+    from backend.db.runtime import database_for, transaction_for
+    database = database_for("accounts", maintenance_jobs.JOBS_FILE)
+
+    def record_intent():
+        return maintenance_jobs.create(MODULE, operation, target, title, job_id=job_id)
+
+    options = {"on_acquired": record_intent} if database else {}
+    acquired, current = android_devices.hold_for_maintenance(phone, holder, attempt_id=job_id, **options)
     if not acquired:
         raise PhoneBusy(_busy_reason(current))
     proc = None
     try:
-        job = maintenance_jobs.create(MODULE, operation, target, title, job_id=job_id)
+        if not database:
+            record_intent()
         staging = library.staging_dir(job_id)
         if prepare:
             prepare(staging)
@@ -171,9 +179,10 @@ def _launch(job_id: str, operation: str, target: dict, title: str, spawn, prepar
         # The worker waits on stdin. EOF before this authorization means it exits
         # without touching the phone, even if the backend died just after spawn.
         started = psutil.Process(proc.pid).create_time()
-        maintenance_jobs.update(job_id, worker_pid=proc.pid, worker_started=started,
-                                started_at=maintenance_jobs.now(), stage="started")
-        android_devices.attach_job_process(phone, holder, proc.pid)
+        with transaction_for("accounts", maintenance_jobs.JOBS_FILE):
+            maintenance_jobs.update(job_id, worker_pid=proc.pid, worker_started=started,
+                                    started_at=maintenance_jobs.now(), stage="started")
+            android_devices.attach_job_process(phone, holder, proc.pid)
         _reply(proc, "start")
     except Exception as exc:
         if proc is not None:

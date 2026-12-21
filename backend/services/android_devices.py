@@ -26,6 +26,8 @@ from backend.services.profile_service import (
     DEFAULT_RESOURCE_LIMITS, PROFILE_SCHEMA_VERSION, allocate_profile_identity, atomic_write_json,
     compatibility_fingerprint, creation_lock, resolve_requested_environment, utc_now, validate_timezone,
 )
+from backend.stores import accounts as account_store, sql_devices
+from backend.db.runtime import database_for, transaction_for
 
 DEVICES_FILE = DATA_DIR / "android_devices.json"
 ANDROID_RUNTIME = "android_user"
@@ -48,6 +50,8 @@ def _client() -> AdbClient:
 
 
 def load_store() -> dict[str, Any]:
+    if database := database_for("accounts", DEVICES_FILE):
+        return sql_devices.load(database)
     try:
         data = json.loads(DEVICES_FILE.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("devices"), dict):
@@ -63,12 +67,15 @@ def canonical_serial(serial: str) -> str:
 
 
 def _save_store(store: dict[str, Any]) -> None:
+    if database := database_for("accounts", DEVICES_FILE):
+        sql_devices.save(database, store["devices"])
+        return
     atomic_write_json(DEVICES_FILE, store)
 
 
 def read_profile_runtime(profile_id: str, root: Path | None = None) -> dict | None:
     try:
-        config = json.loads(((root or PROFILES_DIR) / profile_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read((root or PROFILES_DIR) / profile_id)
     except (OSError, ValueError):
         return None
     runtime = config.get("runtime")
@@ -107,7 +114,7 @@ def identity_owner(uid: str, except_profile: str | None = None) -> dict | None:
         if folder.name == except_profile:
             continue
         try:
-            config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+            config = account_store.read(folder)
         except (OSError, ValueError):
             continue
         if (config.get("account") or {}).get("facebook_uid") == uid and not detached_reason(config.get("runtime")):
@@ -131,7 +138,7 @@ class IdentityTaken(ValueError):
 def _owner_device(owner_id: str) -> str | None:
     """The phone an account lives on, or None for a PC account."""
     try:
-        config = json.loads((PROFILES_DIR / owner_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read(PROFILES_DIR / owner_id)
     except (OSError, ValueError):
         return None
     runtime = config.get("runtime") or {}
@@ -150,17 +157,17 @@ def matches_user(runtime: dict, phone: str, user_id: int, user_serial: int | Non
 
 
 def _update_account(profile_id: str, change, *, binding: tuple[str, int, int] | None = None) -> bool:
-    path = PROFILES_DIR / profile_id / "config.json"
+    profile_dir = PROFILES_DIR / profile_id
     with creation_lock():
         try:
-            config = json.loads(path.read_text(encoding="utf-8"))
+            config = account_store.read(profile_dir)
         except (OSError, ValueError):
             return False
         if binding is not None and not matches_user(config.get("runtime") or {}, *binding):
             return False
         if change(config) is False:
             return False
-        atomic_write_json(path, config)
+        account_store.write(profile_dir, config)
     return True
 
 
@@ -244,10 +251,10 @@ def detach_from_user(profile_id: str, reason: str, *, binding: tuple[str, int, i
     identity, so it no longer has a phone user: it is unlinked (the user it had is kept in
     `runtime.detached`) and put on hold. Nothing is deleted. False if it was not linked."""
     from backend.services import account_hold
-    path = PROFILES_DIR / profile_id / "config.json"
+    profile_dir = PROFILES_DIR / profile_id
     with creation_lock():
         try:
-            config = json.loads(path.read_text(encoding="utf-8"))
+            config = account_store.read(profile_dir)
         except (OSError, ValueError):
             return False
         runtime = config.get("runtime") or {}
@@ -263,7 +270,7 @@ def detach_from_user(profile_id: str, reason: str, *, binding: tuple[str, int, i
         runtime["android_user_serial"] = None
         config["runtime"] = runtime
         account_hold.hold(config, "Android user restored over with another identity", now)
-        atomic_write_json(path, config)
+        account_store.write(profile_dir, config)
     return True
 
 
@@ -276,12 +283,13 @@ def remove_detached_account(profile_id: str) -> bool:
     path = PROFILES_DIR / profile_id
     with creation_lock():
         try:
-            config = json.loads((path / "config.json").read_text(encoding="utf-8"))
+            config = account_store.read(path)
         except (OSError, ValueError):
             return False
         if not detached_reason(config.get("runtime")):
             return False
         proxy_service.release_proxy(profile_id)
+        account_store.remove(path)
         shutil.rmtree(path, ignore_errors=True)
     return not path.exists()
 
@@ -302,26 +310,23 @@ def linked_profiles(root: Path | None = None) -> list[dict]:
     linked = []
     if not root.exists():
         return linked
-    for entry in root.iterdir():
-        config_path = entry / "config.json"
-        if not entry.is_dir() or not config_path.exists():
-            continue
-        try:
-            config = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+    aliases = {alias: key for key, device in load_store()["devices"].items()
+               for alias in (key, *device.get("aliases", []))}
+    for entry, config in account_store.inventory(root):
         runtime = config.get("runtime") or {}
         if runtime.get("kind") == ANDROID_RUNTIME:
-            runtime = {**runtime, "device_serial": canonical_serial(runtime.get("device_serial"))}
+            serial = runtime.get("device_serial")
+            runtime = {**runtime, "device_serial": aliases.get(serial, serial)}
             linked.append({"profile_id": config.get("id") or entry.name, "name": config.get("name") or entry.name,
                            "runtime": runtime})
     return linked
 
 
 def _profile_for(links: list[dict], serial: str, user_id: int, user_serial: int | None) -> dict | None:
+    serial = canonical_serial(serial)
     for link in links:
         runtime = link["runtime"]
-        if runtime.get("device_serial") != canonical_serial(serial) or runtime.get("android_user_id") != user_id:
+        if runtime.get("device_serial") != serial or runtime.get("android_user_id") != user_id:
             continue
         stored_serial = runtime.get("android_user_serial")
         # A recreated Android user can reuse an id; it must not inherit the old profile.
@@ -657,7 +662,7 @@ def _stale_agent_label(serial: str, user: dict, identity: dict | None) -> str | 
     if not isinstance(profile_id, str) or not profile_id or "/" in profile_id or "\\" in profile_id or profile_id.startswith("."):
         return None
     try:
-        config = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read(PROFILES_DIR / profile_id)
     except (OSError, ValueError):
         return None  # set up by another PC: nothing here says it is stale
     if not isinstance(config, dict):
@@ -706,7 +711,7 @@ def _account_of(profile_id: str | None) -> dict:
     if not profile_id or "/" in profile_id or "\\" in profile_id or profile_id.startswith("."):
         return {}
     try:
-        config = json.loads((PROFILES_DIR / profile_id / "config.json").read_text(encoding="utf-8"))
+        config = account_store.read(PROFILES_DIR / profile_id)
     except (OSError, ValueError):
         return {}
     account = config.get("account") if isinstance(config, dict) else None
@@ -842,7 +847,7 @@ def account_timezones(serial: str) -> list[dict]:
         if link["runtime"].get("device_serial") != serial:
             continue
         try:
-            config = json.loads((PROFILES_DIR / link["profile_id"] / "config.json").read_text(encoding="utf-8"))
+            config = account_store.read(PROFILES_DIR / link["profile_id"])
         except (OSError, ValueError):
             continue
         proxy = pool.get((config.get("network") or {}).get("proxy_id"))
@@ -952,14 +957,17 @@ def hold_for_job(serial: str, holder: str, profile_id: str | None = None) -> boo
         return acquired
 
 
-def hold_for_maintenance(serial: str, holder: str, attempt_id: str | None = None) -> tuple[bool, dict]:
+def hold_for_maintenance(serial: str, holder: str, attempt_id: str | None = None, *, on_acquired=None) -> tuple[bool, dict]:
     """Reserves the phone for a maintenance operation. Unlike a queued job's hold, an interrupted
     one keeps the phone until someone checks it. Returns (acquired, the reservation holding it)."""
     serial = canonical_serial(serial)
-    with _store_lock:
+    with _store_lock, transaction_for("accounts", phone_reservations.RESERVATIONS_FILE):
         if _switching(serial):
             return False, {"holder": "switching", "phone": serial}
-        return phone_reservations.acquire(serial, holder, recovery=phone_reservations.REVIEW, attempt_id=attempt_id)
+        acquired, record = phone_reservations.acquire(serial, holder, recovery=phone_reservations.REVIEW, attempt_id=attempt_id)
+        if acquired and on_acquired is not None:
+            on_acquired()
+        return acquired, record
 
 
 def release_job(serial: str, holder: str | None = None) -> None:
@@ -1457,7 +1465,7 @@ def import_user(serial: str, user_id: int, name: str = "", group: str = "", prox
             if stand_in:
                 profile.setdefault("account", {})[NAME_FROM_FACEBOOK] = True
             profile_dir.mkdir(parents=True, exist_ok=False)
-            atomic_write_json(profile_dir / "config.json", profile)
+            account_store.write(profile_dir, profile)
         except Exception:
             if proxy:
                 proxy_service.release_proxy(profile_id)

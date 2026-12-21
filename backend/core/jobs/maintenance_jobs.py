@@ -17,10 +17,13 @@ from __future__ import annotations
 import json
 import secrets
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
 from backend.config import DATA_DIR
+from backend.db.runtime import database_for
+from backend.stores import sql_phone_work
 from backend.services.profile_service import atomic_write_json
 
 JOBS_FILE = DATA_DIR / "maintenance_jobs.json"
@@ -36,6 +39,23 @@ FINISHED = (SUCCEEDED, FAILED, INTERRUPTED)
 
 _lock = threading.RLock()
 _jobs: dict[str, dict[str, Any]] | None = None
+_sql = threading.local()
+
+
+@contextmanager
+def _locked():
+    database = database_for("accounts", JOBS_FILE)
+    if database is None:
+        with _lock:
+            yield
+        return
+    with database.transaction(), _lock:
+        _sql.records = sql_phone_work.jobs(database)
+        try:
+            yield
+        finally:
+            del _sql.records
+
 
 
 def now() -> str:
@@ -54,6 +74,8 @@ def _short(text: Any) -> str | None:
 
 def _load() -> dict[str, dict[str, Any]]:
     global _jobs
+    if hasattr(_sql, "records"):
+        return _sql.records
     if _jobs is None:
         try:
             data = json.loads(JOBS_FILE.read_text(encoding="utf-8"))
@@ -69,6 +91,9 @@ def _save() -> None:
                       key=lambda job: job.get("ended_at") or "", reverse=True)
     for job in finished[KEEP_FINISHED:]:
         del jobs[job["id"]]
+    if database := database_for("accounts", JOBS_FILE):
+        sql_phone_work.save_jobs(database, jobs)
+        return
     atomic_write_json(JOBS_FILE, {"version": 1, "jobs": list(jobs.values())})
 
 
@@ -78,7 +103,7 @@ def new_id() -> str:
 
 def create(module: str, operation: str, target: dict[str, Any], title: str, job_id: str | None = None) -> dict[str, Any]:
     """Records an accepted job before any work starts."""
-    with _lock:
+    with _locked():
         job = {"id": job_id or new_id(), "attempt_id": secrets.token_hex(8), "module": module,
                "operation": operation, "target": target, "title": _short(title), "state": RUNNING,
                "stage": "accepted", "messages": [], "created_at": _now(), "started_at": None,
@@ -89,7 +114,7 @@ def create(module: str, operation: str, target: dict[str, Any], title: str, job_
 
 
 def update(job_id: str, **fields: Any) -> dict[str, Any] | None:
-    with _lock:
+    with _locked():
         job = _load().get(job_id)
         if job is None:
             return None
@@ -101,7 +126,7 @@ def update(job_id: str, **fields: Any) -> dict[str, Any] | None:
 
 
 def progress(job_id: str, stage: str, message: str | None = None) -> None:
-    with _lock:
+    with _locked():
         job = _load().get(job_id)
         if job is None or job["state"] != RUNNING:
             return
@@ -118,14 +143,14 @@ def finish(job_id: str, state: str, *, error: str | None = None, result: dict[st
 
 
 def get(job_id: str) -> dict[str, Any] | None:
-    with _lock:
+    with _locked():
         job = _load().get(job_id)
         return dict(job) if job else None
 
 
 def jobs(limit: int = 50, *, module: str | None = None, operation: str | None = None) -> list[dict[str, Any]]:
     """Newest first: running jobs, then the most recently finished."""
-    with _lock:
+    with _locked():
         values = [job for job in _load().values()
                   if (module is None or job["module"] == module) and (operation is None or job["operation"] == operation)]
         active = sorted((job for job in values if job["state"] == RUNNING), key=lambda job: job["created_at"], reverse=True)
@@ -135,7 +160,7 @@ def jobs(limit: int = 50, *, module: str | None = None, operation: str | None = 
 
 
 def running() -> list[dict[str, Any]]:
-    with _lock:
+    with _locked():
         return [dict(job) for job in _load().values() if job["state"] == RUNNING]
 
 

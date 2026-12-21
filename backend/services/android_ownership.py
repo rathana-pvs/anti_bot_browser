@@ -20,11 +20,15 @@ from datetime import datetime, timezone
 from typing import Any
 
 from backend.config import DATA_DIR, PROFILES_DIR
+from backend.db import settings as settings_store
+from backend.db.runtime import database_for
 from backend.services import account_activity, account_hold, android_devices, android_network, proxy_service, proxy_sources
 from backend.services.adb_client import AdbClient, AdbError
 from backend.services.android_devices import CONTROL_USER_ID, DeviceNotFound, _client
 from backend.services.android_network import AGENT_PACKAGE, STATUS_TIMEOUT_S, AgentRefused, agent_call
 from backend.services.profile_service import atomic_write_json, utc_now
+from backend.stores import accounts as account_store
+from backend.stores import proxy_operations, sql_proxies
 
 IDENTITY_FILE = DATA_DIR / "pc_identity.json"
 PHONE_FILE = "/data/local/tmp/isolatedbrowser/phone.json"
@@ -41,14 +45,12 @@ class WrongPin(ValueError):
 def pc_identity() -> dict:
     """This install's stable ID and a readable name, written to phones this PC manages."""
     with _identity_lock:
-        try:
-            identity = json.loads(IDENTITY_FILE.read_text(encoding="utf-8"))
-            if isinstance(identity, dict) and identity.get("id"):
-                return identity
-        except (OSError, ValueError):
-            pass
+        identity = settings_store.read(IDENTITY_FILE)
+        if identity and identity.get("id"):
+            return identity
         identity = {"id": uuid.uuid4().hex, "name": socket.gethostname() or "This PC"}
-        atomic_write_json(IDENTITY_FILE, identity)
+        if not settings_store.write(IDENTITY_FILE, identity):
+            atomic_write_json(IDENTITY_FILE, identity)
         return identity
 
 
@@ -189,17 +191,17 @@ def try_sync_details(profile_id: str) -> bool:
 
 def _mark_details_pending(profile_id: str, pending: bool) -> None:
     """Never raises: it runs while a job opens the account, and a folder must not stop a job."""
-    path = PROFILES_DIR / profile_id / "config.json"
+    profile_dir = PROFILES_DIR / profile_id
     with android_network._write_lock:
         try:
-            config = json.loads(path.read_text(encoding="utf-8"))
+            config = account_store.read(profile_dir)
             if bool(config.get(DETAILS_PENDING)) == pending:
                 return
             if pending:
                 config[DETAILS_PENDING] = True
             else:
                 config.pop(DETAILS_PENDING, None)
-            atomic_write_json(path, config)
+            account_store.write(profile_dir, config)
         except (OSError, ValueError):
             pass  # the account was deleted meanwhile, or the disk refused: the next rename or open tries again
 
@@ -234,12 +236,12 @@ def _on_screen(config: dict) -> bool:
         return False
 
 
-def _link_proxy(profile_id: str, entry: dict, previous: dict | None = None) -> None:
+def _link_proxy(profile_id: str, entry: dict, previous: dict | None = None, *, observe_screen=True) -> None:
     """Point the account's network at its reserved pool entry. Replacing a proxy (`previous`)
     starts the rest a person would need to get from the old proxy's place to the new one."""
-    path = PROFILES_DIR / profile_id / "config.json"
+    profile_dir = PROFILES_DIR / profile_id
     with android_network._write_lock:
-        config = json.loads(path.read_text(encoding="utf-8"))
+        config = account_store.read(profile_dir)
         # A Direct account that already used Facebook moves from the phone's own place to the proxy's.
         was_direct_in_use = (android_network.is_direct(config) and
                              ((config.get("android_setup") or {}).get("steps", {}).get("login") or {}).get("status") == "passed")
@@ -253,8 +255,9 @@ def _link_proxy(profile_id: str, entry: dict, previous: dict | None = None) -> N
             account_hold.note_proxy_change(
                 config, now, before,
                 account_hold.place_of({"mode": "pool", "proxy_id": entry.get("id")}, pool, entry.get("timezone")),
-                account_activity.last_active(profile_id, config, now, phone_on_screen=lambda: _on_screen(config)))
-        atomic_write_json(path, config)
+                account_activity.last_active(profile_id, config, now,
+                                             phone_on_screen=(lambda: _on_screen(config)) if observe_screen else None))
+        account_store.write(profile_dir, config)
 
 
 def import_from_phone(serial: str, user_id: int) -> dict:
@@ -450,6 +453,12 @@ def replace_proxy(profile_id: str, proxy_id: str) -> dict:
         raise ValueError(proxy_sources.surface_message(entry, "phone"))
     if android_network.is_direct(config):
         return _direct_to_proxy(profile_id, proxy_id)
+    if database := database_for("accounts", PROFILES_DIR):
+        _replace_phone_proxy(database, profile_id, proxy_id, previous, client, serial, user_id)
+        if previous and previous.get("held_by_phone") and not previous.get("password") and previous["id"] != proxy_id:
+            proxy_service.delete_proxy(previous["id"])
+        try_sync_details(profile_id)
+        return android_network.verify(profile_id)
     with android_devices.phone_lock(serial):
         tried = _with_user(client, serial, user_id, lambda: _try_proxy(client, serial, user_id, entry))
     if not tried.get("applied"):
@@ -461,6 +470,106 @@ def replace_proxy(profile_id: str, proxy_id: str) -> dict:
         proxy_service.delete_proxy(previous["id"])
     try_sync_details(profile_id)
     return android_network.verify(profile_id)
+
+
+def _replace_phone_proxy(database, profile_id, proxy_id, previous, client, serial, user_id):
+    kind, operation = "proxy_move", uuid.uuid4().hex
+    holder = f"{kind}:{operation}"
+    intent = {"profile_id": profile_id, "proxy_id": proxy_id, "old_proxy_id": (previous or {}).get("id"),
+              "phone": serial, "user_id": user_id}
+    entry = proxy_service.pool_by_id().get(proxy_id)
+    if not entry:
+        raise AdbError("Selected proxy does not exist.")
+    android_devices.ensure_not_rooted(serial)
+
+    def reserve():
+        if proxy_operations.open_phone_move(database, profile_id):
+            raise AdbError("A previous proxy change requires review before trying another proxy.")
+        sql_proxies.reserve(database, profile_id, proxy_id, proxy_service.limit_of(entry))
+        proxy_operations.record(database, kind, operation, "intent", intent)
+
+    acquired, _ = android_devices.hold_for_maintenance(serial, holder, operation, on_acquired=reserve)
+    if not acquired:
+        raise AdbError(android_devices.busy_message(serial))
+    with android_devices.phone_lock(serial, job=True):
+        proxy_operations.record(database, kind, operation, "external_running", intent)
+        try:
+            tried = _with_user(client, serial, user_id, lambda: _try_proxy(client, serial, user_id, entry))
+        except BaseException:
+            proxy_operations.record(database, kind, operation, "needs_review", intent)
+            android_devices.phone_reservations.interrupt(serial, holder)
+            raise
+        if not tried.get("applied"):
+            with database.transaction():
+                proxy_service.release_proxy(profile_id)
+                proxy_operations.record(database, kind, operation, "abandoned", intent, {"applied": False})
+                android_devices.release_job(serial, holder)
+            raise AdbError("Traffic didn't get through this proxy, so the phone kept its old one.")
+        proxy_operations.record(database, kind, operation, "external_done", intent, {"applied": True})
+        _link_proxy(profile_id, entry, previous)
+        with database.transaction():
+            proxy_operations.record(database, kind, operation, "settled", intent, {"applied": True})
+            android_devices.release_job(serial, holder)
+
+
+def reconcile_proxy_moves():
+    database = database_for("accounts", PROFILES_DIR)
+    if database is None:
+        return
+    kind = "proxy_move"
+    for operation, state, intent, outcome in proxy_operations.unfinished(database, kind):
+        profile_id, serial = intent["profile_id"], intent["phone"]
+        holder = f"{kind}:{operation}"
+        if state == "external_running":
+            proxy_operations.record(database, kind, operation, "needs_review", intent, outcome)
+        elif state == "intent":
+            with database.transaction():
+                proxy_service.release_proxy(profile_id)
+                proxy_operations.record(database, kind, operation, "abandoned", intent)
+                android_devices.phone_reservations.release(serial, holder, include_interrupted=True)
+        elif state == "external_done":
+            pool = proxy_service.pool_by_id()
+            entry = pool.get(intent["proxy_id"])
+            if entry is None or not account_store.exists(PROFILES_DIR / profile_id):
+                continue
+            config = account_store.read(PROFILES_DIR / profile_id)
+            if (config.get("network") or {}).get("proxy_id") != intent["proxy_id"]:
+                _link_proxy(profile_id, entry, pool.get(intent.get("old_proxy_id")), observe_screen=False)
+            with database.transaction():
+                proxy_operations.record(database, kind, operation, "settled", intent, outcome)
+                android_devices.phone_reservations.release(serial, holder, include_interrupted=True)
+
+
+def review_proxy_move(serial: str, holder: str):
+    database = database_for("accounts", PROFILES_DIR)
+    if not database or not holder.startswith("proxy_move:"):
+        return
+    kind, operation = holder.split(":", 1)
+    entry = next((item for item in proxy_operations.unfinished(database, kind) if item[0] == operation), None)
+    if not entry:
+        return
+    _, state, intent, _ = entry
+    profile_id = intent["profile_id"]
+    config, runtime, _ = android_network._account(profile_id)
+    if (android_devices.canonical_serial(runtime["device_serial"]) != android_devices.canonical_serial(serial)
+            or runtime["android_user_id"] != intent["user_id"]):
+        raise ValueError("The account's Android user changed while the proxy move was interrupted.")
+    with android_devices.phone_lock(serial, job=True):
+        status = agent_call(_client(), serial, intent["user_id"], "status", STATUS_TIMEOUT_S)
+        pool = proxy_service.pool_by_id()
+        target = pool.get(intent["proxy_id"])
+        previous = pool.get(intent.get("old_proxy_id"))
+        if target and android_network.evaluate_status(status, target)[0] == "tunnel_on":
+            proxy_operations.record(database, kind, operation, "external_done", intent, {"applied": True})
+            if (config.get("network") or {}).get("proxy_id") != intent["proxy_id"]:
+                _link_proxy(profile_id, target, previous, observe_screen=False)
+            proxy_operations.record(database, kind, operation, "settled", intent, {"applied": True})
+        elif state != "external_done" and previous and android_network.evaluate_status(status, previous)[0] == "tunnel_on":
+            with database.transaction():
+                proxy_service.release_proxy(profile_id)
+                proxy_operations.record(database, kind, operation, "abandoned", intent, {"applied": False})
+        else:
+            raise ValueError("The companion app could not confirm which proxy the Android user kept.")
 
 
 def _direct_to_proxy(profile_id: str, proxy_id: str) -> dict:

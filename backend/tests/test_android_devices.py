@@ -1206,14 +1206,54 @@ def _identity_elsewhere(phone, tmp_path, monkeypatch, owner_runtime=None):
     owner = android_devices.PROFILES_DIR / "pc1"
     owner.mkdir()
     (owner / "config.json").write_text(json.dumps({"id": "pc1", "name": "Iconic Frontline", "runtime": owner_runtime or {},
+                                                   "network": {"mode": "pool", "proxy_id": "p1"},
                                                    "account": {"facebook_uid": "61500000000001"}}))
     monkeypatch.setattr(android_devices, "_identity_source", lambda *_args: {"uid": "61500000000001", "name": "Iconic"})
     android_devices.scan_device("R58M12345ABC")
     return pool
 
 
-def test_an_identity_already_an_account_elsewhere_asks_for_the_same_proxy(phone, tmp_path, monkeypatch):
-    pool = _identity_elsewhere(phone, tmp_path, monkeypatch)
+@pytest.fixture(params=("legacy", "sqlite"))
+def identity_storage(request, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def activate(pool):
+        if request.param == "legacy":
+            yield
+            return
+        from backend.db.accounts_domain import ACCOUNTS
+        from backend.db.core import Database
+        from backend.db.cutover import cutover_settings
+        from backend.db.domain_cutover import import_domain
+        from backend.db.migrate import migrate, phase3_migrations
+        from backend.db.runtime import bind
+
+        data = tmp_path / "data"
+        data.mkdir()
+        device_file = data / "android_devices.json"
+        android_devices.DEVICES_FILE.rename(device_file)
+        monkeypatch.setattr(android_devices, "DEVICES_FILE", device_file)
+        pool_file = tmp_path / "proxies" / "proxy_pool.json"
+        pool_file.parent.mkdir()
+        pool.rename(pool_file)
+        monkeypatch.setattr(proxy_service, "PROXY_POOL_FILE", pool_file)
+        database = Database(data / "app.sqlite3")
+        migrate(database, phase3_migrations())
+        cutover_settings(database)
+        import_domain(tmp_path, database, ACCOUNTS)
+        with bind(database):
+            yield
+
+    return activate
+
+
+def test_an_identity_already_an_account_elsewhere_asks_for_the_same_proxy(phone, tmp_path, monkeypatch, identity_storage):
+    with identity_storage(_identity_elsewhere(phone, tmp_path, monkeypatch)):
+        _assert_confirmed_identity_share()
+
+
+def _assert_confirmed_identity_share():
     for kwargs in ({"proxy_id": "p2"}, {"proxy_id": "p2", "share_identity": True}, {"proxy_id": "p1"}):
         with pytest.raises(android_devices.IdentityTaken) as error:
             android_devices.import_user("R58M12345ABC", 10, **kwargs)
@@ -1224,15 +1264,16 @@ def test_an_identity_already_an_account_elsewhere_asks_for_the_same_proxy(phone,
     profile = android_devices.import_user("R58M12345ABC", 10, proxy_id="p1", share_identity=True)
     assert profile["account"]["facebook_uid"] == "61500000000001"
     assert profile["account"]["shares_identity_with"] == "pc1"
-    assert json.loads(pool.read_text())[0]["profile_ids"] == ["pc1", profile["id"]]
+    assert set(proxy_service.load_proxy_pool()[0]["profile_ids"]) == {"pc1", profile["id"]}
 
 
-def test_an_identity_already_an_account_on_the_same_phone_is_never_shared(phone, tmp_path, monkeypatch):
-    _identity_elsewhere(phone, tmp_path, monkeypatch,
-                        {"kind": android_devices.ANDROID_RUNTIME, "device_serial": "R58M12345ABC", "android_user_id": 11})
-    with pytest.raises(android_devices.IdentityTaken, match="on this phone") as error:
-        android_devices.import_user("R58M12345ABC", 10, proxy_id="p1", share_identity=True)
-    assert error.value.can_share is False
+def test_an_identity_already_an_account_on_the_same_phone_is_never_shared(phone, tmp_path, monkeypatch, identity_storage):
+    pool = _identity_elsewhere(phone, tmp_path, monkeypatch,
+                              {"kind": android_devices.ANDROID_RUNTIME, "device_serial": "R58M12345ABC", "android_user_id": 11})
+    with identity_storage(pool):
+        with pytest.raises(android_devices.IdentityTaken, match="on this phone") as error:
+            android_devices.import_user("R58M12345ABC", 10, proxy_id="p1", share_identity=True)
+        assert error.value.can_share is False
 
 
 def test_the_import_route_answers_an_identity_taken_with_its_proxy(phone, tmp_path, monkeypatch):

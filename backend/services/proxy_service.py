@@ -14,13 +14,17 @@ from pathlib import Path
 from backend.config import ROOT_DIR
 from backend.services.proxy_quality import is_poor, normalize_proxy
 from backend.services import proxy_sources
+from backend.db.runtime import database_for
+from backend.stores import sql_proxies
 
 PROXY_POOL_FILE = ROOT_DIR / "proxies" / "proxy_pool.json"
-_proxy_assignment_lock = threading.Lock()
+_proxy_assignment_lock = threading.RLock()
 _settings_lock = threading.Lock()
 GEO_LOOKUP_URL = "https://ipwho.is/"
 
 def load_proxy_pool(*, raise_errors: bool = False) -> list:
+    if database := database_for("accounts", PROXY_POOL_FILE):
+        return sql_proxies.load(database)
     try:
         if not PROXY_POOL_FILE.exists():
             PROXY_POOL_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -70,16 +74,23 @@ def save_proxy_pool(pool: list, *, raise_errors: bool = False):
     try:
         for proxy in pool:
             normalize_proxy(proxy)
-        PROXY_POOL_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f"{PROXY_POOL_FILE}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(pool, f, indent=2)
-        Path(tmp).replace(PROXY_POOL_FILE)
+        if database := database_for("accounts", PROXY_POOL_FILE):
+            sql_proxies.save(database, pool)
+        else:
+            PROXY_POOL_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f"{PROXY_POOL_FILE}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(pool, f, indent=2)
+            Path(tmp).replace(PROXY_POOL_FILE)
     except Exception as err:
-        if raise_errors:
+        if raise_errors or database_for("accounts", PROXY_POOL_FILE):
             raise
         print(f"Error saving proxy pool: {err}")
         return
+    _report_pool_change()
+
+
+def _report_pool_change():
     # Accounts on central server proxies changed, maybe: tell the server soon (no-op when not connected).
     try:
         from backend.services import central_server
@@ -175,21 +186,13 @@ def _settings_file() -> Path:
 
 
 def _read_settings() -> dict:
-    try:
-        data = json.loads(_settings_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return proxy_sources._read_json(_settings_file())
 
 
 def _write_settings(changes: dict) -> dict:
     with _settings_lock:
         data = {**_read_settings(), **changes}
-        path = _settings_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        proxy_sources._write_json(_settings_file(), data)
         return data
 
 
@@ -251,6 +254,19 @@ def _add_holder(pool: list, entry: dict, profile_id: str) -> None:
         _set_holders(entry, holders(entry) + [profile_id])
 
 
+def _save_assignment(pool, entry, profile_id, *, beside=None, update_metadata=False):
+    if database := database_for("accounts", PROXY_POOL_FILE):
+        limit = limit_of(entry)
+        with database.transaction():
+            if update_metadata:
+                sql_proxies.save(database, pool)
+            sql_proxies.reserve(database, profile_id, entry["id"], limit, beside=beside)
+        _report_pool_change()
+    else:
+        _add_holder(pool, entry, profile_id)
+        save_proxy_pool(pool)
+
+
 def is_central(proxy: dict) -> bool:
     """Leased from the central server (see central_server)."""
     return bool(proxy.get("lease_id")) or (proxy_sources.source_of(proxy) or {}).get("provider") == "central"
@@ -270,8 +286,7 @@ def assign_proxy(profile_id: str, surface: str | None = None, source_id: str | N
         if not choices:
             return None
         proxy = min(choices, key=lambda p: len(holders(p)))
-        _add_holder(pool, proxy, profile_id)
-        save_proxy_pool(pool)
+        _save_assignment(pool, proxy, profile_id)
         return proxy
 
 def assign_proxy_by_id(profile_id: str, proxy_id: str, surface: str | None = None, beside: str | None = None) -> dict:
@@ -298,8 +313,7 @@ def assign_proxy_by_id(profile_id: str, proxy_id: str, surface: str | None = Non
         same_identity = bool(beside) and beside in holders(selected)
         if not same_identity and not has_room(selected, profile_id, limit):
             raise ValueError(_full_message(selected, limit))
-        _add_holder(pool, selected, profile_id)
-        save_proxy_pool(pool)
+        _save_assignment(pool, selected, profile_id, beside=beside)
         return dict(selected)
 
 _pool_cache: dict = {"key": None, "by_id": {}}
@@ -308,6 +322,8 @@ _pool_cache: dict = {"key": None, "by_id": {}}
 def pool_by_id() -> dict[str, dict]:
     """The pool keyed by proxy id, re-read only when the file changes. For frequent lookups
     such as each account's timezone in the scheduler."""
+    if database_for("accounts", PROXY_POOL_FILE):
+        return {proxy["id"]: proxy for proxy in load_proxy_pool()}
     try:
         stat = PROXY_POOL_FILE.stat()
         key = (str(PROXY_POOL_FILE), stat.st_mtime_ns, stat.st_size)
@@ -367,8 +383,7 @@ def hold_phone_proxy(profile_id: str, host: str, port: int, username: str, passw
             entry["exit_ip"] = exit_ip
         if timezone_name and not entry.get("timezone"):
             entry["timezone"] = timezone_name
-        _add_holder(pool, entry, profile_id)
-        save_proxy_pool(pool)
+        _save_assignment(pool, entry, profile_id, update_metadata=True)
         return dict(entry)
 
 
@@ -414,19 +429,24 @@ def adopt_proxy(profile_id: str, proxy: dict, surface: str = "pc") -> dict:
             if proxy.get("geo_source") == "proxy_exit_lookup":
                 entry.update({key: proxy.get(key) for key in GEO_KEYS if proxy.get(key)}, geo_source="proxy_exit_lookup")
             pool.append(entry)
-        _add_holder(pool, entry, profile_id)
-        save_proxy_pool(pool)
+        _save_assignment(pool, entry, profile_id, update_metadata=True)
         return dict(entry)
 
 
 def held_proxy_id(profile_id: str) -> str | None:
     """The pool entry the account holds, if any."""
+    if database := database_for("accounts", PROXY_POOL_FILE):
+        return sql_proxies.held(database, profile_id)
     return next((p.get("id") for p in load_proxy_pool() if profile_id in holders(p)), None)
 
 
 def restore_hold(profile_id: str, proxy_id: str | None) -> None:
     """Puts the account back on the entry it held before a reservation that didn't work out.
     The slot was the account's own, so the per-proxy limit isn't checked again."""
+    if database := database_for("accounts", PROXY_POOL_FILE):
+        sql_proxies.restore(database, profile_id, proxy_id)
+        _report_pool_change()
+        return
     with _proxy_assignment_lock:
         pool = load_proxy_pool()
         entry = next((p for p in pool if p.get("id") == proxy_id), None) if proxy_id else None
@@ -440,6 +460,11 @@ def restore_hold(profile_id: str, proxy_id: str | None) -> None:
 
 
 def release_proxy(profile_id: str) -> bool:
+    if database := database_for("accounts", PROXY_POOL_FILE):
+        released = sql_proxies.release(database, profile_id)
+        if released:
+            _report_pool_change()
+        return released
     with _proxy_assignment_lock:
         pool = load_proxy_pool()
         released = False
@@ -461,6 +486,10 @@ def sync_proxy_assignment(profile_id: str, host: str, port: int | str | None) ->
         if host and port:
             matched = next((p for p in pool if p.get("host") == host and str(p.get("port")) == str(port)
                             and not p.get("lease_id")), None)
+        if database := database_for("accounts", PROXY_POOL_FILE):
+            sql_proxies.restore(database, profile_id, matched["id"] if matched else None)
+            _report_pool_change()
+            return matched
         for proxy in pool:
             if proxy is not matched and profile_id in holders(proxy):
                 _set_holders(proxy, [pid for pid in holders(proxy) if pid != profile_id])
