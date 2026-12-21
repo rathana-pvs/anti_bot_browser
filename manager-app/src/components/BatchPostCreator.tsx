@@ -40,6 +40,7 @@ import { ActionMenu } from './ui/ActionMenu';
 import { useAppDialog } from './ui/AppDialogProvider';
 import { useFileDrop } from '../hooks/useFileDrop';
 import { setVisibleInterval } from '../services/visibleInterval';
+import { watchDatabase } from '../services/databaseEvents';
 
 export type CampaignKind = 'posts' | 'live' | 'warmup';
 
@@ -226,8 +227,9 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
       } catch (_) {}
     };
     load();
-    const stop = setVisibleInterval(load, 10000);
-    return () => { cancelled = true; stop(); };
+    const stream = watchDatabase(['queue'], ['queue'], load);
+    const stop = setVisibleInterval(() => { if (!stream.live()) void load(); }, 10000);
+    return () => { cancelled = true; stream.close(); stop(); };
   }, [active]);
 
   useEffect(() => {

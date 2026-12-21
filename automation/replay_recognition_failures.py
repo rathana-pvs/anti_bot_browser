@@ -4,7 +4,10 @@ Only screenshot reads are available to tasks; no Docker, input, or navigation
 methods are provided. Input-entry/clipboard history cannot be reconstructed.
 """
 import argparse
+from contextlib import closing
 import json
+import sqlite3
+import sys
 import traceback
 from pathlib import Path
 
@@ -98,12 +101,34 @@ def replay(vision, execution, post, root):
     return result
 
 
+def load_queue(runtime: Path):
+    """The runtime's queue: from data/app.sqlite3 once the queue moved there, else the legacy file.
+    Logs of finished executions are joined in, as replay reads them."""
+    path = runtime/'data/app.sqlite3'
+    if path.is_file():
+        with closing(sqlite3.connect(f'{path.resolve().as_uri()}?mode=ro', uri=True)) as db:
+            state = db.execute("SELECT state FROM storage_cutover WHERE domain='queue'").fetchone()
+        if state is not None and state[0] == 'db':
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from backend.db.core import Database
+            from backend.stores import sql_queue
+            database = Database(path)
+            queue = sql_queue.load(database)
+            for batch in queue.get('daily_batches', []):
+                for post in batch.get('posts', []):
+                    for execution in post.get('executions', []):
+                        if execution.get('error') in ERRORS and 'logs' not in execution:
+                            execution.update(sql_queue.details(database, execution['execution_id']))
+            return queue
+    return json.loads((runtime/'data/posting_queue.json').read_text())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    queue = json.loads((args.runtime/'data/posting_queue.json').read_text())
+    queue = load_queue(args.runtime)
     vision = ReplayVision()
     results = []
     for batch in queue.get('daily_batches', []):

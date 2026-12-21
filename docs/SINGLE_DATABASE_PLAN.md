@@ -1062,6 +1062,12 @@ journal stays in place so its original outbox messages can still be acknowledged
 - Event stream (§3.8) with the gateway exclusion; panels move off polling one at a time.
 - Remove legacy code paths for domains in `db`. Delete `*.migrated` and `pre-db-backup-*`
   folders one release after the last cutover, only for domains in `db`.
+- **Status:** Queue, Accounts, Mini status, account stages, the batch creator, Phone Manager
+  backups and Pages reload on change events and poll only while the stream is down. Account
+  stages still refresh every five minutes on a live stream because they also change with the
+  clock. Polling stays where the data is not in the database: container state from Docker, ADB
+  state, and progress of running jobs, restores and exports. The legacy cleanup waits for the
+  release after the December 21, 2026 cutover, because rollback (`export <domain>`) depends on it.
 
 | Phase | Size | Value |
 |---|---|---|

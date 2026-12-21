@@ -5,6 +5,7 @@ import { fetchAccountHealth } from '../../services/api';
 import { cn } from '../ui/cn';
 import type { StageView } from './accountStage';
 import { setVisibleInterval } from '../../services/visibleInterval';
+import { watchDatabase } from '../../services/databaseEvents';
 export { stageView } from './accountStage';
 export type { StageEvidence, StageView } from './accountStage';
 
@@ -94,18 +95,30 @@ export function StageBadge({ view, compact = false, quietReady = false, classNam
   </span>;
 }
 
-/** Polls the account stages while `active`. */
+// Stages also move with the clock (a rest ends, a warm-up finishes), which no database change
+// announces, so a live stream still refreshes this often.
+const HEALTH_CLOCK_MS = 5 * 60_000;
+
+/** The account stages while `active`: reloaded on queue and account changes, polled when the
+ * change stream is down. */
 export function useAccountHealth(active = true, intervalMs = 30000) {
   const [health, setHealth] = useState<Record<string, AccountHealth>>({});
   const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
-    const load = () => fetchAccountHealth().then(data => { if (!cancelled) setHealth(data.profiles); }).catch(() => undefined);
-    load();
-    const stop = setVisibleInterval(load, intervalMs);
+    let loadedAt = 0;
+    const load = () => {
+      loadedAt = Date.now();
+      return fetchAccountHealth().then(data => { if (!cancelled) setHealth(data.profiles); }).catch(() => undefined);
+    };
+    void load();
+    const stream = watchDatabase(['queue', 'accounts'], ['queue', 'accounts'], load);
+    const stop = setVisibleInterval(() => {
+      if (!stream.live() || Date.now() - loadedAt >= HEALTH_CLOCK_MS) void load();
+    }, intervalMs);
     window.addEventListener(HEALTH_CHANGED, load);
-    return () => { cancelled = true; stop(); window.removeEventListener(HEALTH_CHANGED, load); };
+    return () => { cancelled = true; stream.close(); stop(); window.removeEventListener(HEALTH_CHANGED, load); };
   }, [active, intervalMs, reloadKey]);
   return { health, reload: () => setReloadKey(key => key + 1) };
 }
