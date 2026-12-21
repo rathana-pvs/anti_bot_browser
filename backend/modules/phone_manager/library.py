@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from backend.config import DATA_DIR
 
@@ -85,12 +85,55 @@ MIGRATIONS = [
     # The email Update email added and confirmed on the identity's Facebook account (Unix seconds).
     """ALTER TABLE identities ADD COLUMN email TEXT NOT NULL DEFAULT '';
        ALTER TABLE identities ADD COLUMN email_confirmed REAL;""",
+    # The Library (docs/PHONE_LIBRARY_PLAN.md): the identity is the row. It is filed in a folder,
+    # may carry a manual attention flag and the last attention reason its account had, and points
+    # at two backups: Original (the import, or the first backup) and Latest (the one in use). Every
+    # other backup of the identity is a hidden copy, kept on disk; a backup with no identity is
+    # Unidentified. Nothing is deleted here.
+    #
+    # Existing identities are sorted in the same step: Original is the oldest import, else the
+    # oldest backup; Latest the newest backup; the folder that of the newest filed backup. A UID a
+    # backup names without an identity row (possible only in the pre-database file) gets one.
+    """ALTER TABLE identities ADD COLUMN folder_id TEXT REFERENCES backup_folders(id) ON DELETE SET NULL;
+       ALTER TABLE identities ADD COLUMN original_backup_id TEXT REFERENCES backups(id) ON DELETE SET NULL;
+       ALTER TABLE identities ADD COLUMN latest_backup_id TEXT REFERENCES backups(id) ON DELETE SET NULL;
+       ALTER TABLE identities ADD COLUMN attention_at REAL;
+       ALTER TABLE identities ADD COLUMN attention_note TEXT NOT NULL DEFAULT '';
+       ALTER TABLE identities ADD COLUMN attention_last TEXT;
+       ALTER TABLE identities ADD COLUMN attention_last_at REAL;
+       ALTER TABLE backups ADD COLUMN broken REAL;
+       CREATE INDEX identities_folder ON identities(folder_id);
+       INSERT INTO identities (uid, created, updated, source)
+         SELECT identity_uid, MIN(created), MIN(created), 'backup' FROM backups
+         WHERE identity_uid IS NOT NULL AND identity_uid NOT IN (SELECT uid FROM identities)
+         GROUP BY identity_uid;
+       UPDATE identities SET
+         original_backup_id = (SELECT b.id FROM backups b WHERE b.identity_uid = identities.uid
+                               ORDER BY b.kind = 'imported' DESC, b.created, b.id LIMIT 1),
+         latest_backup_id = (SELECT b.id FROM backups b WHERE b.identity_uid = identities.uid
+                             ORDER BY b.created DESC, b.id DESC LIMIT 1),
+         folder_id = (SELECT b.folder_id FROM backups b
+                      WHERE b.identity_uid = identities.uid AND b.folder_id IN (SELECT id FROM backup_folders)
+                      ORDER BY b.created DESC, b.id DESC LIMIT 1);""",
 ]
+# How many of MIGRATIONS ran in the pre-database library file before the database added its own
+# step (devices); later steps run after that one there. See backend/db/library_domains.py.
+STEPS_BEFORE_DEVICES = 7
 
 # How an Android user's identity became known: read from its files, copied by a backup, or written
 # by a restore (verified file by file). All three come from the phone itself.
 READ, CAPTURED, RESTORED = "read", "captured", "restored"
-_IDENTITY_PUBLIC = ("uid", "name", "notes", "created", "updated", "source", "email", "email_confirmed")
+_IDENTITY_PUBLIC = ("uid", "name", "notes", "created", "updated", "source", "email", "email_confirmed",
+                    "folder_id", "original_backup_id", "latest_backup_id", "attention_at", "attention_note",
+                    "attention_last", "attention_last_at")
+
+# Where a backup stands in the Library: the identity's Original or Latest (a first backup is both,
+# and reads as Latest), a hidden copy of an identity, or Unidentified (no identity known).
+SLOT_LATEST, SLOT_ORIGINAL, SLOT_HIDDEN, SLOT_UNIDENTIFIED = "latest", "original", "hidden", "unidentified"
+_SLOT_SQL = f"""CASE WHEN b.identity_uid IS NULL THEN '{SLOT_UNIDENTIFIED}'
+                     WHEN i.latest_backup_id = b.id THEN '{SLOT_LATEST}'
+                     WHEN i.original_backup_id = b.id THEN '{SLOT_ORIGINAL}'
+                     ELSE '{SLOT_HIDDEN}' END"""
 
 KIND_BACKUP = "backup"
 KIND_BEFORE_RESTORE = "before_restore"
@@ -138,11 +181,37 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _file_slot(db: sqlite3.Connection, uid: str, backup_id: str) -> None:
+    """Puts a backup of `uid` into its slots: Original when the identity has none, and Latest when
+    it has none, its Latest is broken, or this backup is at least as new. The Latest it replaces
+    becomes a hidden copy (kept, never shown). The caller holds the transaction."""
+    db.execute("""UPDATE identities SET
+                    original_backup_id = COALESCE(original_backup_id, :id),
+                    latest_backup_id = CASE
+                      WHEN latest_backup_id IS NULL OR latest_backup_id = :id THEN :id
+                      WHEN (SELECT broken FROM backups WHERE id = latest_backup_id) IS NOT NULL THEN :id
+                      WHEN (SELECT created FROM backups WHERE id = :id)
+                           >= COALESCE((SELECT created FROM backups WHERE id = latest_backup_id), 0) THEN :id
+                      ELSE latest_backup_id END
+                  WHERE uid = :uid""", {"id": backup_id, "uid": uid})
+
+
+def _ensure_identity(db: sqlite3.Connection, uid: str, name: str | None, source: str) -> None:
+    now = _now()
+    db.execute("""INSERT INTO identities (uid, name, created, updated, source) VALUES (?, ?, ?, ?, ?)
+                  ON CONFLICT(uid) DO UPDATE SET name = COALESCE(identities.name, excluded.name)""",
+               (uid, name, now, now, source))
+
+
 def register(job_id: str, archive: Path, origin: dict[str, Any], *, kind: str = KIND_BACKUP,
-             note: str | None = None, identity_uid: str | None = None, preserve_source: bool = False,
-             expected_sha256: str | None = None) -> dict[str, Any]:
+             note: str | None = None, identity_uid: str | None = None, identity_name: str | None = None,
+             preserve_source: bool = False, expected_sha256: str | None = None) -> dict[str, Any]:
     """Files a staged archive; returns its record. A job already filed returns its existing record.
-    A restore job files at most one archive: the snapshot taken before it changed anything."""
+    A restore job files at most one archive: the snapshot taken before it changed anything.
+
+    `identity_uid` is what the archive itself was read to hold (a logged-in Facebook session). Such
+    a backup becomes the identity's Latest (and its Original if it has none); one with no identity
+    is Unidentified and replaces nothing."""
     with _lock:
         db = _connect()
         try:
@@ -174,8 +243,12 @@ def register(job_id: str, archive: Path, origin: dict[str, Any], *, kind: str = 
             try:
                 destination.chmod(0o600)
                 with db:
+                    if identity_uid:
+                        _ensure_identity(db, identity_uid, identity_name, "capture")
                     db.execute(f"INSERT INTO backups ({', '.join(record)}) VALUES ({', '.join('?' * len(record))})",
                                tuple(record.values()))
+                    if identity_uid:
+                        _file_slot(db, identity_uid, backup_id)
             except Exception:
                 if preserve_source:
                     destination.unlink()
@@ -201,69 +274,9 @@ def archive_path(backup: dict[str, Any]) -> Path:
     return LIBRARY_DIR / f"{backup['id']}.tar.gz"
 
 
-def _export_name(backup: dict[str, Any]) -> str:
-    """The backup's own file name, without any folder part; its ID when it has none."""
-    name = Path(str(backup.get("filename") or "")).name.strip()
-    if not name or name in (".", "..") or any(ord(char) < 32 for char in name):
-        name = f"{backup['id']}.tar.gz"
-    # The identity in the name tells the exported files apart outside the app.
-    uid = backup.get("identity_uid")
-    return f"{uid}-{name}" if uid and str(uid).isdigit() and not name.startswith(str(uid)) else name
-
-
-_COPY_CHUNK = 4 * 1024 * 1024
-
-
 def check_export_folder(folder: Path) -> None:
     if not folder.is_absolute() or not folder.is_dir():
         raise ValueError("Choose a folder that exists on this computer.")
-
-
-def export_backups(backup_ids: list[str], folder: Path,
-                   progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, list]:
-    """Copies the backups' archives into `folder`, never over an existing file ("name (2).tar.gz").
-    Returns {exported: [{id, path}], missing: [id]}. The library itself is left as it is.
-    `progress` hears {done, total, current, bytes_done, bytes_total} as the copy goes on. A file
-    copied only in part is removed, so the folder never holds a broken archive."""
-    check_export_folder(folder)
-    report = progress or (lambda _state: None)
-    found = []
-    missing = []
-    for backup_id in dict.fromkeys(backup_ids):
-        backup = get(backup_id)
-        source = archive_path(backup) if backup else None
-        if source and source.is_file():
-            found.append((backup, source, source.stat().st_size))
-        else:
-            missing.append(backup_id)
-    state = {"done": 0, "total": len(found), "current": None, "bytes_done": 0,
-             "bytes_total": sum(size for _, _, size in found)}
-    report(dict(state))
-    exported = []
-    for backup, source, _size in found:
-        name = _export_name(backup)
-        stem, suffix = (name[:-7], ".tar.gz") if name.endswith(".tar.gz") else (Path(name).stem, Path(name).suffix)
-        target, count = folder / name, 1
-        while target.exists():
-            count += 1
-            target = folder / f"{stem} ({count}){suffix}"
-        state["current"] = target.name
-        report(dict(state))
-        try:
-            with source.open("rb") as reader, target.open("xb") as writer:
-                while chunk := reader.read(_COPY_CHUNK):
-                    writer.write(chunk)
-                    state["bytes_done"] += len(chunk)
-                    report(dict(state))
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
-        exported.append({"id": backup["id"], "path": str(target)})
-        state["done"] += 1
-        report(dict(state))
-    state["current"] = None
-    report(dict(state))
-    return {"exported": exported, "missing": missing}
 
 
 def record_restore(entry: dict[str, Any]) -> None:
@@ -371,8 +384,51 @@ class ImportConflict(ValueError):
     """The ZIP cannot be filed as it is; nothing was filed."""
 
 
+def _apply_library_fields(db: sqlite3.Connection, uids: list[str], folder_id: str | None,
+                          library_fields: dict[str, dict[str, str]]) -> int:
+    """Files imported identities: all into `folder_id` when the person chose one, else each into the
+    folder its accounts.json names (made when missing). A note, an email or the person's attention
+    mark from the ZIP fills only what is still empty. Returns how many folders were made."""
+    made = 0
+    by_name: dict[str, str] = {row["name"].casefold(): row["id"] for row in db.execute("SELECT id, name FROM backup_folders")}
+    if folder_id is not None and folder_id not in by_name.values():
+        raise FolderError("The folder chosen for the import no longer exists.")
+    now = _now()
+    for uid in uids:
+        own = library_fields.get(uid, {})
+        target = folder_id
+        if target is None and own.get("folder"):
+            try:
+                name = _folder_name(own["folder"])
+            except FolderError:
+                name = None
+            if name:
+                target = by_name.get(name.casefold())
+                if target is None:
+                    target = uuid.uuid4().hex
+                    db.execute("INSERT INTO backup_folders (id, name, created) VALUES (?, ?, ?)", (target, name, now))
+                    by_name[name.casefold()] = target
+                    made += 1
+        if target is not None:
+            db.execute("UPDATE identities SET folder_id = ? WHERE uid = ?", (target, uid))
+        if own.get("notes"):
+            db.execute("UPDATE identities SET notes = ? WHERE uid = ? AND notes = ''", (clean_notes(own["notes"]), uid))
+        if own.get("confirmed_email"):
+            db.execute("UPDATE identities SET email = ? WHERE uid = ? AND email = ''", (own["confirmed_email"][:320], uid))
+        if own.get("attention"):
+            note = " ".join(own["attention"].split())[:ATTENTION_NOTE_MAX]
+            db.execute("UPDATE identities SET attention_at = ?, attention_note = ? WHERE uid = ? AND attention_at IS NULL",
+                       (now, "" if note == ATTENTION_MARKED else note, uid))
+    return made
+
+
+# How the export writes an attention mark that has no note.
+ATTENTION_MARKED = "Marked"
+
+
 def import_export(job_id: str, accounts: dict[str, list[str]], staged: list[dict[str, Any]], *,
-                  collection: str | None, skipped: int) -> dict[str, int]:
+                  collection: str | None, skipped: int, folder_id: str | None = None,
+                  library_fields: dict[str, dict[str, str]] | None = None) -> dict[str, int]:
     """Files an export ZIP all or nothing: identities by UID, then each staged backup. A backup
     whose content is already in the library is skipped (and gets this UID if it had none); the
     same content for two different UIDs stops the whole import. Each staged item is
@@ -418,6 +474,7 @@ def import_export(job_id: str, accounts: dict[str, list[str]], staged: list[dict
                             raise ImportConflict("A backup in the ZIP is already in the library for a different Facebook ID.")
                         if uid and not old["identity_uid"]:
                             db.execute("UPDATE backups SET identity_uid = ? WHERE id = ?", (uid, old["id"]))
+                            _file_slot(db, uid, old["id"])
                         filed[digest] = uid or old["identity_uid"]
                         duplicates += 1
                         continue
@@ -429,12 +486,16 @@ def import_export(job_id: str, accounts: dict[str, list[str]], staged: list[dict
                                     collection, source_filename, import_job_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                                (item["backup_id"], digest, item["filename"], item["size"], now, KIND_IMPORTED, uid,
                                 collection, item["source_filename"], job_id))
+                    if uid:
+                        # A re-import of a known identity becomes its Latest; its Original stays.
+                        _file_slot(db, uid, item["backup_id"])
                     filed[digest] = uid
                     backups_added += 1
                     unmatched += uid is None
+                folders_made = _apply_library_fields(db, list(accounts), folder_id, library_fields or {})
                 result = {"accounts": len(accounts), "added": added, "existing": existing,
                           "backups_added": backups_added, "duplicates": duplicates, "unmatched": unmatched,
-                          "ignored_files": skipped}
+                          "ignored_files": skipped, **({"folders_made": folders_made} if folders_made else {})}
                 db.execute("INSERT INTO identity_imports (job_id, added, existing, ignored_files, result_json) VALUES (?, ?, ?, ?, ?)",
                            (job_id, added, existing, skipped, json.dumps(result)))
             return result
@@ -515,7 +576,227 @@ def set_backup_identity(backup_id: str, uid: str | None) -> None:
         db = _connect()
         try:
             with db:
-                db.execute("UPDATE backups SET identity_uid = ? WHERE id = ? AND identity_uid IS NULL", (uid, backup_id))
+                if uid:
+                    _ensure_identity(db, uid, None, "capture")
+                changed = db.execute("UPDATE backups SET identity_uid = ? WHERE id = ? AND identity_uid IS NULL",
+                                     (uid, backup_id)).rowcount
+                if uid and changed:
+                    # An Unidentified backup joins its identity: Latest only if it is the newest.
+                    _file_slot(db, uid, backup_id)
+        finally:
+            db.close()
+
+
+ATTENTION_NOTE_MAX = 500
+
+
+def set_attention(uid: str, on: bool, note: str | None = None) -> bool:
+    """The person's own attention flag on an identity, with an optional reason. Only the person
+    clears it. Returns whether the identity exists."""
+    cleaned = " ".join((note or "").split())[:ATTENTION_NOTE_MAX]
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                return bool(db.execute(
+                    "UPDATE identities SET attention_at = ?, attention_note = ? WHERE uid = ?",
+                    (_now() if on else None, cleaned if on else "", uid)).rowcount)
+        finally:
+            db.close()
+
+
+def remember_attention(uid: str, reason: str, at: float | None = None) -> None:
+    """Keeps the attention reason an account of this identity had when it was removed, so a later
+    restore warns about it. Cleared by `clear_remembered_attention` or by the person."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                _ensure_identity(db, uid, None, "account")
+                db.execute("UPDATE identities SET attention_last = ?, attention_last_at = ? WHERE uid = ?",
+                           (reason[:ATTENTION_NOTE_MAX], at if at is not None else _now(), uid))
+        finally:
+            db.close()
+
+
+def clear_remembered_attention(uids: set[str]) -> int:
+    if not uids:
+        return 0
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                return sum(db.execute("""UPDATE identities SET attention_last = NULL, attention_last_at = NULL
+                                         WHERE uid = ? AND attention_last IS NOT NULL""", (uid,)).rowcount
+                           for uid in sorted(uids))
+        finally:
+            db.close()
+
+
+def move_identities(uids: list[str], folder_id: str | None) -> int:
+    """Files identities into a folder, or into none (Other). Folders are shared by On device and
+    Unused, so an identity keeps its folder when it moves between them. Returns how many moved."""
+    wanted = list(dict.fromkeys(uids))
+    with _lock:
+        db = _connect()
+        try:
+            if folder_id is not None and not db.execute("SELECT 1 FROM backup_folders WHERE id = ?", (folder_id,)).fetchone():
+                raise FolderError("That folder no longer exists.")
+            with db:
+                return sum(db.execute("UPDATE identities SET folder_id = ? WHERE uid = ?", (folder_id, uid)).rowcount
+                           for uid in wanted)
+        finally:
+            db.close()
+
+
+def library_rows() -> dict[str, list[dict[str, Any]]]:
+    """The Library's raw rows: every identity with its Latest (and, when broken, Original) backup,
+    and the Unidentified backups. No credentials: only whether each is saved."""
+    backup_fields = ("id", "filename", "size", "created", "kind", "phone", "phone_label", "user_id",
+                     "user_name", "broken", "collection", "source_filename")
+    with _lock:
+        db = _connect()
+        try:
+            backups = {row["id"]: {key: row[key] for key in backup_fields}
+                       for row in db.execute(f"SELECT {', '.join(backup_fields)} FROM backups")}
+            hidden = dict(db.execute(
+                """SELECT b.identity_uid, COUNT(*) FROM backups b JOIN identities i ON i.uid = b.identity_uid
+                   WHERE b.id IS NOT i.latest_backup_id AND b.id IS NOT i.original_backup_id
+                   GROUP BY b.identity_uid""").fetchall())
+            rows = []
+            for row in db.execute(f"""SELECT {', '.join(_IDENTITY_PUBLIC)}, password != '' AS has_password,
+                                             secret != '' AS has_2fa FROM identities
+                                      ORDER BY name COLLATE NOCASE, uid"""):
+                record = {key: row[key] for key in _IDENTITY_PUBLIC}
+                latest = backups.get(row["latest_backup_id"] or "")
+                original = backups.get(row["original_backup_id"] or "")
+                record.update(has_password=bool(row["has_password"]), has_2fa=bool(row["has_2fa"]),
+                              backup=latest, hidden_copies=hidden.get(row["uid"], 0),
+                              # Original is shown only to offer Use original: when Latest is broken.
+                              can_use_original=bool(latest and latest["broken"] and original and not original["broken"]
+                                                    and original["id"] != latest["id"]))
+                rows.append(record)
+            unidentified = [dict(row) for row in db.execute(
+                f"""SELECT {', '.join(backup_fields)}, folder_id FROM backups WHERE identity_uid IS NULL
+                    ORDER BY created DESC""")]
+        finally:
+            db.close()
+    return {"identities": rows, "unidentified": unidentified}
+
+
+_HIDDEN_SQL = """SELECT b.id, b.size FROM backups b JOIN identities i ON i.uid = b.identity_uid
+                 WHERE b.id IS NOT i.latest_backup_id AND b.id IS NOT i.original_backup_id"""
+
+
+def hidden_copies() -> dict[str, int]:
+    """The older backups kept out of sight: every backup of a known identity that is neither its
+    Original nor its Latest. {count, bytes}."""
+    with _lock:
+        db = _connect()
+        try:
+            count, size = db.execute(f"SELECT COUNT(*), COALESCE(SUM(size), 0) FROM ({_HIDDEN_SQL})").fetchone()
+        finally:
+            db.close()
+    return {"count": count, "bytes": size}
+
+
+def delete_hidden_copies(in_use: set[str] = frozenset()) -> dict[str, int]:
+    """Frees disk space: deletes the hidden copies for good. Which backups are hidden is worked out
+    again here, in the same transaction, so an Original or Latest is never deleted, even one that
+    changed since the person looked. A copy a running restore still uses is skipped, not deleted.
+    Hybrid's library and Unidentified backups are not touched. Returns {deleted, bytes, skipped}."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                rows = db.execute(_HIDDEN_SQL).fetchall()
+                doomed = [(row[0], row[1]) for row in rows if row[0] not in in_use]
+                for backup_id, _size in doomed:
+                    db.execute("DELETE FROM backups WHERE id = ?", (backup_id,))
+            # Files go once their records are gone: a crash leaves only orphan files, never a record
+            # whose archive is missing.
+            for backup_id, _size in doomed:
+                (LIBRARY_DIR / f"{backup_id}.tar.gz").unlink(missing_ok=True)
+            return {"deleted": len(doomed), "bytes": sum(size for _, size in doomed), "skipped": len(rows) - len(doomed)}
+        finally:
+            db.close()
+
+
+def delete_identities(uids: list[str], in_use: set[str] = frozenset()) -> dict[str, Any]:
+    """Deletes identities for good: their saved login and every backup of theirs (Original, Latest
+    and hidden copies), all or none. The caller has checked that nothing uses them. A backup a
+    running restore still copies (`in_use`) stops the whole delete. Observations and restore
+    history keep the UID as a record."""
+    wanted = list(dict.fromkeys(uids))
+    with _lock:
+        db = _connect()
+        try:
+            marks = ", ".join("?" * len(wanted))
+            found = [row[0] for row in db.execute(f"SELECT uid FROM identities WHERE uid IN ({marks})", wanted)] if wanted else []
+            backup_ids = [row[0] for row in db.execute(
+                f"SELECT id FROM backups WHERE identity_uid IN ({', '.join('?' * len(found))})", found)] if found else []
+            busy = [backup_id for backup_id in backup_ids if backup_id in in_use]
+            if busy:
+                raise BackupInUse(busy)
+            with db:
+                for uid in found:
+                    db.execute("UPDATE identities SET original_backup_id = NULL, latest_backup_id = NULL WHERE uid = ?", (uid,))
+                for backup_id in backup_ids:
+                    db.execute("DELETE FROM backups WHERE id = ?", (backup_id,))
+                for uid in found:
+                    db.execute("DELETE FROM identities WHERE uid = ?", (uid,))
+            for backup_id in backup_ids:
+                (LIBRARY_DIR / f"{backup_id}.tar.gz").unlink(missing_ok=True)
+            return {"deleted": found, "backups": len(backup_ids),
+                    "missing": [uid for uid in wanted if uid not in found]}
+        finally:
+            db.close()
+
+
+class SlotError(ValueError):
+    """Use original was asked of an identity it does not apply to."""
+
+
+def mark_broken(backup_id: str) -> bool:
+    """Records that a backup cannot be restored (its file is damaged, or is not a valid backup).
+    It stays where it is: an identity's broken Latest is what offers Use original. Returns whether
+    a backup was marked now."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                return bool(db.execute("UPDATE backups SET broken = ? WHERE id = ? AND broken IS NULL",
+                                       (_now(), backup_id)).rowcount)
+        finally:
+            db.close()
+
+
+def use_original(uid: str) -> dict[str, Any]:
+    """Makes the identity's Original the backup in use, because its Latest is broken. The broken
+    Latest becomes a hidden copy (kept on disk). Nothing on a phone changes: restoring it is the
+    person's next step. Returns the identity's new {original_backup_id, latest_backup_id}."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                row = db.execute("""SELECT i.original_backup_id, i.latest_backup_id, l.broken AS latest_broken,
+                                           o.broken AS original_broken
+                                    FROM identities i LEFT JOIN backups l ON l.id = i.latest_backup_id
+                                    LEFT JOIN backups o ON o.id = i.original_backup_id WHERE i.uid = ?""",
+                                 (uid,)).fetchone()
+                if row is None:
+                    raise SlotError("That Facebook identity is not in the library.")
+                if not row["original_backup_id"]:
+                    raise SlotError("This identity has no original backup to go back to.")
+                if row["original_backup_id"] == row["latest_backup_id"]:
+                    raise SlotError("The original backup is already the one in use.")
+                if row["latest_backup_id"] and row["latest_broken"] is None:
+                    raise SlotError("The latest backup is not marked broken, so it stays the one in use.")
+                if row["original_broken"] is not None:
+                    raise SlotError("The original backup is broken too.")
+                db.execute("UPDATE identities SET latest_backup_id = original_backup_id, updated = ? WHERE uid = ?",
+                           (_now(), uid))
+                return {"original_backup_id": row["original_backup_id"], "latest_backup_id": row["original_backup_id"]}
         finally:
             db.close()
 
@@ -585,11 +866,33 @@ def listing() -> list[dict[str, Any]]:
         db = _connect()
         try:
             return [dict(row) for row in db.execute(
-                """SELECT b.*, i.name AS identity_name, COALESCE(i.notes, '') AS identity_notes
-                   FROM backups b LEFT JOIN identities i ON i.uid = b.identity_uid
-                   ORDER BY b.created DESC""")]
+                f"""SELECT b.*, i.name AS identity_name, COALESCE(i.notes, '') AS identity_notes, {_SLOT_SQL} AS slot
+                    FROM backups b LEFT JOIN identities i ON i.uid = b.identity_uid
+                    ORDER BY b.created DESC""")]
         finally:
             db.close()
+
+
+def slot_summary() -> dict[str, Any]:
+    """How the library is sorted into Original / Latest / hidden copies / Unidentified, and the
+    identities whose backups were filed in more than one folder (the identity kept the newest)."""
+    with _lock:
+        db = _connect()
+        try:
+            counts = dict(db.execute(f"""SELECT {_SLOT_SQL} AS slot, COUNT(*) FROM backups b
+                                         LEFT JOIN identities i ON i.uid = b.identity_uid GROUP BY slot""").fetchall())
+            identities_total, with_latest, without_backup = db.execute(
+                """SELECT COUNT(*), COUNT(latest_backup_id),
+                          SUM(NOT EXISTS (SELECT 1 FROM backups b WHERE b.identity_uid = identities.uid))
+                   FROM identities""").fetchone()
+            split = [row[0] for row in db.execute(
+                """SELECT b.identity_uid FROM backups b WHERE b.identity_uid IS NOT NULL AND b.folder_id IS NOT NULL
+                   GROUP BY b.identity_uid HAVING COUNT(DISTINCT b.folder_id) > 1 ORDER BY b.identity_uid""")]
+        finally:
+            db.close()
+    return {"identities": identities_total, "with_latest": with_latest, "without_backup": without_backup or 0,
+            **{slot: counts.get(slot, 0) for slot in (SLOT_LATEST, SLOT_ORIGINAL, SLOT_HIDDEN, SLOT_UNIDENTIFIED)},
+            "split_folders": split}
 
 
 def delete_backups(backup_ids: list[str], in_use: set[str] = frozenset()) -> dict[str, list[str]]:
@@ -607,6 +910,9 @@ def delete_backups(backup_ids: list[str], in_use: set[str] = frozenset()) -> dic
                 raise BackupInUse(busy)
             with db:
                 for backup_id in found:
+                    # The database clears these itself; the pre-database file has no foreign keys.
+                    db.execute("UPDATE identities SET original_backup_id = NULL WHERE original_backup_id = ?", (backup_id,))
+                    db.execute("UPDATE identities SET latest_backup_id = NULL WHERE latest_backup_id = ?", (backup_id,))
                     db.execute("DELETE FROM backups WHERE id = ?", (backup_id,))
             # Files go once their records are gone: a crash here leaves only orphan files, never a
             # record whose archive is missing.
@@ -684,24 +990,10 @@ def delete_folder(folder_id: str) -> int:
         try:
             with db:
                 moved = db.execute("UPDATE backups SET folder_id = NULL WHERE folder_id = ?", (folder_id,)).rowcount
+                db.execute("UPDATE identities SET folder_id = NULL WHERE folder_id = ?", (folder_id,))
                 if not db.execute("DELETE FROM backup_folders WHERE id = ?", (folder_id,)).rowcount:
                     raise FolderError("That folder no longer exists.")
             return moved
-        finally:
-            db.close()
-
-
-def move_backups(backup_ids: list[str], folder_id: str | None) -> int:
-    """Files the backups into a folder, or takes them out of any (None). Returns how many moved."""
-    wanted = list(dict.fromkeys(backup_ids))
-    with _lock:
-        db = _connect()
-        try:
-            if folder_id is not None and not db.execute("SELECT 1 FROM backup_folders WHERE id = ?", (folder_id,)).fetchone():
-                raise FolderError("That folder no longer exists.")
-            with db:
-                return sum(db.execute("UPDATE backups SET folder_id = ? WHERE id = ?", (folder_id, backup_id)).rowcount
-                           for backup_id in wanted)
         finally:
             db.close()
 

@@ -287,6 +287,31 @@ def test_a_warming_visit_saves_the_page_name_and_followers_it_read(world, monkey
     assert saved == [("phone_1", {"kind": "page", "name": "DailyScope USA", "followers": 1200})]
 
 
+def test_page_info_retry_completes_without_opening_the_phone_when_all_fields_are_done(world, monkeypatch):
+    from backend.services import page_info
+
+    monkeypatch.setattr(android_jobs, "load_queue_for", lambda _: copy.deepcopy(world["queue"]))
+    monkeypatch.setattr(page_info, "load_plan", lambda _: {
+        "plan": {"bio": "Existing bio"}, "fields": {"bio": True},
+        "last_run": {"fields": {"bio": "already_set"}},
+    })
+    monkeypatch.setattr(page_info, "load_kit", lambda: {"overwrite": False})
+    saved = []
+    monkeypatch.setattr(page_info, "_save_plan", lambda pid, plan: saved.append(plan))
+    runner(monkeypatch, world, [], {"status": "completed"})
+
+    result = asyncio.run(android_jobs.execute_queue_phone(warming_claim(world, {"page_info": True})))
+
+    assert result == {"success": True, "status": "completed"}
+    ex = execution(world)
+    assert ex["status"] == "completed" and ex["error"] is None
+    assert ex["logs"] == ["This Page already has every chosen field."]
+    assert world["opened"] == world["runs"] == []
+    assert saved[0]["status"] == "done"
+    assert saved[0]["last_run"]["fields"] == {"bio": "already_set"}
+    assert android_devices.job_on(SERIAL) is None
+
+
 def test_a_warming_visit_that_finds_the_account_stopped_holds_it(world, monkeypatch):
     held = []
 

@@ -1,8 +1,9 @@
 """Set up account makes a user's account from the login the phone showed, without signing in."""
 import pytest
+from fastapi import HTTPException
 
 from backend.modules.page_manager import library as page_library, pages
-from backend.modules.phone_manager import identities, jobs, set_up_account
+from backend.modules.phone_manager import identities, jobs, router, set_up_account
 from backend.services import android_devices
 
 UID = "61585519291058"
@@ -19,8 +20,8 @@ def phone(monkeypatch):
     monkeypatch.setattr(identities, "identity_on_user", lambda phone, user_id, serial: state["held"])
     monkeypatch.setattr(identities, "active_account_with", lambda uid, except_profile=None: state["owner"])
 
-    def import_user(serial, user_id, name, *, auto_proxy=False, group=""):
-        state["imported"].append((serial, user_id, name, auto_proxy))
+    def import_user(serial, user_id, name, *, require_proxy=False, group=""):
+        state["imported"].append((serial, user_id, name, require_proxy))
         state["groups"].append(group)
         return {"id": "profile_100", "name": "Baeha Sijabat"}
     monkeypatch.setattr(android_devices, "import_user", import_user)
@@ -40,6 +41,19 @@ def test_it_creates_the_account_named_from_facebook_with_a_proxy_and_its_page(ph
 def test_with_several_pages_none_is_picked(phone):
     phone["pages"] = [{"page_id": "1", "name": "A"}, {"page_id": "2", "name": "B"}]
     assert set_up_account.set_up("PIXEL", 22)["page_id"] is None and phone["working"] == []
+
+
+def test_setup_reports_unavailable_proxy_to_the_desktop(phone, monkeypatch):
+    def no_proxy(*args, **kwargs):
+        raise android_devices.PhoneProxyUnavailable("No eligible phone proxy has room.")
+
+    monkeypatch.setattr(android_devices, "import_user", no_proxy)
+    with pytest.raises(HTTPException) as error:
+        router.set_up_account_for_user("PIXEL", 22)
+
+    assert error.value.status_code == 409
+    assert error.value.detail == {"code": "phone_proxy_unavailable", "error": "No eligible phone proxy has room."}
+    assert phone["working"] == []
 
 
 def test_existing_companion_account_can_be_relinked_for_normal_setup(phone):

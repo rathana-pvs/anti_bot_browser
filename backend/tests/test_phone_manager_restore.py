@@ -715,3 +715,38 @@ def test_a_user_without_facebook_or_setup_is_readied_then_restored(tmp_path):
     # Set up and installed before anything is written.
     first_write = next(index for index, call in enumerate(phone.calls) if call[0] == "push")
     assert phone.calls.index(("install_existing", 11)) < first_write
+
+
+# --- the Library: a backup found unusable is marked broken --------------------------------------------
+
+def test_a_backup_whose_file_changed_is_marked_broken(phone, tmp_path):
+    backup = own_backup(tmp_path, NEW)
+    library.archive_path(backup).write_bytes(b"tampered")
+    with pytest.raises(jobs.AdmissionRefused):
+        jobs.start_restore(USB, 10, "phone_manager", backup["id"], client=phone)
+    assert library.get(backup["id"])["broken"] is not None
+
+
+def test_only_an_invalid_archive_marks_the_backup_broken_not_a_phone_failure(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, ALICE_FILES, profile_id="acct11")
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(snapshot=SNAPSHOT, result={
+        "status": "failed", "error": "Unlock this user", "rollback_failed": False, "data_changed": False})))
+    wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
+    assert library.get(backup["id"])["broken"] is None
+
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(snapshot=SNAPSHOT, result={
+        "status": "failed", "error": "The backup has no app files.", "rollback_failed": False,
+        "archive_invalid": True, "data_changed": False})))
+    wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
+    assert library.get(backup["id"])["broken"] is not None
+
+
+def test_the_worker_says_when_the_archive_itself_is_invalid(tmp_path):
+    out = tmp_path / "job"
+    out.mkdir()
+    (out / restore_op.SOURCE_NAME).write_bytes(b"not a gzip file")
+    phone = FilesPhone()
+    assert restore_op.run_worker(["--serial", USB, "--user", "11", "--out", str(out)], client=phone) == 1
+    result = restore_op.read_result(out)
+    assert result["archive_invalid"] is True and result["data_changed"] is False
+    assert phone.fs[11] == OLD

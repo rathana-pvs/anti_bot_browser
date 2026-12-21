@@ -1,6 +1,4 @@
 """Phone Manager routes. Desktop-only: the module registry refuses them through the web gateway."""
-import hashlib
-import json
 import shutil
 import tempfile
 import threading
@@ -15,7 +13,7 @@ from starlette.requests import ClientDisconnect
 
 from backend.core.jobs import maintenance_jobs
 from backend.core.resources import phone_reservations
-from backend.modules.phone_manager import flashing, hybrid_library, magisk_apk, identities, identity_import, jobs, leftovers, library, pixel_images, set_up_account
+from backend.modules.phone_manager import flashing, hybrid_library, magisk_apk, identities, identity_import, jobs, leftovers, library, library_export, pixel_images, set_up_account
 from backend.services import android_devices
 from backend.services.adb_client import AdbError
 
@@ -256,6 +254,8 @@ def set_up_account_for_user(serial: str, user_id: int) -> dict:
     read), from what the phone showed: no new sign-in. The caller starts its setup."""
     try:
         return set_up_account.set_up(serial, user_id)
+    except android_devices.PhoneProxyUnavailable as exc:
+        raise HTTPException(status_code=409, detail={"code": "phone_proxy_unavailable", "error": str(exc)}) from exc
     except jobs.AdmissionRefused as exc:
         raise _refusal(exc) from exc
 
@@ -363,25 +363,13 @@ def list_leftovers() -> list[dict]:
     return leftovers.find()
 
 
-@router.get("/identities")
-def list_identities() -> list[dict]:
-    """Facebook identities known to Phone Manager, with the accounts that are them. No credentials."""
-    accounts: dict[str, list] = {}
-    root = android_devices.PROFILES_DIR
-    for folder in sorted(root.iterdir()) if root.exists() else []:
-        uid = identities.account_uid(folder.name)
-        if uid:
-            config = identities._config(folder.name) or {}
-            accounts.setdefault(uid, []).append({
-                "profile_id": config.get("id") or folder.name, "name": config.get("name") or folder.name,
-                "detached": bool(android_devices.detached_reason(config.get("runtime")))})
-    return [{**row, "accounts": accounts.get(row["uid"], [])} for row in library.identities()]
-
-
 @router.post("/identities/import", status_code=202)
-async def import_identities(request: Request, collection: str | None = None) -> dict:
+async def import_identities(request: Request, collection: str | None = None, folder_id: str | None = None) -> dict:
     """Stream the selected export ZIP privately; a background job files its accounts (with their
-    credentials) and Facebook backups. `collection` names the imported backups' group."""
+    credentials) and Facebook backups. `collection` names the imported backups' group; `folder_id`
+    files every imported account in that Library folder."""
+    if folder_id is not None and not any(folder["id"] == folder_id for folder in library.folders()):
+        raise HTTPException(status_code=404, detail="That folder no longer exists.")
     collection = " ".join((collection or "").split())[:200] or None
     try:
         length = int(request.headers["content-length"]) if "content-length" in request.headers else None
@@ -412,7 +400,7 @@ async def import_identities(request: Request, collection: str | None = None) -> 
                 await run_in_threadpool(upload.write, chunk)
         if received == 0 or (length is not None and received != length):
             raise HTTPException(status_code=400, detail="The ZIP upload was empty or incomplete.")
-        job = identity_import.start(upload, jobs.MODULE, collection)
+        job = identity_import.start(upload, jobs.MODULE, collection, folder_id)
         handed_off = True
     except ClientDisconnect:
         raise HTTPException(status_code=400, detail="The ZIP upload was interrupted.") from None
@@ -482,16 +470,9 @@ def own_backups() -> list[dict]:
             for backup in backups]
 
 
-@router.get("/backups/revision")
-def own_backups_revision() -> dict:
-    """A fingerprint of what `GET /backups` would return now, so the app can check for changes in
-    the background without downloading the whole list."""
-    payload = json.dumps([own_backups(), library.folders()], sort_keys=True, separators=(",", ":"), default=str)
-    return {"revision": hashlib.sha256(payload.encode()).hexdigest()[:32]}
-
-
 def _identity_use() -> dict[str, dict]:
-    """Per UID: {account: {profile_id, name}|None, where: "PC" | "<phone> · <user>"|None, surface: pc|phone}."""
+    """Per UID: {account: {profile_id, name}|None, where: "PC" | "<phone> · <user>"|None, surface: pc|phone,
+    and on a phone `phone` (its serial) and `user_id`, so the Library can back that user up}."""
     devices = android_devices.load_store().get("devices", {})
 
     def phone_user(serial: str | None, user_id, user_name) -> str:
@@ -512,66 +493,119 @@ def _identity_use() -> dict[str, dict]:
         phone = runtime.get("kind") == android_devices.ANDROID_RUNTIME
         use.setdefault(uid, {"account": {"profile_id": config.get("id") or folder.name,
                                          "name": config.get("name") or folder.name}, "where": where,
-                             "surface": "phone" if phone else "pc"})
+                             "surface": "phone" if phone else "pc",
+                             **({"phone": android_devices.canonical_serial(runtime.get("device_serial") or ""),
+                                 "user_id": runtime.get("android_user_id")} if phone else {})})
     for held in library.current_holders():
         if held.get("uid") and held["uid"] not in use:
             use[held["uid"]] = {"account": None, "where": phone_user(held.get("phone"), held.get("user_id"), held.get("user_name")),
-                                "surface": "phone"}
+                                "surface": "phone", "phone": android_devices.canonical_serial(held.get("phone") or ""),
+                                "user_id": held.get("user_id")}
     return use
 
 
-# How many backups one export or delete may take.
+# How many backups or accounts one delete may take.
 MAX_BACKUPS_AT_ONCE = 2000
 
 
-class ExportBackupsRequest(BaseModel):
-    ids: list[str]
-    folder: str = Field(min_length=1, max_length=4096)
-
-
-# Export runs, newest last; in memory, since an export only copies files and can simply be run again.
+# Library ZIP export runs, newest last; in memory, since an export only writes a file and can simply be run again.
 _exports: dict[str, dict] = {}
 _exports_lock = threading.Lock()
 _KEEP_EXPORTS = 20
 
 
-def _run_export(export_id: str, ids: list[str], folder: Path) -> None:
-    def progress(state: dict) -> None:
-        with _exports_lock:
-            _exports[export_id].update(state)
-    try:
-        result = library.export_backups(ids, folder, progress)
-        change = {"state": "done", **result}
-    except (OSError, ValueError) as exc:
-        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
-        change = {"state": "failed", "error": f"The backups could not be copied there: {reason}"[:300]}
-    with _exports_lock:
-        _exports[export_id].update(change, current=None)
+class ExportIdentitiesRequest(BaseModel):
+    uids: list[str] = Field(min_length=1, max_length=library_export.MAX_ACCOUNTS)
+    # Omitted for text: the file comes back to the page to save instead.
+    folder: str | None = Field(default=None, min_length=1, max_length=4096)
+    columns: list[str] = Field(default=list(library_export.DEFAULT_COLUMNS), max_length=len(library_export.TEXT_COLUMNS))
+    header: bool = False
 
 
-@router.post("/backups/export")
-def export_backups(request: ExportBackupsRequest) -> dict:
-    """Starts copying Phone Manager backups into a folder the person chose on this computer; follow
-    it with GET /backups/export/{id}. The archives hold logged-in Facebook data, so they are only ever
-    written where the person asked."""
-    if not request.ids or len(request.ids) > MAX_BACKUPS_AT_ONCE:
-        raise HTTPException(status_code=400, detail=f"Choose between 1 and {MAX_BACKUPS_AT_ONCE} backups to export.")
-    folder = Path(request.folder)
+def _export_rows(uids: list[str]) -> tuple[list[dict], dict[str, str]]:
+    """The Library rows to export, in the order asked, and folder names by id."""
+    listing = identity_library()
+    by_uid = {row["uid"]: row for row in listing["identities"]}
+    rows = [by_uid[uid] for uid in dict.fromkeys(uids) if uid in by_uid]
+    if not rows:
+        raise HTTPException(status_code=404, detail="None of these accounts are in the Library.")
+    return rows, {folder["id"]: folder["name"] for folder in listing["folders"]}
+
+
+def _export_folder(value: str) -> Path:
+    folder = Path(value)
     try:
         library.check_export_folder(folder)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return folder
+
+
+@router.get("/identities/export/columns")
+def export_columns() -> dict:
+    return {"columns": [{"id": key, "label": label} for key, label in library_export.TEXT_COLUMNS.items()],
+            "default": list(library_export.DEFAULT_COLUMNS)}
+
+
+@router.post("/identities/export/text")
+def export_identities_text(request: ExportIdentitiesRequest) -> dict:
+    """Exports accounts as one `|`-separated line each, with the columns asked, in their order. Into
+    the folder given, or returned as `content` for the page to save. It holds passwords and 2FA
+    secrets in plain text."""
+    rows, folder_names = _export_rows(request.uids)
+    try:
+        lines, replaced = library_export.text_lines(rows, request.columns, header=request.header, folder_names=folder_names)
+    except library_export.ExportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    accounts = len(rows)
+    if request.folder is None:
+        return {"content": "\n".join(lines) + "\n", "filename": f"accounts-{library_export._stamp()}.txt",
+                "accounts": accounts, "replaced": replaced}
+    folder = _export_folder(request.folder)
+    try:
+        path = library_export.write_text(folder, lines)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"The file could not be written there: {exc.strerror or exc}") from exc
+    return {"path": str(path), "accounts": accounts, "replaced": replaced}
+
+
+def _run_zip_export(export_id: str, rows: list[dict], payload: bytes, folder: Path) -> None:
+    def progress(state: dict) -> None:
+        with _exports_lock:
+            _exports[export_id].update(state)
+    try:
+        result = library_export.write_zip(folder, rows, payload, progress)
+        change = {"state": "done", **result}
+    except (OSError, ValueError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        change = {"state": "failed", "error": f"The ZIP could not be written there: {reason}"[:300]}
+    with _exports_lock:
+        _exports[export_id].update(change, current=None)
+
+
+@router.post("/identities/export/zip")
+def export_identities_zip(request: ExportIdentitiesRequest) -> dict:
+    """Starts writing accounts and their Latest backups as a ZIP in the import format into the folder
+    given; follow it with GET /backups/export/{id}."""
+    if request.folder is None:
+        raise HTTPException(status_code=400, detail="Choose a folder to save the ZIP in.")
+    folder = _export_folder(request.folder)
+    rows, folder_names = _export_rows(request.uids)
+    try:
+        payload, _backups = library_export.check_zip(rows, folder_names)
+    except library_export.ExportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     export_id = uuid.uuid4().hex
     with _exports_lock:
-        _exports[export_id] = {"id": export_id, "state": "running", "folder": str(folder), "done": 0,
-                               "total": len(set(request.ids)), "current": None, "bytes_done": 0, "bytes_total": 0,
-                               "exported": [], "missing": [], "error": None}
+        _exports[export_id] = {"id": export_id, "kind": "zip", "state": "running", "folder": str(folder), "done": 0,
+                               "total": 0, "current": None, "bytes_done": 0, "bytes_total": 0, "accounts": len(rows),
+                               "path": None, "exported": [], "missing": [], "error": None}
         for old in list(_exports)[:-_KEEP_EXPORTS]:
             if _exports[old]["state"] != "running":
                 del _exports[old]
         started = dict(_exports[export_id])
-    threading.Thread(target=_run_export, args=(export_id, list(request.ids), folder),
-                     name=f"pm-export-{export_id[:8]}", daemon=True).start()
+    threading.Thread(target=_run_zip_export, args=(export_id, rows, payload, folder),
+                     name=f"pm-zip-export-{export_id[:8]}", daemon=True).start()
     return started
 
 
@@ -588,15 +622,123 @@ class BackupFolderRequest(BaseModel):
     name: str = Field(max_length=200)
 
 
-class MoveBackupsRequest(BaseModel):
-    ids: list[str]
+@router.get("/identities/library")
+def identity_library() -> dict:
+    """The Library: one row per Facebook identity, and the Unidentified backups.
+
+    `location` is `on_device` when an account (PC or phone) is it, a phone user was last seen
+    holding it, or it admins a Page in Page Manager; otherwise `unused`. `attention` holds the
+    person's own flag (`manual`), the active account's health attention from warming, queued posting
+    or Check now (`system`), and for an identity with no account the reason its last account had
+    (`last`). `flagged` is whether any of them is set. `backup` is the Latest backup, the only one
+    shown; `can_use_original` offers Use original when it is broken."""
+    rows = library.library_rows()
+    use = _identity_use()
+    admin_of = _pages_by_admin({row["uid"] for row in rows["identities"]})
+    remembered = {row["uid"]: row["attention_last_at"] or 0 for row in rows["identities"] if row["attention_last"]}
+    system, passed, detached = identities.account_attention(remembered)
+    if passed:
+        library.clear_remembered_attention(passed)
+    result = []
+    for row in rows["identities"]:
+        uid = row["uid"]
+        in_use, pages = use.get(uid), admin_of.get(uid, [])
+        manual = {"at": row["attention_at"], "note": row["attention_note"]} if row["attention_at"] else None
+        last = None
+        if not in_use or not (in_use.get("account")):
+            if row["attention_last"] and uid not in passed:
+                last = {"reason": row["attention_last"], "at": row["attention_last_at"]}
+            elif uid in detached:
+                last = {"reason": detached[uid]["reason"], "at": None}
+        attention = {"manual": manual, "system": system.get(uid), "last": last}
+        result.append({**{key: value for key, value in row.items()
+                          if key not in ("attention_at", "attention_note", "attention_last", "attention_last_at")},
+                       "location": "on_device" if in_use or pages else "unused", "in_use": in_use, "pages": pages,
+                       "attention": attention, "flagged": any(attention.values())})
+    return {"identities": result, "unidentified": rows["unidentified"], "folders": library.folders(),
+            "hidden_copies": library.hidden_copies()}
+
+
+@router.post("/library/hidden-copies/delete")
+def delete_hidden_copies() -> dict:
+    """Frees disk space by deleting the older backups the Library keeps out of sight. Originals,
+    Latest backups, Unidentified backups and Hybrid's library are never touched; a copy a running
+    restore uses is skipped."""
+    return library.delete_hidden_copies(_backups_restoring())
+
+
+class AttentionRequest(BaseModel):
+    on: bool
+    note: str | None = Field(default=None, max_length=library.ATTENTION_NOTE_MAX * 2)
+
+
+@router.put("/identities/{uid}/attention")
+def set_identity_attention(uid: str, request: AttentionRequest) -> dict:
+    """The person's own attention flag on an identity; only they clear it."""
+    if not identities.UID_RE.fullmatch(uid):
+        raise HTTPException(status_code=400, detail="Not a Facebook UID.")
+    if not library.set_attention(uid, request.on, request.note):
+        raise HTTPException(status_code=404, detail="That Facebook identity is not in the library.")
+    return {"uid": uid, "on": request.on}
+
+
+class MoveIdentitiesRequest(BaseModel):
+    uids: list[str] = Field(max_length=5000)
     folder_id: str | None = None
 
 
-@router.get("/backup-folders")
-def backup_folders() -> list[dict]:
-    """Folders the person files Phone Manager backups into, by name, each with its backup count."""
-    return library.folders()
+@router.post("/identities/move")
+def move_identities(request: MoveIdentitiesRequest) -> dict:
+    """Files identities into a folder, or into none (Other)."""
+    try:
+        return {"moved": library.move_identities(request.uids, request.folder_id)}
+    except library.FolderError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+class DeleteIdentitiesRequest(BaseModel):
+    uids: list[str]
+
+
+@router.post("/identities/delete")
+def delete_identities(request: DeleteIdentitiesRequest) -> dict:
+    """Deletes Unused identities for good: the saved login and every backup of each. Refused, all or
+    none, when one is on a device (an account, a phone user, or a Page admin) or a running restore
+    uses one of its backups."""
+    if not request.uids or len(request.uids) > MAX_BACKUPS_AT_ONCE:
+        raise HTTPException(status_code=400, detail=f"Choose between 1 and {MAX_BACKUPS_AT_ONCE} identities to delete.")
+    use = _identity_use()
+    admin_of = _pages_by_admin(set(request.uids))
+    on_device = [uid for uid in request.uids if use.get(uid) or admin_of.get(uid)]
+    if on_device:
+        raise HTTPException(status_code=409, detail=f"{len(on_device)} of these identities are on a device or admin a Page; "
+                                                    "only Unused identities can be deleted.")
+    try:
+        return library.delete_identities(request.uids, _backups_restoring())
+    except library.BackupInUse as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _backups_restoring() -> set[str]:
+    return {job["target"].get("backup_id") for job in maintenance_jobs.running()
+            if job.get("module") == jobs.MODULE and job.get("operation") == jobs.RESTORE
+            and job.get("target", {}).get("source") == "phone_manager"}
+
+
+@router.post("/identities/{uid}/use-original")
+def use_original_backup(uid: str) -> dict:
+    """Its Latest backup is broken: make the Original the one in use. Nothing on a phone changes."""
+    try:
+        return {"uid": uid, **library.use_original(uid)}
+    except library.SlotError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/library/summary")
+def library_summary() -> dict:
+    """How the backups are sorted per identity (Original, Latest, hidden copies, Unidentified), and
+    the identities whose backups sat in more than one folder before the move to the Library."""
+    return library.slot_summary()
 
 
 @router.post("/backup-folders")
@@ -618,20 +760,9 @@ def rename_backup_folder(folder_id: str, request: BackupFolderRequest) -> dict:
 
 @router.delete("/backup-folders/{folder_id}")
 def delete_backup_folder(folder_id: str) -> dict:
-    """Removes a folder. Its backups are kept and become unfiled."""
+    """Removes a folder. Its accounts (and any backups filed in it) are kept, in no folder."""
     try:
         return {"unfiled": library.delete_folder(folder_id)}
-    except library.FolderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@router.post("/backups/move")
-def move_backups(request: MoveBackupsRequest) -> dict:
-    """Files backups into a folder, or takes them out of any (`folder_id` null)."""
-    if not request.ids or len(request.ids) > MAX_BACKUPS_AT_ONCE:
-        raise HTTPException(status_code=400, detail=f"Choose between 1 and {MAX_BACKUPS_AT_ONCE} backups to move.")
-    try:
-        return {"moved": library.move_backups(request.ids, request.folder_id)}
     except library.FolderError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

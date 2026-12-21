@@ -245,7 +245,9 @@ def caption_key(caption: str) -> str:
     return words[:20] if len(squash(words[:20])) >= 6 else ""
 
 
-def load_templates(names=("comment", "send", "home_tab", "feed_tab", "create", "create_round", "composer_photo")) -> dict[str, np.ndarray]:
+def load_templates(names=("comment", "send", "home_tab", "feed_tab", "create", "create_round", "composer_photo",
+                          "page_edit_toolbar", "page_edit_cover", "page_edit_action",
+                          "page_edit_options", "page_toolbar_options")) -> dict[str, np.ndarray]:
     templates = {name: cv2.imread(str(TEMPLATE_DIR / f"{name}.png")) for name in names}
     missing = [name for name, image in templates.items() if image is None]
     if missing:
@@ -260,9 +262,13 @@ ICON_SPREAD = {"create": 0.12, "create_round": 0.12}
 
 
 def find_template(image: np.ndarray, template: np.ndarray, below: float | None = None,
-                  spread: float = 0.06) -> Point | None:
-    """Centre of the best match at the frame's scale (searched ±`spread`), or None under the threshold."""
-    scale = image.shape[1] / TEMPLATE_WIDTH
+                  spread: float = 0.06, *, frame_width: int | None = None,
+                  allow_inverted: bool = False) -> Point | None:
+    """Find an icon at the frame's scale. For a crop, pass the uncropped frame width.
+
+    With `allow_inverted`, also match the same shape with opposite foreground and background polarity.
+    """
+    scale = (frame_width or image.shape[1]) / TEMPLATE_WIDTH
     offset = 0 if below is None else max(0, int(below))
     area = image[offset:]
     best_score, best = 0.0, None
@@ -270,7 +276,9 @@ def find_template(image: np.ndarray, template: np.ndarray, below: float | None =
         small = cv2.resize(template, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
         if area.shape[0] < small.shape[0] or area.shape[1] < small.shape[1]:
             continue
-        _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(area, small, cv2.TM_CCOEFF_NORMED))
+        low, score, inverted_loc, loc = cv2.minMaxLoc(cv2.matchTemplate(area, small, cv2.TM_CCOEFF_NORMED))
+        if allow_inverted and -low > score:
+            score, loc = -low, inverted_loc
         if score > best_score:
             best_score = score
             best = (loc[0] + small.shape[1] / 2, loc[1] + offset + small.shape[0] / 2)

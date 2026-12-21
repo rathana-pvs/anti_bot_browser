@@ -144,10 +144,16 @@ export async function importDeviceUser(serial: string, userId: number, name: str
   return res.json();
 }
 
+export class PhoneProxyUnavailableError extends Error {}
+
 /** Makes a local account from the user's known Facebook identity or existing companion label,
  *  on a free proxy. The caller then starts ordinary account setup. */
 export async function setUpPhoneAccount(serial: string, userId: number): Promise<{ profile: Profile; page_id: string | null }> {
   const res = await fetch(`${API_BASE}/phone-manager/phones/${encodeURIComponent(serial)}/users/${userId}/set-up-account`, { method: 'POST' });
+  if (res.status === 409) {
+    const payload = await res.clone().json().catch(() => null);
+    if (payload?.detail?.code === 'phone_proxy_unavailable') throw new PhoneProxyUnavailableError(payload.detail.error);
+  }
   if (!res.ok) throw await apiError(res, 'Could not set up the account');
   return res.json();
 }

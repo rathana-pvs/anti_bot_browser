@@ -313,7 +313,7 @@ async def execute_queue_phone(claim_res: dict) -> dict:
 async def execute_queue_warming(claim_res: dict) -> dict:
     """Runs one claimed warming item on its phone: browsing only, nothing published, so a stopped
     visit is simply failed and leaves no post cooldown behind."""
-    from backend.services.automation_service import _delayed_dispatch, active_automation_tasks
+    from backend.services.automation_service import _delayed_dispatch, active_automation_tasks, normalize_stored_log
     execution, post = claim_res["targetExec"], claim_res["targetPost"]
     execution_id, lease_id = execution["execution_id"], claim_res["leaseId"]
     profile_id = execution["profile_id"]
@@ -333,7 +333,7 @@ async def execute_queue_warming(claim_res: dict) -> dict:
             if status == "completed":
                 apply_warming_result(ex, result)
         _update(execution_id, lease_id, change)
-        if status == "completed":
+        if status == "completed" and result is not None:
             from backend.services import facebook_page
             facebook_page.record_from_result(profile_id, result, execution_id)
         if fill_page:
@@ -364,18 +364,24 @@ async def execute_queue_warming(claim_res: dict) -> dict:
               "last_activity_at": now_iso(), "lifecycle_active": True, "surface": "phone"}
     active_automation_tasks[profile_id] = record
     try:
+        if fill_page:
+            from backend.services import page_info
+            try:
+                plan_file = page_info.runner_plan_file(profile_id, execution_id)
+            except page_info.AlreadyFilled as complete:
+                message = str(complete)
+                record.update(status="completed", current_stage="completed",
+                              logs=[normalize_stored_log(message, profile_id)])
+                return finish("completed", None, logs=[message])
+            except ValueError as missing:
+                record["status"] = "failed"
+                return finish("failed_before_publish", str(missing))
         opened = await asyncio.to_thread(android_network.open_account, profile_id, True)
         if not opened["ready"]:
             record["status"] = "failed"
             return finish("failed_before_publish", f"The phone account is not ready: {opened.get('reason')}")
         evidence = PROFILES_DIR / profile_id / "automation_evidence" / execution_id
         if fill_page:
-            from backend.services import page_info
-            try:
-                plan_file = page_info.runner_plan_file(profile_id, execution_id)
-            except ValueError as missing:
-                record["status"] = "failed"
-                return finish("failed_before_publish", str(missing))
             args = ["--serial", serial, "--user", str(user_id), "--task", "page_info", "--plan", str(plan_file),
                     "--evidence-dir", str(evidence)]
         elif add_email:

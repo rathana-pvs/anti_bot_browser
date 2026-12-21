@@ -14,7 +14,6 @@ import { CopyUid } from '../../components/CopyUid';
 import { Alert } from '../../components/ui/Alert';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
-import { Checkbox } from '../../components/ui/Checkbox';
 import { Dialog } from '../../components/ui/Dialog';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Field } from '../../components/ui/Field';
@@ -55,7 +54,8 @@ export function PagesPage({ active, focus, onOpenAccount }: {
   const [selected, setSelected] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<'active' | 'archived' | 'all'>('active');
-  const [attentionOnly, setAttentionOnly] = useState(false);
+  const [healthFilter, setHealthFilter] = useState<'any' | 'attention' | 'danger' | 'ok'>('any');
+  const [linkFilter, setLinkFilter] = useState<'any' | 'linked' | 'unlinked'>('any');
   const [scanning, setScanning] = useState(false);
   const { showAlert, showConfirm, showToast } = useAppDialog();
   const [transferring, setTransferring] = useState<'export' | 'import' | null>(null);
@@ -96,7 +96,8 @@ export function PagesPage({ active, focus, onOpenAccount }: {
     if (!focus) return;
     setSelected(focus.pageId);
     setSearch('');
-    setAttentionOnly(false);
+    setHealthFilter('any');
+    setLinkFilter('any');
   }, [focus]);
   // Once the linked Page is loaded, show it even if the status filter would hide it (once per link).
   const focusShown = useRef<{ pageId: string } | null>(null);
@@ -108,20 +109,31 @@ export function PagesPage({ active, focus, onOpenAccount }: {
     if (status !== 'all' && page.status !== status) setStatus('all');
   }, [focus, overview, status]);
 
-  const visible = useMemo(() => (overview?.pages ?? []).filter(page => {
-    const text = search.trim().toLowerCase();
-    if (text && ![page.name, page.page_id, page.username ?? '', ...page.tags, ...page.admins.map(admin => `${admin.name ?? ''} ${admin.uid ?? ''}`)]
-      .some(value => value.toLowerCase().includes(text))) return false;
-    if (status !== 'all' && page.status !== status) return false;
-    return !attentionOnly || page.health.level !== 'ok';
-  }), [overview, search, status, attentionOnly]);
+  const searchText = search.trim().toLowerCase();
+  const canResetFilters = !!search || status !== 'active' || healthFilter !== 'any' || linkFilter !== 'any';
+  const resetFilters = () => {
+    setSearch('');
+    setStatus('active');
+    setHealthFilter('any');
+    setLinkFilter('any');
+  };
 
-  const unlinked = useMemo(() => (overview?.suggestions ?? []).filter(suggestion => {
-    const text = search.trim().toLowerCase();
-    if (text && ![suggestion.name, ...suggestion.accounts.map(account => `${account.name} ${account.uid ?? ''}`)]
-      .some(value => value.toLowerCase().includes(text))) return false;
-    return status !== 'archived' && !attentionOnly;
-  }), [overview, search, status, attentionOnly]);
+  const visible = useMemo(() => (overview?.pages ?? []).filter(page => {
+    if (status !== 'all' && page.status !== status) return false;
+    if (linkFilter !== 'any' && isLocalPage(page.page_id) !== (linkFilter === 'unlinked')) return false;
+    if (healthFilter !== 'any' && page.status === 'archived') return false;
+    if (healthFilter === 'attention' && page.health.level === 'ok') return false;
+    if ((healthFilter === 'danger' || healthFilter === 'ok') && page.health.level !== healthFilter) return false;
+    return !searchText || [page.name, page.page_id, page.username ?? '', ...page.tags, ...page.admins.map(admin => `${admin.name ?? ''} ${admin.uid ?? ''}`)]
+      .some(value => value.toLowerCase().includes(searchText));
+  }), [overview, searchText, status, healthFilter, linkFilter]);
+
+  const unlinked = useMemo(() => {
+    if (status === 'archived' || healthFilter !== 'any' || linkFilter === 'linked') return [];
+    return (overview?.suggestions ?? []).filter(suggestion => !searchText ||
+      [suggestion.name, ...suggestion.accounts.map(account => `${account.name} ${account.uid ?? ''}`)]
+        .some(value => value.toLowerCase().includes(searchText)));
+  }, [overview, searchText, status, healthFilter, linkFilter]);
   // One list, by name: Pages, and Pages whose ID is not known yet (selected as `noid:<name>`).
   const rows = useMemo(() => [
     ...visible.map(page => ({ key: page.page_id, name: page.name, page, unlinked: null,
@@ -249,14 +261,23 @@ export function PagesPage({ active, focus, onOpenAccount }: {
       <aside className="flex w-80 shrink-0 flex-col border-r border-border">
         <div className="space-y-2 border-b border-border p-3">
           <Input placeholder="Search Pages, admins or UIDs" value={search} onChange={event => setSearch(event.target.value)} aria-label="Search Pages" />
-          <div className="flex gap-2">
-            <Select value={status} onValueChange={value => setStatus(value as typeof status)} ariaLabel="Status"
-              options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All' }]} />
+          <div className="grid grid-cols-2 gap-2">
+            <Select value={status} onValueChange={value => setStatus(value as typeof status)} ariaLabel="Page status"
+              options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All statuses' }]} />
+            <Select value={linkFilter} onValueChange={value => setLinkFilter(value as typeof linkFilter)} ariaLabel="Page link status"
+              options={[{ value: 'any', label: 'Any link status' }, { value: 'linked', label: 'Has a link' }, { value: 'unlinked', label: 'No link yet' }]} />
           </div>
-          <label className="flex items-center gap-2 text-xs text-zinc-400">
-            <Checkbox checked={attentionOnly} onCheckedChange={setAttentionOnly} ariaLabel="Only Pages that need attention" />
-            Only Pages that need attention
-          </label>
+          <Select value={healthFilter} onValueChange={value => setHealthFilter(value as typeof healthFilter)} ariaLabel="Page health"
+            options={[
+              { value: 'any', label: 'Any health status' },
+              { value: 'attention', label: 'Needs attention' },
+              { value: 'danger', label: 'No live admin' },
+              { value: 'ok', label: 'No health issues' },
+            ]} />
+          <div className="flex min-h-6 items-center justify-between gap-2 text-xs">
+            <span className="text-zinc-400" role="status">{plural(rows.length, 'Page')} shown</span>
+            {canResetFilters && <Button size="sm" variant="ghost" className="min-h-6 px-2 py-0" onClick={resetFilters}>Reset filters</Button>}
+          </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {rows.length === 0 && <p className="px-2 py-6 text-center text-xs text-zinc-500">
@@ -532,7 +553,7 @@ function PageDetail({ page, pageNames, notSeenDays, onChanged, onMoved, onDelete
                 </td>
                 <td className="px-3 py-2 text-right whitespace-nowrap">
                   {admin.uid && admin.saved_login && <Button size="sm" variant="ghost" onClick={() => setRevealingAdmin({ uid: admin.uid!, name: admin.name })}
-                    title={`Show the ${[admin.saved_login.password && 'password', admin.saved_login.two_factor && '2FA secret'].filter(Boolean).join(' and ')} Phone Manager saved for this identity`}>
+                    title={`Show the ${[admin.saved_login.password && 'password', admin.saved_login.two_factor && '2FA secret'].filter(Boolean).join(' and ')} Manager saved for this identity`}>
                     <Eye className="mr-1.5 h-3.5 w-3.5" />Login</Button>}
                   {admin.account && <Button size="sm" variant="ghost" onClick={() => onOpenAccount(admin.account!.profile_id)}
                     title="Open this account’s screen in its own window"><ExternalLink className="mr-1.5 h-3.5 w-3.5" />Open account</Button>}
@@ -747,7 +768,7 @@ function RestoreAdminDialog({ page, admin, onClose, onStarted }: {
       {error && <Alert variant="warning">{error}</Alert>}
       {!options && !error && <Spinner label="Loading backups" />}
       {options && <>
-        {options.backups.length === 0 && <Alert variant="warning">No backup of this identity is in Phone Manager's or Hybrid's library.</Alert>}
+        {options.backups.length === 0 && <Alert variant="warning">No backup of this identity is in Manager's or Hybrid's library.</Alert>}
         {options.users.length === 0 && <Alert variant="warning">
           No free Android user: every scanned user is linked to an account. Create a user on the Devices tab, install Facebook in it, scan the phone, then come back.
         </Alert>}
@@ -768,7 +789,7 @@ function RestoreAdminDialog({ page, admin, onClose, onStarted }: {
           <Input id="restore-name" value={name} onChange={event => setName(event.target.value)} />
         </Field>
         <p className="text-[11px] text-zinc-500">
-          Phone Manager runs the restore: the phone is reserved, its other users are stopped, and the user's current data is saved first.
+          Manager runs the restore: the phone is reserved, its other users are stopped, and the user's current data is saved first.
           When the phone shows this admin's UID on the user, the account is created and set to work as {page.name}.
         </p>
       </>}

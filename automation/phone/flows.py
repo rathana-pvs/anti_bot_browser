@@ -1181,7 +1181,7 @@ class Flows:
             await dev.sleep(0.6)
         return "the feed" if on_feed else None
 
-    async def open_profile(self) -> None:
+    async def open_profile(self, *, select_posts: bool = True) -> None:
         dev = self.device
         for attempt in range(1, PROFILE_TAP_TRIES + 1):
             await self._tap_profile_picture()
@@ -1198,6 +1198,8 @@ class Flows:
                 raise StepFailed(f"profile: the profile tap opened {wrong} instead, {attempt} times")
             # Back can leave the feed a little scrolled, its top bar over the composer: Home first.
             await self.discard_until_feed()
+        if not select_posts:
+            return
         # A Page's profile has an All tab, with its Posts list further down. It reopens on the tab it
         # last showed, so the tab is tapped. Promo cards can push the tabs below the screen.
         timeout = 15

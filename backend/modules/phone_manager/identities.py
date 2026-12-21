@@ -228,3 +228,80 @@ def uid_on_user(phone: str, user_id: int, user_serial: int | None) -> str | None
         if user_serial is not None and held["user_id"] == user_id and held["user_serial"] == user_serial:
             return held["uid"]
     return None
+
+
+# --- attention ---------------------------------------------------------------------------------------
+# The Library's system attention is the account's own health (backend/services/account_health.py):
+# what warming, queued posting and Check now found. Phone Manager adds no detector of its own.
+
+def _health(profile_id: str, config: dict, history: dict) -> dict:
+    from backend.services import account_health
+    return account_health.compute(config, account_health.entries_for(history, profile_id))
+
+
+def _history() -> dict:
+    from backend.services import account_health
+    return account_health._load_history()
+
+
+def _succeeded_since(profile_id: str, history: dict, since: float) -> bool:
+    from datetime import datetime, timezone
+
+    from backend.services import account_health
+    for entry in account_health.entries_for(history, profile_id):
+        at = account_health._parse(entry.get("at"))
+        if entry.get("status") in account_health.SUCCESS_STATUSES and at and at > datetime.fromtimestamp(since, timezone.utc):
+            return True
+    return False
+
+
+def account_attention(remembered: dict[str, float]) -> tuple[dict[str, dict], set[str], dict[str, dict]]:
+    """Per UID of an active account: {profile_id, reason} when its health stage is attention. The
+    UIDs in `remembered` (uid -> when its last attention was kept) whose new account has run
+    successfully since, so the kept reason can be cleared. And per UID of a detached account (one
+    that lost its phone user, so its identity is Unused) the attention it was left with."""
+    flagged: dict[str, dict] = {}
+    passed: set[str] = set()
+    detached: dict[str, dict] = {}
+    root = android_devices.PROFILES_DIR
+    try:
+        history = _history()
+    except Exception as error:  # health is advice; the Library still lists without it
+        print(f"[Phone Manager] Could not read account health: {error}")
+        return flagged, passed, detached
+    for folder in sorted(root.iterdir()) if root.exists() else []:
+        uid = account_uid(folder.name)
+        config = _config(folder.name) if uid else None
+        if not config:
+            continue
+        profile_id = config.get("id") or folder.name
+        try:
+            health = _health(profile_id, config, history)
+        except Exception:  # noqa: BLE001 — one unreadable account must not hide the others
+            continue
+        if android_devices.detached_reason(config.get("runtime")):
+            if health.get("stage") == "attention":
+                detached.setdefault(uid, {"profile_id": profile_id, "reason": health.get("reason") or "Needs attention"})
+            continue
+        if health.get("stage") == "attention":
+            flagged.setdefault(uid, {"profile_id": profile_id, "reason": health.get("reason") or "Needs attention"})
+        elif uid in remembered and _succeeded_since(profile_id, history, remembered[uid]):
+            passed.add(uid)
+    return flagged, passed, detached
+
+
+def keep_attention(profile_id: str) -> None:
+    """Before an account is removed: if its health is attention, its identity keeps that reason, so
+    restoring the identity later warns that this login had a problem when it was last used. Never
+    raises: removing the account goes ahead either way."""
+    from backend.modules.phone_manager import library
+    try:
+        uid = account_uid(profile_id)
+        config = _config(profile_id) if uid else None
+        if not config:
+            return
+        health = _health(config.get("id") or profile_id, config, _history())
+        if health.get("stage") == "attention":
+            library.remember_attention(uid, health.get("reason") or "Needs attention")
+    except Exception as error:  # noqa: BLE001
+        print(f"[Phone Manager] Could not keep the attention reason of {profile_id}: {error}")

@@ -5,7 +5,7 @@ import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/d
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
 import { ProxyItem, proxyAddressLabel, proxyOfProfile } from '../../types/proxy';
-import { fetchDevices, forgetDevice, makeDevicePrimary, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
+import { fetchDevices, forgetDevice, makeDevicePrimary, PhoneProxyUnavailableError, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
 import { PhoneLiveView, SendFilesButton } from './PhoneLiveView';
 import { PhoneDrop, PhoneFilesDialog } from '../accounts/PhoneFilesDialog';
 import { Dialog } from '../ui/Dialog';
@@ -338,6 +338,7 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
     if (!users.length) return;
     const failures: string[] = [];
     let started = 0;
+    let ranOutOfProxies = false;
     try {
       for (const [index, user] of users.entries()) {
         const label = user.facebook_identity?.name || user.agent?.account?.name || user.name || `User ${user.user_id}`;
@@ -347,6 +348,10 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
           started += 1;
         } catch (error) {
           failures.push(`${label}: ${error instanceof Error ? error.message : 'could not set up'}`);
+          if (error instanceof PhoneProxyUnavailableError) {
+            ranOutOfProxies = true;
+            break;
+          }
         }
       }
     } finally {
@@ -359,7 +364,8 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
       setSetupBatch(null);
     }
     if (failures.length) {
-      await showAlert(`Started setup for ${started} of ${users.length}. ${failures.join(' · ')}`, { title: 'Some accounts not set up', variant: 'danger' });
+      await showAlert(`Started setup for ${started} of ${users.length} accounts. ${failures.join(' · ')}`,
+        { title: ranOutOfProxies ? 'Setup stopped' : 'Some accounts not set up', variant: 'danger' });
     } else {
       showToast(`Setup started for ${started} account${started === 1 ? '' : 's'}. They run one after another on the phone.`, 'success');
     }
@@ -1013,7 +1019,7 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
                     : <>
                       <FacebookCell profile={user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined} />
                       {user.facebook_identity && <span className="block text-[11px] text-zinc-500"
-                        title={`${user.facebook_identity.how === 'cleaned' ? 'Cleaned' : 'Phone Manager read this user'} on ${new Date(user.facebook_identity.at * 1000).toLocaleString()}`}>
+                        title={`${user.facebook_identity.how === 'cleaned' ? 'Cleaned' : 'Manager read this user'} on ${new Date(user.facebook_identity.at * 1000).toLocaleString()}`}>
                         {user.facebook_identity.how === 'cleaned' ? 'Cleaned · no account' : 'No account logged in'}</span>}
                     </>
                     : <span className="text-amber-300">Not installed</span>}
@@ -1094,7 +1100,7 @@ function PagesCell({ pages, onOpen }: { pages: PageOfUser[]; onOpen?: (pageId: s
 
 /** Who is logged in to Facebook on this user, as Phone Manager last read it. */
 function FacebookIdentity({ identity, email }: { identity: { uid: string | null; name: string | null; at: number }; email?: string }) {
-  return <span className="block min-w-0" title={`Read by Phone Manager on ${new Date(identity.at * 1000).toLocaleString()}`}>
+  return <span className="block min-w-0" title={`Read by Manager on ${new Date(identity.at * 1000).toLocaleString()}`}>
     <span className="inline-flex max-w-56 items-center gap-1.5 text-zinc-100">
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
       <span className="truncate">{identity.name ?? 'Logged in'}</span></span>

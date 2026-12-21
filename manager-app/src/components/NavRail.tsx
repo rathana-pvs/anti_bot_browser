@@ -11,7 +11,7 @@ const ITEMS: { value: AppPage; label: string; icon: ReactNode }[] = [
   { value: 'post', label: 'Post', icon: <Send className="h-5 w-5" /> },
   { value: 'studio', label: 'Studio', icon: <Film className="h-5 w-5" /> },
   { value: 'devices', label: 'Devices', icon: <MonitorSmartphone className="h-5 w-5" /> },
-  { value: 'phone-manager', label: 'Phone Manager', icon: <Smartphone className="h-5 w-5" /> },
+  { value: 'phone-manager', label: 'Manager', icon: <Smartphone className="h-5 w-5" /> },
   { value: 'proxies', label: 'Proxies', icon: <Globe className="h-5 w-5" /> },
 ];
 

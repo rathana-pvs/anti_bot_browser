@@ -114,7 +114,7 @@ def _admit(serial: str, user_id: int, client: AdbClient, verb: str) -> tuple[str
     except AdbError as exc:
         raise AdmissionRefused(f"The phone could not be checked for ADB root: {exc}") from exc
     if not root:
-        raise AdmissionRefused("Phone Manager can't get root on this phone right now, which it needs to read, back "
+        raise AdmissionRefused("Manager can't get root on this phone right now, which it needs to read, back "
                                "up or restore a user. On LineageOS, turn on Developer options → Rooted debugging "
                                "(and off again when the work is done); a stock Pixel needs rooting with Magisk "
                                "first (Pixel images → Root). Nothing was changed.")
@@ -207,7 +207,7 @@ def _spawn(operation: str, phone: str, user_id: int, staging, *extra: str) -> su
     try:
         import fcntl
     except ImportError as exc:
-        raise AdmissionRefused("Phone Manager maintenance requires the controller lock provided on Linux.") from exc
+        raise AdmissionRefused("Manager maintenance requires the controller lock provided on Linux.") from exc
     CONTROLLER_LOCK.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with CONTROLLER_LOCK.open("a") as lock:
         try:
@@ -318,7 +318,7 @@ def resolve_source(source: str, backup_id: str) -> dict[str, Any]:
     if source == "phone_manager":
         backup = library.get(backup_id)
         if backup is None:
-            raise NotFound("That backup is not in Phone Manager's library.")
+            raise NotFound("That backup is not in Manager's library.")
         uid, name = backup.get("identity_uid"), None
         if uid is None:
             # A backup filed before identities were recorded: read it once from the archive.
@@ -340,7 +340,7 @@ def resolve_source(source: str, backup_id: str) -> dict[str, Any]:
         return {"source": source, "backup_id": backup_id, "path": path, "sha256": row["sha256"],
                 "size": row["size"], "filename": row["filename"], "profile_id": None,
                 "account_name": row.get("account_name"), "account_uid": row.get("account_uid"), "kind": "backup"}
-    raise AdmissionRefused("Choose a backup from Phone Manager's library or Hybrid's library.")
+    raise AdmissionRefused("Choose a backup from Manager's library or Hybrid's library.")
 
 
 def restore_effect(backup: dict[str, Any], account: dict | None) -> dict[str, Any]:
@@ -471,15 +471,23 @@ def start_restore(serial: str, user_id: int, source: str, backup_id: str, *, rep
         try:
             shutil.copyfile(backup["path"], copy)
         except OSError as exc:
+            _mark_broken(backup)
             raise AdmissionRefused(f"The backup file could not be read: {exc}") from exc
         copy.chmod(0o600)
         if library._sha256(copy) != backup["sha256"]:
+            _mark_broken(backup)
             raise AdmissionRefused("The backup file no longer matches its recorded checksum; it was not restored.")
 
     extra = ("--user-serial", str(scanned["user_serial"])) if scanned.get("user_serial") is not None else ()
     job_id = maintenance_jobs.new_id()
     return _launch(job_id, RESTORE, target, f"Restore {backup['filename']} into user {user_id} on {target['phone_label']}",
                    lambda staging: _spawn(RESTORE, phone, user_id, staging, *extra), prepare)
+
+
+def _mark_broken(source: dict[str, Any]) -> None:
+    """A Phone Manager backup found unusable is marked broken; Hybrid's library is never written."""
+    if source.get("source") == "phone_manager" and source.get("backup_id"):
+        library.mark_broken(source["backup_id"])
 
 
 # --- settling ---------------------------------------------------------------------------------------
@@ -536,7 +544,7 @@ def _settle_capture(job: dict[str, Any]) -> dict[str, Any] | None:
         archive = staging / capture_op.ARCHIVE_NAME
         found = identities.identity_in_archive(archive)
         try:
-            backup = library.register(job_id, archive, origin, identity_uid=found["uid"])
+            backup = library.register(job_id, archive, origin, identity_uid=found["uid"], identity_name=found["name"])
         except Exception as exc:  # noqa: BLE001
             phone_reservations.release(phone, holder, include_interrupted=True)
             return maintenance_jobs.finish(job_id, maintenance_jobs.FAILED,
@@ -567,7 +575,7 @@ def _file_snapshot(job: dict[str, Any]) -> tuple[str | None, str | None]:
         backup = library.register(
             job_id, archive, {**target, "user_serial": snapshot.get("user_serial")},
             kind=library.KIND_BEFORE_RESTORE, note=f"Before restoring {target.get('backup_filename')}",
-            identity_uid=before["uid"], preserve_source=True, expected_sha256=snapshot["sha256"])
+            identity_uid=before["uid"], identity_name=before["name"], preserve_source=True, expected_sha256=snapshot["sha256"])
         if before["uid"]:
             library.upsert_identity(before["uid"], before["name"], "capture")
         return backup["id"], None
@@ -636,6 +644,9 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
             "removed_profile": bool(removed),
             "created_profile_id": created and created["id"], "created_profile_name": created and created["name"],
             "create_error": create_error, "warnings": restored.get("warnings") or []})
+    if result.get("archive_invalid"):
+        # The backup itself is unusable (not the phone): its identity is offered Use original.
+        _mark_broken(target)
     return finish(maintenance_jobs.FAILED, keep_held=bool(result.get("rollback_failed")),
                   error=result.get("error") or "The restore failed.",
                   result_fields={"data_changed": bool(result.get("data_changed"))})

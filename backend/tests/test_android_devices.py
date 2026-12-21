@@ -731,6 +731,21 @@ def test_import_reserves_one_free_proxy_for_the_phone_account(phone, tmp_path, m
     assert len(android_devices.linked_profiles()) == 1
 
 
+def test_required_auto_proxy_stops_account_creation_when_pool_runs_out(phone, tmp_path, monkeypatch):
+    pool = tmp_path / "proxy_pool.json"
+    pool.write_text(json.dumps([{"id": "p1", "host": "10.0.0.1", "port": 1080}]))
+    monkeypatch.setattr(proxy_service, "PROXY_POOL_FILE", pool)
+    android_devices.scan_device("R58M12345ABC")
+
+    profile = android_devices.import_user("R58M12345ABC", 10, "News", require_proxy=True)
+    assert profile["network"]["proxy_id"] == "p1"
+
+    with pytest.raises(android_devices.PhoneProxyUnavailable, match="No eligible phone proxy has room"):
+        android_devices.import_user("R58M12345ABC", 11, "Second", require_proxy=True)
+
+    assert {path.name for path in android_devices.PROFILES_DIR.iterdir()} == {profile["id"]}
+
+
 def _pool_with_timezones(tmp_path, monkeypatch, zones):
     pool = tmp_path / "proxy_pool.json"
     pool.write_text(json.dumps([{"id": proxy_id, "host": "10.0.0.1", "port": 1080, "type": "socks5",

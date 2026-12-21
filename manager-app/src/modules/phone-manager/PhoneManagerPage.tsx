@@ -3,20 +3,24 @@ import { setVisibleInterval } from '../../services/visibleInterval';
 import { phoneOptions } from '../../utils/phoneOptions';
 import { watchDatabase } from '../../services/databaseEvents';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
-import { AlertTriangle, Archive, ArchiveRestore, StickyNote, ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, CircleCheck, Clock, Copy, FileDown, History, Monitor, Download, Eraser, Loader2, Eye, Folder, FolderOpen, FolderPlus, Inbox, Layers, Lock, Pencil, RefreshCw, ScanSearch, Smartphone, Square, Trash2, Upload, Usb, UserRound, Wifi, X } from 'lucide-react';
+import { AlertTriangle, Archive, ArchiveRestore, Flag, Monitor, StickyNote, ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Clock, Copy, Download, Eraser, Loader2, Eye, FolderOpen, Lock, MoreHorizontal, RefreshCw, ScanSearch, Smartphone, Square, Trash2, Upload, Usb, UserRound, Wifi, X } from 'lucide-react';
 import { AndroidDevice, DeviceListResponse } from '../../types/device';
 import { RunningUsers, fetchDevices, fetchRunningUsers, scanDevice, stopAllUsers } from '../../services/devices';
 import {
-  AccountChange, BackupSource, CaptureResult, Identity, LibraryListing, ReadResult, LibraryStatus, MaintenanceJob, OwnBackup, PhoneIdentities, PhoneIdentityRow,
-  PhoneReservation, RecordedIdentity, RestorePreview, RestoreResult, clearInterruptedReservation, deleteOwnBackups, exportOwnBackups, fetchBackupExport, BackupExport, fetchJobs, fetchLibrary,
-  fetchLibraryStatus, fetchOwnBackups, fetchOwnBackupsRevision, fetchPhoneIdentities, fetchReservations, fetchRestorePreview, setLibraryLocation,
-  BackupFolder, fetchBackupFolders, createBackupFolder, renameBackupFolder, deleteBackupFolder, moveOwnBackups,
-  fetchIdentities, fetchLeftovers, LeftoverLogin, fetchLatestIdentityImport, IdentityImportResult, importIdentityZip, startCapture, startRead, startReadAll, fetchReadAll, ReadAllStatus, AllOperation, AllPlan, fetchAllPlan, startBackupAll, startCleanAll, startRestore, startRestoreMany, fetchRestoreMany, RestoreManyStatus,
+  AccountChange, BackupSource, CaptureResult, LibraryListing, ReadResult, LibraryStatus, MaintenanceJob, OwnBackup, PhoneIdentities, PhoneIdentityRow,
+  PhoneReservation, RecordedIdentity, RestorePreview, RestoreResult, clearInterruptedReservation, deleteOwnBackups, fetchJobs, fetchLibrary,
+  fetchLibraryStatus, fetchOwnBackups, fetchPhoneIdentities, fetchReservations, fetchRestorePreview, setLibraryLocation,
+  BackupFolder, createBackupFolder, renameBackupFolder, deleteBackupFolder,
+  fetchLeftovers, fetchIdentityLibrary, LibraryIdentity, LibraryListingResult, setIdentityAttention, moveIdentities,
+  useOriginalBackup, deleteIdentities, deleteHiddenCopies, ExportColumn, fetchExportColumns, exportIdentitiesText,
+  exportIdentitiesZip, fetchLibraryExport, LibraryExportRun, LeftoverLogin, fetchLatestIdentityImport, IdentityImportResult, importIdentityZip, startCapture, startRead, startReadAll, fetchReadAll, ReadAllStatus, AllOperation, AllPlan, fetchAllPlan, startBackupAll, startCleanAll, startRestore, startRestoreMany, fetchRestoreMany, RestoreManyStatus,
 } from '../../services/phoneManager';
 import { Alert } from '../../components/ui/Alert';
+import type { ActionMenuItem } from '../../components/ui/ActionMenu';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Checkbox } from '../../components/ui/Checkbox';
+import { useContextMenu } from '../../components/ui/ContextMenu';
 import { Dialog } from '../../components/ui/Dialog';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Field } from '../../components/ui/Field';
@@ -30,16 +34,19 @@ import { PhoneLiveView } from '../../components/devices/PhoneLiveView';
 import { CopyUid } from '../../components/CopyUid';
 import { CredentialsDialog } from './CredentialsDialog';
 import { IdentityNoteDialog } from './IdentityNoteDialog';
-import { pickFolder } from '../../services/pageInfo';
+import { LIBRARY_DRAG_TYPE, LIBRARY_PLACES, LibrarySidebar, type LibraryFolder, type LibraryFolderCounts,
+  type LibraryPlace, type LibraryStatuses } from './LibrarySidebar';
 import { ScrollParentContext, useWindowedRows } from './useWindowedRows';
+import { pickFolder } from '../../services/pageInfo';
+import { isDesktopApp } from '../../services/desktopEnvironment';
+import { writeHostClipboardText } from '../../services/clipboard';
 
-type Section = 'devices' | 'users' | 'identities' | 'backups' | 'pixel_images';
+type Section = 'devices' | 'users' | 'library' | 'pixel_images';
 
 const SECTIONS = [
   { value: 'devices' as const, label: 'Devices' },
   { value: 'users' as const, label: 'Android users' },
-  { value: 'identities' as const, label: 'Identities' },
-  { value: 'backups' as const, label: 'Backups' },
+  { value: 'library' as const, label: 'Library' },
   { value: 'pixel_images' as const, label: 'Pixel images' },
 ];
 
@@ -72,7 +79,7 @@ interface RestoreChoice { source: BackupSource; id: string; filename: string; ac
 const errorText = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 const fromUnix = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 
-const NO_ROOT = 'Phone Manager can’t get root on this phone right now, which Read, Backup and Restore need. On LineageOS, turn on '
+const NO_ROOT = 'Manager can’t get root on this phone right now, which Read, Backup and Restore need. On LineageOS, turn on '
   + 'Developer options → Rooted debugging (and off again when the work is done); a stock Pixel needs rooting with Magisk first '
   + '(Pixel images → Root). Then rescan the phone. Nothing will be changed.';
 
@@ -105,7 +112,7 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
   const [usersPhone, setUsersPhone] = useState('');
   const [restoring, setRestoring] = useState<RestoreChoice | null>(null);
   const [imageRefresh, setImageRefresh] = useState(0);
-  // Identities and Backups hold long lists: once opened they stay loaded while another tab is
+  // The Library holds a long list: once opened it stays loaded while another tab is
   // shown, and come back instantly with their filters and scroll position.
   const [opened, setOpened] = useState<Set<Section>>(() => new Set());
   useEffect(() => setOpened(previous => previous.has(section) ? previous : new Set(previous).add(section)), [section]);
@@ -120,7 +127,7 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
       setImageRefresh(value => value + 1);
       setLoadError('');
     } catch (error) {
-      setLoadError(errorText(error, 'Could not load Phone Manager'));
+      setLoadError(errorText(error, 'Could not load Manager'));
     } finally {
       setLoading(false);
     }
@@ -130,8 +137,8 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
 
   return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
     <header className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3">
-      <h1 className="text-sm font-semibold text-zinc-100">Phone Manager</h1>
-      <Tabs value={section} options={SECTIONS} onValueChange={setSection} ariaLabel="Phone Manager sections" />
+      <h1 className="text-sm font-semibold text-zinc-100">Manager</h1>
+      <Tabs value={section} options={SECTIONS} onValueChange={setSection} ariaLabel="Manager sections" />
       <div className="flex-1" />
       <Button size="sm" variant="outline" onClick={() => void load()} loading={loading}>
         <RefreshCw className="mr-1.5 h-3.5 w-3.5" />Refresh
@@ -139,20 +146,20 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
     </header>
     {loadError && <div className="px-5 pt-4"><Alert variant="warning">{loadError}</Alert></div>}
     <div className="relative min-h-0 flex-1">
-      <SectionPane shown={section !== 'identities' && section !== 'backups'}>
+      <SectionPane shown={section !== 'library'}>
         {!phones && !loadError && <Spinner label="Loading phones" />}
         {phones && section === 'devices' && <DevicesSection phones={phones} reservations={reservations} onChanged={load}
           onOpenUsers={serial => { setUsersPhone(serial); setSection('users'); }} />}
         {phones && section === 'users' && <UsersSection phones={phones.devices} library={library} serial={usersPhone}
-          onSerial={setUsersPhone} onOpenBackups={() => setSection('backups')} onPhoneChanged={load} />}
+          onSerial={setUsersPhone} onOpenBackups={() => setSection('library')} onPhoneChanged={load} />}
         {section === 'pixel_images' && phones && <PixelImagesSection phones={phones.devices} refreshKey={imageRefresh} />}
       </SectionPane>
-      {opened.has('identities') && <SectionPane shown={section === 'identities'}>
-        <IdentitiesSection active={active && section === 'identities'} />
-      </SectionPane>}
-      {opened.has('backups') && <SectionPane shown={section === 'backups'}>
-        {library ? <BackupsSection status={library} onStatus={setLibrary} onRestore={setRestoring} phones={phones?.devices ?? []}
-          visible={active && section === 'backups'} /> : !loadError && <Spinner label="Loading backups" />}
+      {opened.has('library') && <SectionPane shown={section === 'library'}>
+        <div className="space-y-6">
+          <LibrarySection phones={phones?.devices ?? []} onRestore={setRestoring} visible={active && section === 'library'} />
+          {library && <HybridLibrarySection status={library} onStatus={setLibrary} onRestore={setRestoring}
+            visible={active && section === 'library'} />}
+        </div>
       </SectionPane>}
     </div>
     {restoring && phones && <RestoreDialog choice={restoring} phones={phones.devices} onClose={() => setRestoring(null)}
@@ -608,7 +615,7 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
   const blocked = !phone ? 'Choose a phone.'
     : phone.state !== 'device' ? 'Connect the phone to back it up.'
       : phone.connection !== 'usb' ? 'Connect the phone by USB to back it up: a backup restarts ADB, which drops Wi-Fi.'
-        : running ? 'Phone Manager is already working on this phone.' : null;
+        : running ? 'Manager is already working on this phone.' : null;
   return <div className="space-y-4">
     <div className="flex flex-wrap items-end gap-3">
       <div className="w-full max-w-xs">
@@ -631,7 +638,7 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
         className="text-red-300 hover:text-red-200"
         disabled={!!allRunning || !!running || starting !== null || selected.size === 0 || phone?.state !== 'device'}
         title={phone?.state !== 'device' ? 'Connect the phone to clean its users.'
-          : running ? 'Phone Manager is working on this phone.'
+          : running ? 'Manager is working on this phone.'
             : selected.size === 0 ? 'Tick users in the table first'
               : 'Wipe the ticked users that have nothing left to lose: no Facebook login, or every login backed up'}
         onClick={() => setAllDialog('clean')}>
@@ -645,7 +652,7 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
       <Button variant="outline" loading={stopping}
         disabled={stopping || !live || runningOthers.length === 0 || (!!running) || phone?.state !== 'device'}
         title={phone?.state !== 'device' ? 'Connect the phone to stop its users.'
-          : running ? 'Phone Manager is working on this phone.'
+          : running ? 'Manager is working on this phone.'
             : runningOthers.length === 0 ? 'Only the main user is running.' : 'Stop every running user except the main one'}
         onClick={() => void stopEveryUser()}>
         {!stopping && <Square className="mr-1.5 h-3.5 w-3.5" />}Stop all users</Button>
@@ -732,7 +739,7 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
                       <ScanSearch className="mr-1.5 h-3.5 w-3.5" />Read</Button>
                     <Button size="sm" variant="outline"
                       loading={starting === user.user_id} disabled={!!blocked || starting !== null}
-                      title={blocked ?? 'Copy this user’s Facebook data to Phone Manager’s backups'}
+                      title={blocked ?? 'Copy this user’s Facebook data to Manager’s backups'}
                       onClick={() => void backUp(user.user_id, label)}>
                       <Archive className="mr-1.5 h-3.5 w-3.5" />Back up</Button>
                     <Button size="sm" variant="outline" disabled={!!blocked || starting !== null}
@@ -825,7 +832,7 @@ function AllUsersDialog({ phone, operation, userIds, onClose, onStarted }: {
         A user is cleaned only when nothing is lost: it holds no Facebook login, or every login on it already has a backup.
         Users nobody has read yet are left alone; read or back them up first. Each user is checked again just before it is wiped.
       </Alert>}
-      {plan && !plan.library_available && <Alert variant="info">Hybrid’s backup library wasn’t found, so only Phone Manager’s own backups count.</Alert>}
+      {plan && !plan.library_available && <Alert variant="info">Hybrid’s backup library wasn’t found, so only Manager’s own backups count.</Alert>}
       {error && <Alert variant="warning">{error}</Alert>}
       {!plan && !error && <Spinner label="Checking the users" />}
       {plan && plan.users.length === 0 && <p className="text-zinc-400">None of the ticked users is on the phone any more: scan it again.</p>}
@@ -921,7 +928,7 @@ const JOB_STATE: Record<MaintenanceJob['state'], { label: string; variant: 'info
 };
 
 const IDENTITY_IMPORT_SCOPE = 'The ZIP’s account list (accounts.json, or a name|UID|password|2FA TXT) and its Facebook backups '
-  + 'are saved in Phone Manager’s private library. Saved logins are never shown in lists.';
+  + 'are saved in Manager’s private library. Saved logins are never shown in lists.';
 const DISMISSED_KEY = 'phoneManager.dismissedJobs';
 const KEEP_DISMISSED = 300;
 
@@ -1004,6 +1011,7 @@ function JobOutcome({ job }: { job: MaintenanceJob }) {
         Backups: {result.backups_added} added · {result.duplicates ?? 0} already in the library
         {!!result.unmatched && <span className="text-amber-300"> · {result.unmatched} without an account</span>}
       </p>}
+      {!!result.folders_made && <p>Folders: {result.folders_made} made from the ZIP</p>}
       {!!result.ignored_files && <p className="text-[11px] text-zinc-500">
         {result.ignored_files} export file{result.ignored_files === 1 ? '' : 's'} skipped (device_info/, or the TXT when accounts.json is used)</p>}
     </div>;
@@ -1039,9 +1047,9 @@ function JobOutcome({ job }: { job: MaintenanceJob }) {
 /** Hybrid's library is read again when the tab is shown and the listing is older than this. */
 const HYBRID_STALE_MS = 5 * 60 * 1000;
 
-function BackupsSection({ status, onStatus, onRestore, phones, visible }: {
-  status: LibraryStatus; onStatus: (status: LibraryStatus) => void; onRestore: (choice: RestoreChoice) => void; phones: AndroidDevice[];
-  visible: boolean;
+/** Hybrid's backup library, read-only, below the Library. */
+function HybridLibrarySection({ status, onStatus, onRestore, visible }: {
+  status: LibraryStatus; onStatus: (status: LibraryStatus) => void; onRestore: (choice: RestoreChoice) => void; visible: boolean;
 }) {
   const { showAlert } = useAppDialog();
   const [listing, setListing] = useState<LibraryListing | null>(null);
@@ -1089,7 +1097,6 @@ function BackupsSection({ status, onStatus, onRestore, phones, visible }: {
   }, [listing, accounts, search]);
 
   return <div className="space-y-4">
-    <OwnBackups onRestore={onRestore} phones={phones} visible={visible} />
     {!status.available && !settingUp ? <p className="pt-2 text-[11px] text-zinc-500">
       <span className="font-semibold uppercase tracking-wide">Hybrid’s library</span>: not found{' · '}
       <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={() => setSettingUp(true)}
@@ -1169,565 +1176,11 @@ function BackupsSection({ status, onStatus, onRestore, phones, visible }: {
   </div>;
 }
 
-/** Backups captured here, newest first. */
-function RestoreButton({ onClick }: { onClick: () => void }) {
-  return <Button size="sm" variant="outline" onClick={onClick} title="Write this backup into an Android user">
-    <ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore</Button>;
-}
-
-const FOLDER_KEY = 'phone-manager.backups.folder';
-/** Views worked out from each backup's state rather than filed by hand: nothing can be moved into them. */
-const SYSTEM_FOLDERS: { view: string; name: string; hint: string; icon: ReactNode; match: (backup: OwnBackup) => boolean }[] = [
-  { view: 'sys:ready', name: 'Ready to restore', hint: 'Its identity is on no device and admins no Page: no account, no phone user and no Page in Page Manager uses it',
-    icon: <CircleCheck className="h-3.5 w-3.5" />, match: backup => matchesUse(backup, 'unused') },
-  { view: 'sys:pc', name: 'On the PC', hint: 'Its identity is an account on the PC',
-    icon: <Monitor className="h-3.5 w-3.5" />, match: backup => matchesUse(backup, 'pc') },
-  { view: 'sys:phone', name: 'On a phone', hint: 'Its identity is an account on a phone',
-    icon: <Smartphone className="h-3.5 w-3.5" />, match: backup => matchesUse(backup, 'phone') },
-  { view: 'sys:no-account', name: 'Phone user, no account', hint: 'A phone user is logged in as its identity, but no account is made for it',
-    icon: <AlertTriangle className="h-3.5 w-3.5" />, match: backup => matchesUse(backup, 'on_phone') },
-  { view: 'sys:before-restore', name: 'Before restore', hint: 'Taken of a phone user just before something else was restored into it',
-    icon: <History className="h-3.5 w-3.5" />, match: backup => backup.kind === 'before_restore' },
-  { view: 'sys:imported', name: 'Imported', hint: 'Made from an imported accounts ZIP',
-    icon: <FileDown className="h-3.5 w-3.5" />, match: backup => backup.kind === 'imported' },
-];
-const OLDER_VIEW = 'sys:older';
-/**
- * What a view holds. An identity backed up more than once shows only its newest backup, except in
- * "Older copies" (only the replaced ones) and in folders made by hand (everything put there).
- */
-function viewMatcher(view: FolderView, older: Set<string>): (backup: OwnBackup) => boolean {
-  if (view === OLDER_VIEW) return backup => older.has(backup.id);
-  const newest = (backup: OwnBackup) => !older.has(backup.id);
-  if (view === 'all') return newest;
-  if (view === 'unfiled') return backup => !backup.folder_id && newest(backup);
-  const system = SYSTEM_FOLDERS.find(folder => folder.view === view);
-  if (system) return backup => system.match(backup) && newest(backup);
-  return backup => backup.folder_id === view;
-}
-/** The backups shown: every one, the unfiled ones, a system folder ('sys:…'), or one folder's (its id). */
-type FolderView = 'all' | 'unfiled' | string;
-/** What a backup row carries when dragged onto a folder. */
-const BACKUP_DRAG_TYPE = 'application/x-phone-manager-backups';
-
-/** How often the shown backups list checks the backend for changes. */
-const BACKUPS_CHECK_MS = 20000;
-
-function OwnBackups({ onRestore, phones, visible }: {
-  onRestore: (choice: RestoreChoice) => void; phones: AndroidDevice[]; visible: boolean;
-}) {
-  const { showConfirm, showAlert, showPrompt, showToast } = useAppDialog();
-  const [backups, setBackups] = useState<OwnBackup[] | null>(null);
-  const [error, setError] = useState('');
-  // The list is kept while the tab is hidden and checked again in the background: the revision
-  // says whether anything changed, so an unchanged list is neither downloaded nor drawn again.
-  const revision = useRef<string | null>(null);
-  const [loadedAt, setLoadedAt] = useState<number | null>(null);
-  const [syncing, setSyncing] = useState(false);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [deleting, setDeleting] = useState(false);
-  const [restoringMany, setRestoringMany] = useState(false);
-  const [folders, setFolders] = useState<BackupFolder[]>([]);
-  const [folderView, setFolderViewState] = useState<FolderView>(() => {
-    try { return localStorage.getItem(FOLDER_KEY) || 'all'; } catch { return 'all'; }
-  });
-  const setFolderView = (view: FolderView) => {
-    setFolderViewState(view);
-    try { localStorage.setItem(FOLDER_KEY, view); } catch { /* kept for this session */ }
-  };
-  const [moving, setMoving] = useState(false);
-  // The identity whose note is being edited from a backup row.
-  const [noting, setNoting] = useState<{ uid: string; name: string | null; notes: string } | null>(null);
-  const onEditNote = useCallback((backup: OwnBackup) => {
-    if (backup.identity_uid) setNoting({ uid: backup.identity_uid, name: backup.identity_name ?? backup.profile_name,
-      notes: backup.identity_notes ?? '' });
-  }, []);
-  const noteSaved = useCallback((uid: string, notes: string) => setBackups(previous => previous && previous.map(backup =>
-    backup.identity_uid === uid ? { ...backup, identity_notes: notes } : backup)), []);
-  // The phone a "Restore selected" run is on, and how far it has got.
-  const [run, setRun] = useState<{ serial: string; status: RestoreManyStatus } | null>(null);
-  // Restore jobs, newest first: each backup shows its running or last restore.
-  const [restoreJobs, setRestoreJobs] = useState<MaintenanceJob[]>([]);
-  const loadRestoreJobs = useCallback(() => fetchJobs(200)
-    .then(found => setRestoreJobs(found.filter(job => job.operation === 'restore').sort((a, b) => b.created_at.localeCompare(a.created_at))))
-    .catch(() => undefined), []);
-  const restoreRunning = restoreJobs.some(job => job.state === 'running') || !!run?.status.running;
-  // Restore status is followed only while the tab is shown (closely while a restore runs).
-  useEffect(() => {
-    if (!visible) return;
-    void loadRestoreJobs();
-    const stopPolling = setVisibleInterval(() => void loadRestoreJobs(), restoreRunning ? 2000 : 15000);
-    return () => stopPolling();
-  }, [loadRestoreJobs, restoreRunning, visible]);
-  // Each backup's restore: running, waiting in a "Restore selected" run, or the last one. Worked
-  // out once per change, not once per row.
-  const activities = useMemo(() => {
-    const found = new Map<string, Activity>();
-    for (const job of restoreJobs) {  // newest first: the first job of a backup is its latest
-      const id = job.target.backup_id;
-      if (id && !found.has(id)) found.set(id, { kind: job.state === 'running' ? 'running' : 'last', job });
-    }
-    if (run?.status.running) {
-      (run.status.queue ?? []).slice(run.status.done ?? 0).forEach(item => {
-        if (found.get(item.backup_id)?.kind !== 'running') found.set(item.backup_id, { kind: 'waiting', operation: 'restore' });
-      });
-    }
-    return found;
-  }, [restoreJobs, run]);
-  const load = useCallback(async () => {
-    try {
-      // Without a revision (an older backend) the list still shows; it is then loaded again on each check.
-      const [result, latest, foundFolders] = await Promise.all([fetchOwnBackups(), fetchOwnBackupsRevision().catch(() => null),
-        fetchBackupFolders().catch(() => null)]);
-      revision.current = latest;
-      setBackups(result);
-      if (foundFolders) {
-        setFolders(foundFolders);
-        // A folder deleted elsewhere (another window, web access) falls back to every backup.
-        setFolderViewState(view => view === 'all' || view === 'unfiled' || view === OLDER_VIEW
-          || SYSTEM_FOLDERS.some(folder => folder.view === view) || foundFolders.some(folder => folder.id === view) ? view : 'all');
-      }
-      setLoadedAt(Date.now());
-      setError('');
-      // Drop selections for backups that are gone.
-      setSelected(previous => new Set(result.filter(backup => previous.has(backup.id)).map(backup => backup.id)));
-    } catch (reason) {
-      setError(errorText(reason, 'Could not load Phone Manager backups'));
-    }
-  }, []);
-  /** Loads the list again only if it changed since it was loaded. */
-  const check = useCallback(async () => {
-    try {
-      const latest = await fetchOwnBackupsRevision();
-      if (latest !== revision.current) await load();
-      else setLoadedAt(Date.now());
-    } catch {
-      // Checked again shortly; the list shown stays.
-    }
-  }, [load]);
-  const sync = async () => {
-    setSyncing(true);
-    try { await load(); } finally { setSyncing(false); }
-  };
-  // Shown: load the first time, then check for changes now and every little while.
-  useEffect(() => {
-    if (!visible) return;
-    if (revision.current === null) void load(); else void check();
-    const stream = watchDatabase(['phone_library'], ['phone_library', 'accounts'], check);
-    const stopPolling = setVisibleInterval(() => { if (!stream.live()) void check(); }, BACKUPS_CHECK_MS);
-    return () => { stream.close(); stopPolling(); };
-  }, [visible, load, check]);
-  // A restore that ends may add a "Before restore" backup or change who uses an identity.
-  const runningRestores = restoreJobs.filter(job => job.state === 'running').length;
-  const previousRunning = useRef(runningRestores);
-  useEffect(() => {
-    if (runningRestores < previousRunning.current) void check();
-    previousRunning.current = runningRestores;
-  }, [runningRestores, check]);
-  // "Updated … ago" moves on while the tab is shown.
-  const [, setClock] = useState(0);
-  useEffect(() => {
-    if (!visible) return;
-    const timer = window.setInterval(() => setClock(value => value + 1), 30000);
-    return () => window.clearInterval(timer);
-  }, [visible]);
-  // While restores run, check every few seconds; when the run ends, read the backups again.
-  useEffect(() => {
-    if (!run?.status.running) return;
-    const stopPolling = setVisibleInterval(() => {
-      fetchRestoreMany(run.serial).then(status => {
-        setRun(current => current && current.serial === run.serial ? { ...current, status } : current);
-        if (!status.running) void load();
-      }).catch(() => undefined);
-    }, 3000);
-    return () => stopPolling();
-  }, [run?.serial, run?.status.running, load]);
-
-  const all = backups ?? [];
-  // The sidebar picks what is shown; the phone it came from and the search narrow it. Filtering
-  // waits for a pause in typing, so the search box never lags behind the keys.
-  const [search, setSearch] = useState('');
-  const query = useDeferredValue(search);
-  const [fromPhone, setFromPhone] = useState('all');
-  const phoneOptions = useMemo(() => {
-    const seen = new Map<string, string>();
-    for (const backup of all) if (backup.phone) seen.set(backup.phone, backup.phone_label || backup.phone);
-    return [{ value: 'all', label: 'Every phone' }, ...[...seen].map(([value, label]) => ({ value, label }))
-      .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))];
-  }, [all]);
-  // A phone no backup came from any more is not kept as the filter.
-  useEffect(() => {
-    if (fromPhone !== 'all' && backups && !phoneOptions.some(option => option.value === fromPhone)) setFromPhone('all');
-  }, [fromPhone, phoneOptions, backups]);
-  // An identity backed up more than once (an import, then a "Before restore" copy of the same login)
-  // shows only its newest backup outside "Older copies". Older copies stay on disk until deleted.
-  // The ids of backups that a newer backup of the same identity replaces.
-  const older = useMemo(() => {
-    const newest = new Map<string, OwnBackup>();
-    for (const backup of all) {
-      if (!backup.identity_uid) continue;
-      const current = newest.get(backup.identity_uid);
-      if (!current || backup.created > current.created) newest.set(backup.identity_uid, backup);
-    }
-    return new Set(all.filter(backup => backup.identity_uid && newest.get(backup.identity_uid) !== backup).map(backup => backup.id));
-  }, [all]);
-  // The first 100 rows, until "Show all"; each view starts again at 100.
-  const [showAll, setShowAll] = useState(false);
-  useEffect(() => setShowAll(false), [folderView, fromPhone]);
-  // How many backups each view holds, before the search.
-  const viewCounts = useMemo(() => {
-    const views = ['all', 'unfiled', OLDER_VIEW, ...SYSTEM_FOLDERS.map(folder => folder.view),
-      ...folders.map(folder => folder.id)];
-    return new Map(views.map(view => [view, all.filter(viewMatcher(view, older)).length]));
-  }, [all, older, folders]);
-  const countOf = (view: string) => viewCounts.get(view) ?? 0;
-  // Backups filed in each folder by hand, older copies included (shown when deleting a folder).
-  const folderCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const backup of all) counts.set(backup.folder_id ?? '', (counts.get(backup.folder_id ?? '') ?? 0) + 1);
-    return counts;
-  }, [all]);
-  const inView = useMemo(() => viewMatcher(folderView, older), [folderView, older]);
-  const inViewCount = countOf(folderView);
-  const matching = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return all.filter(backup => inView(backup) && (fromPhone === 'all' || backup.phone === fromPhone)
-      && (!needle || [backup.filename, backup.identity_uid, backup.identity_name, backup.profile_name, backup.phone_label,
-        backup.user_name, backup.collection, backup.in_use?.account?.name, backup.in_use?.where, backup.identity_notes]
-        .some(value => value?.toLowerCase().includes(needle))));
-  }, [all, query, fromPhone, inView]);
-  // The row limit only shortens the table: "Select all … matching" can still reach the backups past it.
-  const shown = useMemo(() => limitRows(matching, showAll ? 'all' : '100'), [matching, showAll]);
-  const shownIds = useMemo(() => shown.map(backup => backup.id), [shown]);
-  // Shift+click checks every backup shown between this one and the last one clicked.
-  const toggle = useRangeSelect(shownIds, (ids, on) => setSelected(previous => setIds(previous, ids, on)));
-  const rows = useWindowedRows(shownIds, 58);
-  const filtered = shown.length !== all.length;
-  // Only what the filters match counts as selected, so a filtered-out backup is never restored, exported or deleted.
-  const chosenBackups = useMemo(() => matching.filter(backup => selected.has(backup.id)), [matching, selected]);
-  const allShownChecked = shown.length > 0 && shown.every(backup => selected.has(backup.id));
-  const allChecked: boolean | 'indeterminate' = chosenBackups.length === 0 ? false : allShownChecked ? true : 'indeterminate';
-  const beyondLimit = matching.length - shown.length;
-
-  // The export running now (or the last one, until dismissed), followed every half second.
-  const [exportRun, setExportRun] = useState<BackupExport | null>(null);
-  const exporting = exportRun?.state === 'running';
-  useEffect(() => {
-    if (!exportRun || exportRun.state !== 'running') return;
-    const stopPolling = setVisibleInterval(() => {
-      fetchBackupExport(exportRun.id).then(found => {
-        setExportRun(found);
-        if (found.state === 'done' && !found.missing.length) {
-          showToast(`Exported ${found.exported.length} backup${found.exported.length === 1 ? '' : 's'} to ${found.folder}`, 'success');
-        }
-      }).catch(() => undefined);
-    }, 500);
-    return () => stopPolling();
-  }, [exportRun?.id, exportRun?.state, showToast]);
-  const exportChosen = async () => {
-    const chosen = chosenBackups;
-    if (chosen.length === 0) return;
-    const folder = await pickFolder(`Export ${chosen.length} backup${chosen.length === 1 ? '' : 's'} to…`);
-    if (!folder) return;  // cancelled, or not in the desktop app
-    const ok = await showConfirm(
-      `Copy ${chosen.length} backup${chosen.length === 1 ? '' : 's'} (${formatSize(chosen.reduce((sum, backup) => sum + backup.size, 0))}) ` +
-      `to ${folder}? Each file holds a logged-in Facebook account: anyone with it can restore that account, so keep them private. ` +
-      'The backups stay here too.',
-      { title: 'Export backups?', confirmLabel: 'Export', variant: 'warning' });
-    if (!ok) return;
-    try {
-      setExportRun(await exportOwnBackups(chosen.map(backup => backup.id), folder));
-    } catch (reason) {
-      await showAlert(errorText(reason, 'Could not export the backups'), { title: 'Backups not exported', variant: 'warning' });
-    }
-  };
-
-  // Folders: made, renamed and deleted here; backups go in by "Move to" or by dragging rows onto one.
-  const folderName = (id: string | null) => id ? folders.find(folder => folder.id === id)?.name ?? 'the folder' : 'No folder';
-  const newFolder = async () => {
-    const name = await showPrompt('Name the new folder.', { title: 'New folder', confirmLabel: 'Create', placeholder: 'Folder name' });
-    if (!name) return;
-    try {
-      const made = await createBackupFolder(name);
-      await load();
-      setFolderView(made.id);
-      // Checked backups go straight into the folder made for them.
-      if (chosenBackups.length) await moveTo(chosenBackups.map(backup => backup.id), made.id, made.name);
-    } catch (reason) {
-      await showAlert(errorText(reason, 'Could not create the folder'), { title: 'Folder not created', variant: 'warning' });
-    }
-  };
-  const renameFolder = async (folder: BackupFolder) => {
-    const name = await showPrompt('Rename the folder.', { title: 'Rename folder', confirmLabel: 'Rename', defaultValue: folder.name });
-    if (!name || name === folder.name) return;
-    try {
-      await renameBackupFolder(folder.id, name);
-      await load();
-    } catch (reason) {
-      await showAlert(errorText(reason, 'Could not rename the folder'), { title: 'Folder not renamed', variant: 'warning' });
-    }
-  };
-  const removeFolder = async (folder: BackupFolder) => {
-    const count = folderCounts.get(folder.id) ?? 0;
-    const ok = await showConfirm(
-      `Delete the folder “${folder.name}”?${count ? ` Its ${count} backup${count === 1 ? '' : 's'} are kept and move to No folder.` : ''}`,
-      { title: 'Delete folder?', confirmLabel: 'Delete folder', variant: 'warning' });
-    if (!ok) return;
-    try {
-      await deleteBackupFolder(folder.id);
-      if (folderView === folder.id) setFolderView('all');
-    } catch (reason) {
-      await showAlert(errorText(reason, 'Could not delete the folder'), { title: 'Folder not deleted', variant: 'warning' });
-    } finally {
-      await load();
-    }
-  };
-  async function moveTo(ids: string[], folderId: string | null, name = folderName(folderId)) {
-    if (ids.length === 0) return;
-    setMoving(true);
-    try {
-      const result = await moveOwnBackups(ids, folderId);
-      showToast(`Moved ${result.moved} backup${result.moved === 1 ? '' : 's'} to ${name}`, 'success');
-      setSelected(new Set());
-    } catch (reason) {
-      await showAlert(errorText(reason, 'Could not move the backups'), { title: 'Backups not moved', variant: 'warning' });
-    } finally {
-      setMoving(false);
-      await load();
-    }
-  }
-  // Dragging a checked row carries every checked backup; dragging any other row carries only it.
-  const chosenRef = useRef(chosenBackups);
-  chosenRef.current = chosenBackups;
-  const onDragRow = useCallback((id: string, event: DragEvent) => {
-    const chosen = chosenRef.current;
-    const ids = chosen.some(backup => backup.id === id) ? chosen.map(backup => backup.id) : [id];
-    event.dataTransfer.setData(BACKUP_DRAG_TYPE, JSON.stringify(ids));
-    event.dataTransfer.effectAllowed = 'move';
-  }, []);
-  const dropOn = (folderId: string | null) => (event: DragEvent) => {
-    const raw = event.dataTransfer.getData(BACKUP_DRAG_TYPE);
-    if (!raw) return;
-    event.preventDefault();
-    try { void moveTo(JSON.parse(raw) as string[], folderId); } catch { /* not ours */ }
-  };
-
-  const remove = async () => {
-    const chosen = chosenBackups;
-    if (chosen.length === 0) return;
-    const imported = chosen.filter(backup => backup.kind === 'imported').length;
-    const ok = await showConfirm(
-      `Delete ${chosen.length} backup${chosen.length === 1 ? '' : 's'} (${formatSize(chosen.reduce((sum, backup) => sum + backup.size, 0))})` +
-      `${imported ? `, ${imported} of them imported` : ''}? The archive files are removed from this computer and cannot be ` +
-      'recovered. Saved identities and their logins are kept. Hybrid’s library is not touched.',
-      { title: 'Delete backups?', confirmLabel: 'Delete', variant: 'danger' });
-    if (!ok) return;
-    setDeleting(true);
-    try {
-      const result = await deleteOwnBackups(chosen.map(backup => backup.id));
-      showToast(`Deleted ${result.deleted.length} backup${result.deleted.length === 1 ? '' : 's'}`, 'success');
-    } catch (reason) {
-      await showAlert(errorText(reason, 'Could not delete the backups'), { title: 'Backups not deleted', variant: 'warning' });
-    } finally {
-      setDeleting(false);
-      await load();
-    }
-  };
-
-  return <section className="space-y-2">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Phone Manager backups</h2>
-      {loadedAt && <span className="text-[11px] text-zinc-500" title={new Date(loadedAt).toLocaleString()}>
-        Updated {ago(new Date(loadedAt).toISOString())}</span>}
-      <div className="flex-1" />
-      <Button size="sm" variant="outline" loading={syncing} onClick={() => void sync()}
-        title="Load the backups again now. The list also refreshes itself in the background.">
-        {!syncing && <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}Sync</Button>
-      {all.length > 0 && <Button size="sm" variant="outline" disabled={chosenBackups.length === 0 || !!run?.status.running}
-        onClick={() => setRestoringMany(true)} title="Restore the checked backups into Android users of one phone, one after another">
-        <ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore selected{chosenBackups.length ? ` (${chosenBackups.length})` : ''}</Button>}
-      {all.length > 0 && <Button size="sm" variant="outline" disabled={chosenBackups.length === 0} loading={exporting}
-        onClick={() => void exportChosen()} title="Copy the checked backups' files to a folder on this computer">
-        {!exporting && <Download className="mr-1.5 h-3.5 w-3.5" />}Export selected{chosenBackups.length ? ` (${chosenBackups.length})` : ''}</Button>}
-      {all.length > 0 && <Select className="w-44" value="" placeholder={moving ? 'Moving…' : `Move to folder${chosenBackups.length ? ` (${chosenBackups.length})` : ''}`}
-        disabled={chosenBackups.length === 0 || moving} ariaLabel="Move the checked backups to a folder"
-        onValueChange={value => void moveTo(chosenBackups.map(backup => backup.id), value === 'unfiled' ? null : value)}
-        options={[...folders.map(folder => ({ value: folder.id, label: folder.name, disabled: folder.id === folderView })),
-          { value: 'unfiled', label: 'No folder', disabled: folderView === 'unfiled' }]} />}
-      {all.length > 0 && <Button size="sm" variant="danger" disabled={chosenBackups.length === 0} loading={deleting} onClick={remove}
-        title="Delete the checked backups from this computer">
-        <Trash2 className="mr-1.5 h-3.5 w-3.5" />Delete selected{chosenBackups.length ? ` (${chosenBackups.length})` : ''}</Button>}
-    </div>
-    <div className="flex items-start gap-3">
-    {backups && backups.length > 0 && <aside className="sticky top-0 w-52 shrink-0 space-y-0.5 rounded-panel border border-border bg-zinc-950/40 p-1.5 text-xs"
-      aria-label="Backup folders">
-      <FolderItem icon={<Layers className="h-3.5 w-3.5" />} name="All backups" count={countOf('all')}
-        hint="Every backup, newest per identity" active={folderView === 'all'} onSelect={() => setFolderView('all')} />
-      <FolderItem icon={<Inbox className="h-3.5 w-3.5" />} name="No folder" count={countOf('unfiled')}
-        hint="Backups not filed in a folder, newest per identity"
-        active={folderView === 'unfiled'} onSelect={() => setFolderView('unfiled')} onDrop={dropOn(null)} />
-      <p className="px-2 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">System</p>
-      {SYSTEM_FOLDERS.map(folder => <FolderItem key={folder.view} icon={folder.icon} name={folder.name} hint={folder.hint}
-        count={countOf(folder.view)} active={folderView === folder.view} onSelect={() => setFolderView(folder.view)} />)}
-      <FolderItem icon={<Copy className="h-3.5 w-3.5" />} name="Older copies" count={countOf(OLDER_VIEW)}
-        hint="Backups a newer backup of the same identity replaces. Every other view hides them, except your own folders."
-        active={folderView === OLDER_VIEW} onSelect={() => setFolderView(OLDER_VIEW)} />
-      <div className="flex items-center justify-between px-2 pb-0.5 pt-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Folders</span>
-        <button type="button" className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100" title="New folder"
-          aria-label="New folder" onClick={() => void newFolder()}><FolderPlus className="h-3.5 w-3.5" /></button>
-      </div>
-      {folders.map(folder => <FolderItem key={folder.id} icon={<Folder className="h-3.5 w-3.5" />} name={folder.name}
-        count={countOf(folder.id)} active={folderView === folder.id} onSelect={() => setFolderView(folder.id)}
-        onDrop={dropOn(folder.id)} onRename={() => void renameFolder(folder)} onDelete={() => void removeFolder(folder)} />)}
-      {folders.length === 0 && <button type="button" onClick={() => void newFolder()}
-        className="w-full rounded px-2 py-1.5 text-left text-[11px] text-zinc-500 hover:bg-zinc-900 hover:text-zinc-300">
-        + New folder</button>}
-    </aside>}
-    <div className="min-w-0 flex-1 space-y-2">
-    {all.length > 0 && <div className="flex flex-wrap items-center gap-2">
-      <div className="relative min-w-48 max-w-sm flex-1"><Input value={search} onChange={event => setSearch(event.target.value)}
-        className={search ? 'pr-8' : undefined} placeholder="Search by file, name, UID, phone, account or note" aria-label="Search Phone Manager backups" />
-        {search && <button type="button" onClick={() => setSearch('')} title="Clear the search" aria-label="Clear the search"
-          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100">
-          <X className="h-3.5 w-3.5" /></button>}</div>
-      {phoneOptions.length > 2 && <Select className="w-44" value={fromPhone} onValueChange={setFromPhone} ariaLabel="Filter by phone"
-        options={phoneOptions} />}
-      <span className="text-[11px] text-zinc-500">
-        {shown.length < matching.length ? `${shown.length} of ${matching.length}` : matching.length}
-        {(query.trim() || fromPhone !== 'all') && matching.length !== inViewCount ? ` (of ${inViewCount})` : ''} backup{matching.length === 1 ? '' : 's'}
-        {(shown.length < matching.length || showAll) && matching.length > 100 && <>{' · '}
-          <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={() => setShowAll(!showAll)}>
-            {showAll ? 'Show first 100' : 'Show all'}</button></>}</span>
-    </div>}
-    {beyondLimit > 0 && allShownChecked && <p className="text-[11px] text-zinc-400">
-      {chosenBackups.length === matching.length
-        ? <>All {matching.length} matching backups are selected, {beyondLimit} of them below the rows shown.{' '}
-          <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={() => setSelected(new Set())}>Clear selection</button></>
-        : <>The {shown.length} backups shown are selected.{' '}
-          <button type="button" className="text-blue-300 underline-offset-2 hover:underline"
-            onClick={() => setSelected(new Set(matching.map(backup => backup.id)))}>Select all {matching.length} matching</button></>}</p>}
-    {error && <Alert variant="warning">{error}</Alert>}
-    {exportRun && <ExportProgress run={exportRun} onDismiss={() => setExportRun(null)} />}
-    {run && <RestoreManyProgress run={run} phones={phones} backups={all} onDismiss={() => setRun(null)} />}
-    {!backups && !error && <Spinner label="Loading backups" />}
-    {backups && backups.length === 0 && <p className="text-xs text-zinc-500">
-      None yet. Back up a user from the Android users tab, or import an accounts ZIP on the Identities tab.</p>}
-    {backups && backups.length > 0 && <div className="overflow-x-auto rounded-panel border border-border">
-      <table className="w-full min-w-[40rem] text-left text-xs">
-        <thead className="bg-zinc-900 text-[11px] text-zinc-500">
-          <tr><th className="w-8 px-3 py-2"><Checkbox checked={allChecked} ariaLabel={filtered ? 'Select every backup shown' : 'Select all backups'}
-              onCheckedChange={on => setSelected(on ? new Set(shown.map(backup => backup.id)) : new Set())} /></th>
-            <th className="w-10 px-2 py-2 text-right font-medium">#</th><th className="px-3 py-2 font-medium">Backup</th><th className="px-3 py-2 font-medium">Phone and user</th>
-            <th className="px-3 py-2 font-medium">Backup of</th><th className="px-3 py-2 font-medium">Account</th>
-            <th className="px-3 py-2 font-medium">Restore</th><th className="px-3 py-2" /></tr>
-        </thead>
-        <tbody ref={rows.bodyRef}>
-          {rows.padTop > 0 && <tr aria-hidden="true"><td colSpan={8} style={{ height: rows.padTop, padding: 0 }} /></tr>}
-          {shown.slice(rows.start, rows.end).map((backup, offset) => <BackupRow key={backup.id} backup={backup}
-            index={rows.start + offset} checked={selected.has(backup.id)} activity={activities.get(backup.id) ?? null}
-            onToggle={toggle} onRestore={onRestore} onDragStart={onDragRow} onEditNote={onEditNote} rowRef={rows.measure(backup.id)} />)}
-          {rows.padBottom > 0 && <tr aria-hidden="true"><td colSpan={8} style={{ height: rows.padBottom, padding: 0 }} /></tr>}
-        </tbody>
-      </table>
-    </div>}
-    {backups && backups.length > 0 && shown.length === 0 && <p className="text-xs text-zinc-500">
-      {inViewCount > 0 ? 'No backups here match the search or phone.'
-        : folders.some(folder => folder.id === folderView) || folderView === 'unfiled'
-          ? 'This folder is empty. Check backups and use “Move to folder”, or drag rows onto it.' : 'No backups here.'}</p>}
-    </div>
-    </div>
-    {noting && <IdentityNoteDialog identity={noting} onClose={() => setNoting(null)} onSaved={noteSaved} />}
-    {restoringMany && <RestoreManyDialog backups={chosenBackups} phones={phones}
-      onClose={() => setRestoringMany(false)}
-      onStarted={(serial, status) => { setRestoringMany(false); setSelected(new Set()); setRun({ serial, status }); }} />}
-  </section>;
-}
-
-/** How far an export has got: files and bytes copied, the file being copied, and how it ended. */
-/** One row of the backups table; drawn again only when its own backup, check or restore changes. */
-const BackupRow = memo(function BackupRow({ backup, index, checked, activity, onToggle, onRestore, onDragStart, onEditNote, rowRef }: {
-  backup: OwnBackup; index: number; checked: boolean; activity: Activity | null;
-  onToggle: (id: string, on: boolean, shiftKey: boolean) => void; onRestore: (choice: RestoreChoice) => void;
-  onDragStart: (id: string, event: DragEvent) => void; onEditNote: (backup: OwnBackup) => void;
-  rowRef: (element: HTMLElement | null) => void;
-}) {
-  return <tr ref={rowRef} className="border-t border-zinc-800/70 align-top" draggable
-    onDragStart={event => onDragStart(backup.id, event)} title="Drag onto a folder to move it there">
-            <td className="px-3 py-2.5"><Checkbox checked={checked} ariaLabel={`Select ${backup.filename}`}
-              onCheckedChange={(on, { shiftKey }) => onToggle(backup.id, on, shiftKey)} /></td>
-            <td className="px-2 py-2.5 text-right font-mono text-[11px] text-zinc-500">{index + 1}</td>
-            <td className="px-3 py-2.5">
-              <p className="break-all font-medium text-zinc-100">{backup.filename}</p>
-              <p className="text-[11px] text-zinc-500">{formatSize(backup.size)} · {fromUnix(backup.created)}</p>
-              {backup.kind === 'before_restore' && <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
-                <Badge variant="neutral">Before restore</Badge>{backup.note}</p>}
-            </td>
-            <td className="px-3 py-2.5 text-zinc-400">
-              {backup.kind === 'imported' ? <>
-                <p className="flex flex-wrap items-center gap-1.5"><Badge variant="neutral">Imported</Badge>{backup.collection}</p>
-                {backup.source_filename && <p className="break-all text-[11px] text-zinc-500">{backup.source_filename}</p>}
-              </> : <>
-                <p>{backup.phone_label || backup.phone}</p>
-                <p className="text-[11px] text-zinc-500">{backup.user_name ? `${backup.user_name} · ` : ''}User {backup.user_id} · version {backup.version}</p>
-              </>}
-            </td>
-            <td className="px-3 py-2.5 text-zinc-400">
-              {backup.profile_name ?? backup.identity_name
-                ?? (backup.identity_uid ? `UID ${backup.identity_uid}` : <span className="text-zinc-500">No account set up</span>)}
-              {backup.identity_uid && (backup.identity_notes
-                ? <button type="button" onClick={() => onEditNote(backup)} title={`${backup.identity_notes}\n\nClick to edit the note`}
-                  className="mt-1 flex max-w-64 items-start gap-1 rounded text-left text-[11px] text-amber-200/90 hover:text-amber-100">
-                  <StickyNote className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span className="line-clamp-2 whitespace-pre-wrap break-words">{backup.identity_notes}</span></button>
-                : <button type="button" onClick={() => onEditNote(backup)} title="Write a note about this account"
-                  className="mt-1 flex items-center gap-1 rounded text-[11px] text-zinc-600 hover:text-zinc-300">
-                  <StickyNote className="h-3 w-3" aria-hidden="true" />Add note</button>)}
-            </td>
-            <td className="px-3 py-2.5" title="Who uses this backup's Facebook identity now">
-              {backup.in_use?.account ? <>
-                <p className="text-zinc-100">{backup.in_use.account.name}</p>
-                {backup.in_use.where && <p className="text-[11px] text-zinc-500">{backup.in_use.where}</p>}
-              </> : <>
-                <p className="text-zinc-500">No account</p>
-                {backup.in_use?.where && <p className="text-[11px] text-zinc-500">On {backup.in_use.where}</p>}
-              </>}
-              {adminOf(backup) && <p className="text-[11px] text-amber-200/90">{adminOf(backup)}</p>}
-            </td>
-            <td className="w-52 px-3 py-2.5"><RestoreActivity activity={activity} /></td>
-            <td className="px-3 py-2.5 text-right">
-              <RestoreButton onClick={() => onRestore({ source: 'phone_manager', id: backup.id, filename: backup.filename,
-                account: backup.profile_name ?? backup.identity_name })} />
-            </td>
-          </tr>;
-}, (previous, next) => previous.backup === next.backup && previous.index === next.index && previous.checked === next.checked
-  && sameActivity(previous.activity, next.activity) && previous.onToggle === next.onToggle && previous.onRestore === next.onRestore
-  && previous.onDragStart === next.onDragStart && previous.onEditNote === next.onEditNote);
-
-/** One entry of the backup folder list; takes dragged backup rows when it has `onDrop`. */
-function FolderItem({ icon, name, hint, count, active, onSelect, onDrop, onRename, onDelete }: {
-  icon: ReactNode; name: string; hint?: string; count: number; active: boolean; onSelect: () => void;
-  onDrop?: (event: DragEvent) => void; onRename?: () => void; onDelete?: () => void;
-}) {
-  const [over, setOver] = useState(false);
-  return <div className={`group flex items-center gap-1 rounded ${active ? 'bg-blue-500/15 text-blue-100'
-    : over ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-300 hover:bg-zinc-900'} ${over ? 'ring-1 ring-blue-500/60' : ''}`}
-    onDragOver={onDrop ? event => { if (event.dataTransfer.types.includes(BACKUP_DRAG_TYPE)) { event.preventDefault(); setOver(true); } } : undefined}
-    onDragLeave={onDrop ? () => setOver(false) : undefined}
-    onDrop={onDrop ? event => { setOver(false); onDrop(event); } : undefined}>
-    <button type="button" onClick={onSelect} aria-current={active ? 'true' : undefined}
-      className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left">
-      <span className={active ? 'text-blue-300' : 'text-zinc-500'}>{icon}</span>
-      <span className="min-w-0 flex-1 truncate" title={hint ? `${name}: ${hint}` : name}>{name}</span>
-      <span className={`text-[11px] tabular-nums text-zinc-500 ${onRename || onDelete ? 'group-hover:hidden group-focus-within:hidden' : ''}`}>{count}</span>
-    </button>
-    {(onRename || onDelete) && <span className="hidden shrink-0 items-center pr-1 group-hover:flex group-focus-within:flex">
-      {onRename && <button type="button" className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
-        title={`Rename ${name}`} aria-label={`Rename ${name}`} onClick={onRename}><Pencil className="h-3 w-3" /></button>}
-      {onDelete && <button type="button" className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-red-300"
-        title={`Delete ${name}`} aria-label={`Delete folder ${name}`} onClick={onDelete}><Trash2 className="h-3 w-3" /></button>}
-    </span>}
-  </div>;
+/** Opens the restore dialog for one backup. */
+function RestoreButton({ onClick, compact = false }: { onClick: () => void; compact?: boolean }) {
+  return <Button size="sm" variant="outline" onClick={onClick} title="Write this backup into an Android user"
+    className={compact ? 'min-h-6 shrink-0 gap-1 px-1.5 py-0' : undefined}>
+    <ArchiveRestore className={compact ? 'h-3 w-3' : 'mr-1.5 h-3.5 w-3.5'} aria-hidden="true" />Restore</Button>;
 }
 
 function sameActivity(a: Activity | null, b: Activity | null) {
@@ -1738,55 +1191,8 @@ function sameActivity(a: Activity | null, b: Activity | null) {
     && a.job.messages.length === b.job.messages.length && a.job.ended_at === b.job.ended_at;
 }
 
-function ExportProgress({ run, onDismiss }: { run: BackupExport; onDismiss: () => void }) {
-  const percent = run.bytes_total ? Math.min(100, Math.round(run.bytes_done / run.bytes_total * 100)) : run.state === 'running' ? 0 : 100;
-  const running = run.state === 'running';
-  return <div className={`rounded-panel border p-3 text-xs ${run.state === 'failed' ? 'border-red-900/60 bg-red-950/20'
-    : run.state === 'done' && !run.missing.length ? 'border-emerald-900/50 bg-emerald-950/10' : 'border-border bg-surface'}`}>
-    <div className="flex items-center gap-2">
-      {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-300" aria-hidden="true" />
-        : <Download className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />}
-      <p className="font-medium text-zinc-100">
-        {running ? `Exporting ${Math.min(run.done + 1, run.total)} of ${run.total}`
-          : run.state === 'failed' ? `Export stopped after ${run.done} of ${run.total}`
-            : `Exported ${run.exported.length} of ${run.total + run.missing.length}`}</p>
-      <span className="text-zinc-500">{formatSize(run.bytes_done)} of {formatSize(run.bytes_total)}</span>
-      <div className="flex-1" />
-      {!running && <button type="button" className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
-        aria-label="Dismiss" onClick={onDismiss}><X className="h-3.5 w-3.5" /></button>}
-    </div>
-    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-800" role="progressbar" aria-valuemin={0} aria-valuemax={100}
-      aria-valuenow={percent} aria-label="Export progress">
-      <div className={`h-full rounded-full transition-[width] ${run.state === 'failed' ? 'bg-red-500' : 'bg-blue-500'}`} style={{ width: `${percent}%` }} />
-    </div>
-    <p className="mt-1.5 break-all text-[11px] text-zinc-500">
-      {running && run.current ? `${run.current} → ${run.folder}` : `To ${run.folder}`}</p>
-    {run.missing.length > 0 && !running && <p className="mt-1 text-[11px] text-amber-300">
-      {run.missing.length} backup{run.missing.length === 1 ? ' had' : 's had'} no archive file left on this computer.</p>}
-    {run.error && <p className="mt-1 text-[11px] text-red-300">{run.error}</p>}
-  </div>;
-}
-
 /** Long lists draw only their first rows until asked for more, so the tab opens quickly. */
-const ROW_LIMITS = [{ value: '100', label: 'First 100' }, { value: '250', label: 'First 250' },
-  { value: '500', label: 'First 500' }, { value: 'all', label: 'Show all' }];
 const limitRows = <T,>(rows: T[], limit: string): T[] => limit === 'all' ? rows : rows.slice(0, Number(limit));
-
-type BackupUseFilter = 'all' | 'account' | 'pc' | 'phone' | 'no_account' | 'on_phone' | 'unused';
-/** Who uses the backup's identity now: an account (PC or phone), only a phone user, or nobody. */
-function matchesUse(backup: OwnBackup, filter: BackupUseFilter): boolean {
-  const use = backup.in_use;
-  const account = use?.account ?? null;
-  switch (filter) {
-    case 'all': return true;
-    case 'account': return !!account;
-    case 'pc': return !!account && use?.surface === 'pc';
-    case 'phone': return !!account && use?.surface === 'phone';
-    case 'no_account': return !account;
-    case 'on_phone': return !account && !!use?.where;
-    case 'unused': return isUnused(backup);
-  }
-}
 
 /** Nothing uses the backup's identity: no account, no phone user, and it is an admin of no Page in Page Manager. */
 function isUnused(backup: OwnBackup): boolean {
@@ -1794,7 +1200,7 @@ function isUnused(backup: OwnBackup): boolean {
 }
 
 /** "Admin of A, B" for an identity that admins Pages; null when none. */
-function adminOf(backup: OwnBackup): string | null {
+function adminOf(backup: Pick<OwnBackup, 'pages'>): string | null {
   return backup.pages?.length ? `Admin of ${backup.pages.map(page => page.name).join(', ')}` : null;
 }
 
@@ -2001,7 +1407,7 @@ const RestoreTargetRow = memo(function RestoreTargetRow({ backup, value, options
 const KIND: Record<OwnBackup['kind'], string> = { backup: 'Backup', before_restore: 'Before restore', imported: 'Imported' };
 
 type BackupGroup = { key: string; uid: string | null; name: string | null; backups: OwnBackup[] };
-/** The Identities tab's filters, read from who uses each identity's newest backup. */
+/** Filters of the restore pickers, read from who uses each identity's newest backup. */
 type RestoreFilter = IdentityFilter | 'pc_account' | 'phone_account';
 const RESTORE_FILTERS: { value: RestoreFilter; label: string; test: (group: BackupGroup) => boolean }[] = [
   { value: 'all', label: 'All', test: () => true },
@@ -2147,7 +1553,7 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
     <div className="space-y-4 text-xs">
       {blocked && <Alert variant="warning">{blocked}</Alert>}
       {!backups && !error && <Spinner label="Loading backups" />}
-      {backups && groups.length === 0 && <p className="text-zinc-500">No Phone Manager backups yet. Back up a user or import an accounts ZIP first.</p>}
+      {backups && groups.length === 0 && <p className="text-zinc-500">No backups in Manager yet. Back up a user or import an accounts ZIP first.</p>}
       {backups && groups.length > 0 && <div className="max-h-80 overflow-y-auto rounded-panel border border-border">
         <table className="w-full text-left">
           <thead className="bg-zinc-900 text-[11px] text-zinc-500">
@@ -2331,7 +1737,7 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
           options={RESTORE_FILTERS.map(item => ({ value: item.value, label: `${item.label} (${counts[item.value] ?? 0})` }))} />
       </div>
       {!backups && !error && <Spinner label="Loading backups" />}
-      {backups && groups.length === 0 && <p className="text-zinc-500">No Phone Manager backups yet. Back up a user or import an accounts ZIP first.</p>}
+      {backups && groups.length === 0 && <p className="text-zinc-500">No backups in Manager yet. Back up a user or import an accounts ZIP first.</p>}
       {groups.length > 0 && <div className="max-h-64 overflow-y-auto rounded-panel border border-border" role="listbox" aria-label="Identity">
         {shown.map(group => {
           const use = group.backups[0]?.in_use;
@@ -2499,7 +1905,7 @@ function RestoreDialog({ choice, phones, onClose, onStarted }: {
           No account is linked to this user. To automate it afterwards, import it as an account on the Devices page.
         </Alert>}
         {preview.detaches_account && preview.account && <Alert variant="warning">
-          <p>{target} holds the account <strong>{preview.account.name}</strong>. This backup isn’t a Phone Manager backup of that account, so it counts as a different Facebook identity.</p>
+          <p>{target} holds the account <strong>{preview.account.name}</strong>. This backup isn’t a backup of that account in Manager, so it counts as a different Facebook identity.</p>
           <p className="mt-1">After a successful restore, {preview.account.name} is removed from Accounts and its proxy is freed. Its Facebook login is kept in the “Before restore” backup.</p>
           <label className="mt-2 flex items-center gap-2 text-zinc-200">
             <Checkbox checked={confirmed} onCheckedChange={setConfirmed} ariaLabel="Confirm removing the account" />
@@ -2514,15 +1920,6 @@ function RestoreDialog({ choice, phones, onClose, onStarted }: {
 }
 
 type IdentityFilter = 'in_use' | 'with_account' | 'on_phone_no_account' | 'unused' | 'all';
-/** Identities pile up with every ZIP import; the list opens on the ones in use. Nothing is hidden for good. */
-const IDENTITY_FILTERS: { value: IdentityFilter; label: string; test: (row: Identity) => boolean }[] = [
-  { value: 'in_use', label: 'In use', test: row => row.accounts.length > 0 || row.on_users.length > 0 },
-  { value: 'with_account', label: 'Has an account', test: row => row.accounts.length > 0 },
-  { value: 'on_phone_no_account', label: 'On a phone, no account', test: row => row.accounts.length === 0 && row.on_users.length > 0 },
-  { value: 'unused', label: 'Unused', test: row => row.accounts.length === 0 && row.on_users.length === 0 },
-  { value: 'all', label: 'All', test: () => true },
-];
-
 /** Phone users still logged in after their account was deleted. */
 function LeftoverLogins({ active }: { active: boolean }) {
   const [users, setUsers] = useState<LeftoverLogin[]>([]);
@@ -2567,49 +1964,194 @@ function LeftoverLogins({ active }: { active: boolean }) {
   </div>;
 }
 
-/** Facebook identities Phone Manager knows of: who they are, which account is them, where they were seen. */
-function IdentitiesSection({ active }: { active: boolean }) {
-  const [rows, setRows] = useState<Identity[] | null>(null);
+// --- the Library: one row per Facebook identity ------------------------------------------------------
+// The scope filters known accounts. Folders apply to accounts and unidentified backups.
+const LIBRARY_PLACE_KEY = 'phone-manager.library.place';
+const LIBRARY_LIST_KEY = 'phone-manager.library.list';
+const LIBRARY_STATUS_KEY = 'phone-manager.library.statuses';
+const DAY = 86400;
+/** How old an On device account's backup may get before its row marks it old. */
+const STALE_DAYS = 30;
+
+/** On a device, and its data has moved on: no backup, or one older than `days`. A broken backup is
+ * left to Use original. Unused accounts don't change, so their backup never gets old. */
+function hasOldBackup(row: LibraryIdentity, days: number, now: number): boolean {
+  return row.location === 'on_device' && (!row.backup || now - row.backup.created > days * DAY);
+}
+
+/** The Android user an On device account lives on, when it is a phone user: what Back up needs. */
+function phoneUserOf(row: LibraryIdentity): { phone: string; userId: number } | null {
+  const use = row.in_use;
+  return use?.surface === 'phone' && use.phone && use.user_id != null ? { phone: use.phone, userId: use.user_id } : null;
+}
+const LIBRARY_CHECK_MS = 20000;
+const folderKey = (id: string | null): LibraryFolder => id ? `f:${id}` : 'other';
+
+const readStored = (key: string, fallback: string) => { try { return localStorage.getItem(key) || fallback; } catch { return fallback; } };
+const store = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* kept for this session */ } };
+
+/** What needs attention on an identity, most pressing first, in words. */
+function attentionLines(row: LibraryIdentity): { tone: 'warning' | 'info'; label: string; text: string }[] {
+  const lines: { tone: 'warning' | 'info'; label: string; text: string }[] = [];
+  const { system, last, manual } = row.attention;
+  if (system) lines.push({ tone: 'warning', label: 'Account', text: system.reason });
+  if (last) lines.push({ tone: 'warning', label: 'Last account', text: last.reason });
+  if (manual) lines.push({ tone: 'info', label: 'Marked', text: manual.note || 'Marked by you' });
+  return lines;
+}
+
+function LibrarySection({ phones, onRestore, visible }: {
+  phones: AndroidDevice[]; onRestore: (choice: RestoreChoice) => void; visible: boolean;
+}) {
+  const { showConfirm, showAlert, showPrompt, showToast } = useAppDialog();
+  const [data, setData] = useState<LibraryListingResult | null>(null);
   const [error, setError] = useState('');
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<IdentityFilter>('in_use');
-  const [limit, setLimit] = useState('100');
-  const [revealing, setRevealing] = useState<Identity | null>(null);
-  const [noting, setNoting] = useState<Identity | null>(null);
-  const noteSaved = useCallback((uid: string, notes: string) => setRows(previous => previous && previous.map(row =>
-    row.uid === uid ? { ...row, notes } : row)), []);
+  const [syncing, setSyncing] = useState(false);
+  const [place, setPlaceState] = useState<LibraryPlace>(() => {
+    const found = readStored(LIBRARY_PLACE_KEY, 'on_device');
+    return LIBRARY_PLACES.find(item => item.value === found)?.value ?? 'on_device';
+  });
+  const [list, setList] = useState<LibraryFolder>(() => {
+    const saved = readStored(LIBRARY_LIST_KEY, 'all');
+    if (saved.startsWith('f:')) return folderKey(saved.slice(2));
+    return saved === 'other' ? 'other' : 'all';
+  });
+  const [statuses, setStatuses] = useState<LibraryStatuses>(() => {
+    // Older versions stored a status in the folder slot.
+    const saved = readStored(LIBRARY_STATUS_KEY, readStored(LIBRARY_LIST_KEY, 'all')).split(',');
+    return { attention: saved.includes('attention'), pages: saved.includes('pages'), unidentified: saved.includes('unidentified') };
+  });
+  const { attention: needsAttention, pages: hasPages, unidentified: showUnidentified } = statuses;
+  const accountStatus = needsAttention || hasPages;
+  const showAccounts = accountStatus || !showUnidentified;
+  // "Now" for backup ages, moved on every minute so a backup turns old without a reload.
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!visible) return;
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 60000);
+    return () => window.clearInterval(timer);
+  }, [visible]);
+  const isOld = useCallback((row: LibraryIdentity) => hasOldBackup(row, STALE_DAYS, now), [now]);
+  /** The account matches the ticked account statuses (any of them); every account when none is ticked. */
+  const matchesStatus = useCallback((row: LibraryIdentity) => !accountStatus
+    || (needsAttention && row.flagged) || (hasPages && row.pages.length > 0), [accountStatus, needsAttention, hasPages]);
+  useEffect(() => {
+    const active = Object.entries(statuses).filter(([, checked]) => checked).map(([key]) => key);
+    store(LIBRARY_STATUS_KEY, active.join(',') || 'none');
+  }, [statuses]);
+  useEffect(() => store(LIBRARY_PLACE_KEY, place), [place]);
+  useEffect(() => store(LIBRARY_LIST_KEY, list), [list]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  useEffect(() => setSelected(new Set()), [place, list, showAccounts, needsAttention, hasPages]);
+  const [busy, setBusy] = useState('');
+  const [revealing, setRevealing] = useState<{ uid: string; name: string | null } | null>(null);
+  const [noting, setNoting] = useState<{ uid: string; name: string | null; notes: string } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const result = await fetchIdentityLibrary();
+      setData(result);
+      setError('');
+      // A folder deleted elsewhere falls back to every account.
+      setList(current => current.startsWith('f:') && !result.folders.some(folder => `f:${folder.id}` === current) ? 'all' : current);
+      return result;
+    } catch (reason) {
+      setError(errorText(reason, 'Could not load the Library'));
+      return null;
+    }
+  }, []);
+  const sync = async () => {
+    setSyncing(true);
+    try { await load(); } finally { setSyncing(false); }
+  };
+  useEffect(() => {
+    if (!visible) return;
+    void load();
+    const stream = watchDatabase(['phone_library'], ['phone_library', 'accounts'], () => load());
+    const stopPolling = setVisibleInterval(() => { if (!stream.live()) void load(); }, LIBRARY_CHECK_MS);
+    return () => { stream.close(); stopPolling(); };
+  }, [visible, load]);
+  const noteSaved = useCallback((uid: string, notes: string) => setData(previous => previous && {
+    ...previous, identities: previous.identities.map(row => row.uid === uid ? { ...row, notes } : row) }), []);
+
+  // Restores: each row shows its Latest backup's running or last restore.
+  const [run, setRun] = useState<{ serial: string; status: RestoreManyStatus } | null>(null);
+  const [restoreJobs, setRestoreJobs] = useState<MaintenanceJob[]>([]);
+  const loadRestoreJobs = useCallback(() => fetchJobs(200)
+    .then(found => setRestoreJobs(found.filter(job => job.operation === 'restore').sort((a, b) => b.created_at.localeCompare(a.created_at))))
+    .catch(() => undefined), []);
+  const restoreRunning = restoreJobs.some(job => job.state === 'running') || !!run?.status.running;
+  useEffect(() => {
+    if (!visible) return;
+    void loadRestoreJobs();
+    const stopPolling = setVisibleInterval(() => void loadRestoreJobs(), restoreRunning ? 2000 : 15000);
+    return () => stopPolling();
+  }, [loadRestoreJobs, restoreRunning, visible]);
+  const activities = useMemo(() => {
+    const found = new Map<string, Activity>();
+    for (const job of restoreJobs) {
+      const id = job.target.backup_id;
+      if (id && !found.has(id)) found.set(id, { kind: job.state === 'running' ? 'running' : 'last', job });
+    }
+    if (run?.status.running) {
+      (run.status.queue ?? []).slice(run.status.done ?? 0).forEach(item => {
+        if (found.get(item.backup_id)?.kind !== 'running') found.set(item.backup_id, { kind: 'waiting', operation: 'restore' });
+      });
+    }
+    return found;
+  }, [restoreJobs, run]);
+  useEffect(() => {
+    if (!run?.status.running) return;
+    const stopPolling = setVisibleInterval(() => {
+      fetchRestoreMany(run.serial).then(status => {
+        setRun(current => current && current.serial === run.serial ? { ...current, status } : current);
+        if (!status.running) void load();
+      }).catch(() => undefined);
+    }, 3000);
+    return () => stopPolling();
+  }, [run?.serial, run?.status.running, load]);
+  const [restoringMany, setRestoringMany] = useState<OwnBackup[] | null>(null);
+  const [ownBackups, setOwnBackups] = useState<OwnBackup[]>([]);
+
+  // The accounts ZIP import.
   const [importJob, setImportJob] = useState<MaintenanceJob | null>(null);
   const [uploading, setUploading] = useState(false);
   const [importError, setImportError] = useState('');
-  const picker = useRef<HTMLInputElement>(null);
   const completedImport = importJob?.state === 'succeeded' ? importJob.id : null;
+  useEffect(() => { if (completedImport && visible) void load(); }, [completedImport, visible, load]);
+  // Export: the selected accounts, or every account in the view when none is selected.
+  const [exporting, setExporting] = useState(false);
+  const [zipRun, setZipRun] = useState<LibraryExportRun | null>(null);
   useEffect(() => {
-    if (!active) return;
-    let current = true;
-    fetchIdentities()
-      .then(result => { if (current) { setRows(result); setError(''); } })
-      .catch(reason => { if (current) setError(errorText(reason, 'Could not load identities')); });
-    return () => { current = false; };
-  }, [active, completedImport]);
+    if (!zipRun || zipRun.state !== 'running') return;
+    const stopPolling = setVisibleInterval(() => {
+      fetchLibraryExport(zipRun.id).then(found => {
+        setZipRun(found);
+        if (found.state === 'done') showToast(`Saved ${found.path}`, 'success');
+      }).catch(() => undefined);
+    }, 500);
+    return () => stopPolling();
+  }, [zipRun?.id, zipRun?.state, showToast]);
   useEffect(() => {
-    if (!active) return;
+    if (!visible) return;
     let current = true;
     let timer: number;
     const poll = async () => {
       try {
         const latest = await fetchLatestIdentityImport();
-        if (current && latest) setImportJob(previous =>
-          !previous || latest.created_at >= previous.created_at ? latest : previous);
+        if (current && latest) setImportJob(previous => !previous || latest.created_at >= previous.created_at ? latest : previous);
       } catch {
-        // A transient connection error should not erase the last known job state.
+        // A transient connection error keeps the last known job state.
       } finally {
-        if (current) timer = window.setTimeout(poll, 2500);
+        if (current) timer = window.setTimeout(poll, importJob?.state === 'running' ? 2500 : 15000);
       }
     };
     void poll();
     return () => { current = false; window.clearTimeout(timer); };
-  }, [active]);
-  const upload = async (file: File) => {
+  }, [visible, importJob?.state]);
+  const [importing, setImporting] = useState(false);
+  const upload = async (file: File, folderId: string | null) => {
+    setImporting(false);
     setImportError('');
     if (!file.name.toLowerCase().endsWith('.zip') || file.size === 0 || file.size > 8 * 1024 ** 3) {
       setImportError('Choose a ZIP no larger than 8 GiB.');
@@ -2617,111 +2159,788 @@ function IdentitiesSection({ active }: { active: boolean }) {
     }
     setUploading(true);
     try {
-      setImportJob(await importIdentityZip(file));
+      setImportJob(await importIdentityZip(file, folderId));
     } catch (reason) {
       setImportError(errorText(reason, 'Could not start the ZIP import'));
     } finally {
       setUploading(false);
     }
   };
-  const counts = useMemo(() => Object.fromEntries(IDENTITY_FILTERS.map(filter =>
-    [filter.value, (rows ?? []).filter(filter.test).length])) as Record<IdentityFilter, number>, [rows]);
-  // Filtering waits for a pause in typing, so the search box never lags behind the keys.
-  const query = useDeferredValue(search);
-  const matching = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const test = IDENTITY_FILTERS.find(item => item.value === filter)!.test;
-    return (rows ?? []).filter(row => test(row) && (!needle || [row.uid, row.name, row.notes, ...row.accounts.map(account => account.name)]
-      .some(value => value?.toLowerCase().includes(needle))));
-  }, [rows, query, filter]);
-  const shown = useMemo(() => limitRows(matching, limit), [matching, limit]);
-  const shownIds = useMemo(() => shown.map(row => row.uid), [shown]);
-  const windowRows = useWindowedRows(shownIds, 30);
 
-  return <div className="space-y-3">
-    <div className="flex flex-wrap items-center gap-3">
-      <div className="min-w-44 max-w-xs flex-1"><Input value={search} onChange={event => setSearch(event.target.value)}
-        placeholder="Search by name, UID or account" aria-label="Search identities" /></div>
-      <Select className="w-56" value={filter} onValueChange={value => setFilter(value as IdentityFilter)} ariaLabel="Filter identities"
-        options={IDENTITY_FILTERS.map(item => ({ value: item.value, label: `${item.label} (${counts[item.value] ?? 0})` }))} />
-      <Select className="w-32" value={limit} onValueChange={setLimit} ariaLabel="How many identities to show" options={ROW_LIMITS} />
-      {rows && <span className="text-[11px] text-zinc-500">
-        {shown.length === rows.length ? rows.length : `${shown.length} of ${rows.length}`} identit{rows.length === 1 ? 'y' : 'ies'}
-        {shown.length < matching.length ? ` (${matching.length} match)` : ''}</span>}
-      <input ref={picker} type="file" accept=".zip,application/zip" aria-label="Identity export ZIP" hidden
-        onChange={event => {
-          const file = event.target.files?.[0];
-          event.target.value = '';
-          if (file) void upload(file);
-        }} />
-      <Button size="sm" variant="outline" onClick={() => picker.current?.click()} loading={uploading}
+  const rows = data?.identities ?? [];
+  const folders = data?.folders ?? [];
+  const scopedAccounts = useMemo(() => data?.identities.filter(row => place === 'all' || row.location === place) ?? [], [data, place]);
+  const folderCounts = useMemo(() => {
+    const all = { accounts: 0, attention: 0, pages: 0, matched: 0, unidentified: 0 };
+    const counts = new Map<LibraryFolder, LibraryFolderCounts>([['all', all]]);
+    const forFolder = (id: string | null) => {
+      const key = folderKey(id);
+      const existing = counts.get(key);
+      if (existing) return existing;
+      const created = { accounts: 0, attention: 0, pages: 0, matched: 0, unidentified: 0 };
+      counts.set(key, created);
+      return created;
+    };
+    for (const row of scopedAccounts) {
+      const count = forFolder(row.folder_id);
+      count.accounts += 1;
+      all.accounts += 1;
+      if (row.flagged) { count.attention += 1; all.attention += 1; }
+      if (row.pages.length > 0) { count.pages += 1; all.pages += 1; }
+      if (matchesStatus(row)) { count.matched += 1; all.matched += 1; }
+    }
+    for (const backup of data?.unidentified ?? []) {
+      forFolder(backup.folder_id).unidentified += 1;
+      all.unidentified += 1;
+    }
+    return counts;
+  }, [data, scopedAccounts, matchesStatus]);
+  const [search, setSearch] = useState('');
+  const query = useDeferredValue(search);
+  const searchTerm = query.trim().toLowerCase();
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => setShowAll(false), [place, list, showAccounts, needsAttention, hasPages]);
+  const matching = useMemo(() => {
+    if (!showAccounts) return [];
+    return scopedAccounts.filter(row => (list === 'all' || folderKey(row.folder_id) === list)
+      && matchesStatus(row) && (!searchTerm || [row.uid, row.name, row.notes, row.email, row.in_use?.account?.name,
+      row.in_use?.where, row.backup?.filename, ...attentionLines(row).map(line => line.text)]
+      .some(value => value?.toLowerCase().includes(searchTerm))));
+  }, [scopedAccounts, list, showAccounts, matchesStatus, searchTerm]);
+  const matchingBackups = useMemo(() => {
+    if (!showUnidentified) return [];
+    return (data?.unidentified ?? []).filter(backup => (list === 'all' || folderKey(backup.folder_id) === list)
+      && (!searchTerm || [backup.filename, backup.phone_label, backup.phone, backup.user_name, backup.collection]
+        .some(value => value?.toLowerCase().includes(searchTerm))));
+  }, [data, list, showUnidentified, searchTerm]);
+  const shown = useMemo(() => limitRows(matching, showAll ? 'all' : '100'), [matching, showAll]);
+  const shownIds = useMemo(() => shown.map(row => row.uid), [shown]);
+  const toggle = useRangeSelect(shownIds, (ids, on) => setSelected(previous => setIds(previous, ids, on)));
+  const windowRows = useWindowedRows(shownIds, 33);
+  const chosen = useMemo(() => matching.filter(row => selected.has(row.uid)), [matching, selected]);
+  const allShownChecked = shown.length > 0 && shown.every(row => selected.has(row.uid));
+  const allChecked: boolean | 'indeterminate' = chosen.length === 0 ? false : allShownChecked ? true : 'indeterminate';
+  const folderName = (id: string | null) => id ? folders.find(folder => folder.id === id)?.name ?? 'the folder' : 'Other';
+
+  async function act(label: string, work: () => Promise<void>, failTitle: string) {
+    setBusy(label);
+    try {
+      await work();
+    } catch (reason) {
+      await showAlert(errorText(reason, failTitle), { title: failTitle, variant: 'warning' });
+    } finally {
+      setBusy('');
+      await load();
+    }
+  }
+  const moveTo = (uids: string[], folderId: string | null) => {
+    if (!uids.length) return;
+    void act('move', async () => {
+      const result = await moveIdentities(uids, folderId);
+      showToast(`Moved ${result.moved} account${result.moved === 1 ? '' : 's'} to ${folderName(folderId)}`, 'success');
+      setSelected(new Set());
+    }, 'Accounts not moved');
+  };
+  const mark = async (targets: LibraryIdentity[], on: boolean) => {
+    if (!targets.length) return;
+    let note: string | undefined;
+    if (on) {
+      const answer = await showPrompt(`Why do ${targets.length === 1 ? 'this account' : `these ${targets.length} accounts`} need attention? (optional)`,
+        { title: 'Mark as needing attention', confirmLabel: 'Mark', placeholder: 'e.g. check the email', defaultValue: '' });
+      if (answer === null) return;
+      note = answer;
+    }
+    await act('mark', async () => {
+      for (const row of targets) await setIdentityAttention(row.uid, on, note);
+      setSelected(new Set());
+    }, on ? 'Not marked' : 'Mark not cleared');
+  };
+  const restoreChosen = async () => {
+    const ids = new Set(chosen.map(row => row.backup?.id).filter((id): id is string => !!id));
+    if (!ids.size) return;
+    try {
+      const all = await fetchOwnBackups();
+      setOwnBackups(all);
+      setRestoringMany(all.filter(backup => ids.has(backup.id)));
+    } catch (reason) {
+      await showAlert(errorText(reason, 'Could not load the backups'), { title: 'Restore not started', variant: 'warning' });
+    }
+  };
+  const backUpChosen = async () => {
+    const byPhone = new Map<string, number[]>();
+    for (const row of chosen) {
+      const user = phoneUserOf(row);
+      if (user) byPhone.set(user.phone, [...(byPhone.get(user.phone) ?? []), user.userId]);
+    }
+    const users = [...byPhone.values()].reduce((sum, ids) => sum + ids.length, 0);
+    const skipped = chosen.length - users;
+    if (!users) return;
+    const label = (serial: string) => phones.find(phone => phone.serial === serial)?.label ?? serial;
+    const ok = await showConfirm(
+      `Back up ${users} phone user${users === 1 ? '' : 's'} on ${[...byPhone.keys()].map(label).join(', ')}? Each phone backs up its users ` +
+      'one after another; its accounts are offline meanwhile. Each new backup becomes the account’s latest; the one it replaces is kept out of sight.' +
+      (skipped ? ` ${skipped} selected account${skipped === 1 ? ' is' : 's are'} not on a phone user and ${skipped === 1 ? 'is' : 'are'} left out.` : ''),
+      { title: 'Back up accounts?', confirmLabel: 'Back up' });
+    if (!ok) return;
+    await act('backup', async () => {
+      const started: string[] = [];
+      const refused: string[] = [];
+      for (const [serial, ids] of byPhone) {
+        try {
+          await startBackupAll(serial, ids);
+          started.push(`${label(serial)} (${ids.length})`);
+        } catch (reason) {
+          refused.push(`${label(serial)}: ${errorText(reason, 'could not start')}`);
+        }
+      }
+      if (started.length) showToast(`Backing up on ${started.join(', ')}. Follow it on the Android users tab.`, 'info');
+      if (refused.length) await showAlert(refused.join('\n'), { title: 'Some backups did not start', variant: 'warning' });
+      setSelected(new Set());
+    }, 'Backups not started');
+  };
+  const removeChosen = async () => {
+    const targets = chosen;
+    if (!targets.length) return;
+    if (targets.some(row => row.location !== 'unused')) {
+      await showAlert('Only Unused accounts can be deleted. An account on a device keeps its saved login and backup.',
+        { title: 'Not deleted', variant: 'warning' });
+      return;
+    }
+    const ok = await showConfirm(
+      `Delete ${targets.length} account${targets.length === 1 ? '' : 's'} for good? Each saved login (password, 2FA) and every ` +
+      'backup of each, including older copies kept out of sight, are removed from this computer and cannot be recovered.',
+      { title: 'Delete accounts?', confirmLabel: 'Delete', variant: 'danger' });
+    if (!ok) return;
+    await act('delete', async () => {
+      const result = await deleteIdentities(targets.map(row => row.uid));
+      showToast(`Deleted ${result.deleted.length} account${result.deleted.length === 1 ? '' : 's'} and ${result.backups} backup${result.backups === 1 ? '' : 's'}`, 'success');
+      setSelected(new Set());
+    }, 'Accounts not deleted');
+  };
+  const useOriginal = useCallback(async (row: LibraryIdentity) => {
+    const ok = await showConfirm(
+      `The latest backup of ${row.name ?? row.uid} is broken. Use its original backup instead? The broken one is kept out of ` +
+      'sight, not deleted. Nothing on a phone changes.', { title: 'Use original backup?', confirmLabel: 'Use original' });
+    if (!ok) return;
+    try {
+      const switched = await useOriginalBackup(row.uid);
+      const fresh = await load();
+      const backup = fresh?.identities.find(item => item.uid === row.uid)?.backup;
+      const now = await showConfirm('The original backup is now the one in use. Restore it into a phone user now?',
+        { title: 'Restore now?', confirmLabel: 'Restore now', cancelLabel: 'Later' });
+      if (now) onRestore({ source: 'phone_manager', id: switched.latest_backup_id, filename: backup?.filename ?? 'Original backup',
+        account: row.name });
+    } catch (reason) {
+      await showAlert(errorText(reason, 'Could not switch to the original backup'), { title: 'Not switched', variant: 'warning' });
+      await load();
+    }
+  }, [load, onRestore, showAlert, showConfirm]);
+  // Rows keep the same handler between draws; it calls the current `mark`.
+  const markRef = useRef(mark);
+  markRef.current = mark;
+  const onMark = useCallback((row: LibraryIdentity) => void markRef.current([row], !row.attention.manual), []);
+
+  // Folders: made, renamed and deleted here; accounts go in by "Move to" or by dragging rows onto one.
+  const newFolder = async () => {
+    const name = await showPrompt('Name the new folder. Accounts keep their folder whether they are on a device or not.',
+      { title: 'New folder', confirmLabel: 'Create', placeholder: 'Folder name' });
+    if (!name) return;
+    try {
+      const made = await createBackupFolder(name);
+      setList(`f:${made.id}`);
+      if (chosen.length) moveTo(chosen.map(row => row.uid), made.id); else await load();
+    } catch (reason) {
+      await showAlert(errorText(reason, 'Could not create the folder'), { title: 'Folder not created', variant: 'warning' });
+    }
+  };
+  const renameFolder = async (folder: BackupFolder) => {
+    const name = await showPrompt('Rename the folder.', { title: 'Rename folder', confirmLabel: 'Rename', defaultValue: folder.name });
+    if (!name || name === folder.name) return;
+    await act('folder', () => renameBackupFolder(folder.id, name).then(() => undefined), 'Folder not renamed');
+  };
+  const removeFolder = async (folder: BackupFolder) => {
+    const accounts = rows.filter(row => row.folder_id === folder.id).length;
+    const backups = data?.unidentified.filter(backup => backup.folder_id === folder.id).length ?? 0;
+    const contents = [
+      accounts > 0 ? `${accounts} account${accounts === 1 ? '' : 's'}` : '',
+      backups > 0 ? `${backups} unidentified backup${backups === 1 ? '' : 's'}` : '',
+    ].filter(Boolean).join(' and ');
+    const ok = await showConfirm(`Delete the folder “${folder.name}”?${contents ? ` This will move ${contents} to No folder.` : ''}`,
+      { title: 'Delete folder?', confirmLabel: 'Delete folder', variant: 'warning' });
+    if (!ok) return;
+    await act('folder', async () => {
+      await deleteBackupFolder(folder.id);
+      setList(current => current === `f:${folder.id}` ? 'all' : current);
+    }, 'Folder not deleted');
+  };
+  const chosenRef = useRef(chosen);
+  chosenRef.current = chosen;
+  const onDragRow = useCallback((uid: string, event: DragEvent) => {
+    const picked = chosenRef.current;
+    const uids = picked.some(row => row.uid === uid) ? picked.map(row => row.uid) : [uid];
+    event.dataTransfer.setData(LIBRARY_DRAG_TYPE, JSON.stringify(uids));
+    event.dataTransfer.effectAllowed = 'move';
+  }, []);
+  const dropOn = (folderId: string | null, event: DragEvent) => {
+    const raw = event.dataTransfer.getData(LIBRARY_DRAG_TYPE);
+    if (!raw) return;
+    event.preventDefault();
+    try { moveTo(JSON.parse(raw) as string[], folderId); } catch { /* not ours */ }
+  };
+
+  // Step 6: older copies kept out of sight can be deleted to free disk space.
+  const hidden = data?.hidden_copies;
+  const freeSpace = async () => {
+    if (!hidden?.count) return;
+    const ok = await showConfirm(
+      `Delete ${hidden.count} older backup${hidden.count === 1 ? '' : 's'} (${formatSize(hidden.bytes)}) for good? These are copies a newer ` +
+      'backup of the same account replaced; the Library never shows them. Every account keeps its original and latest backup. ' +
+      'Unidentified backups and Hybrid’s library are not touched. This cannot be undone.',
+      { title: 'Free disk space?', confirmLabel: 'Delete older copies', variant: 'danger' });
+    if (!ok) return;
+    await act('free', async () => {
+      const result = await deleteHiddenCopies();
+      showToast(`Freed ${formatSize(result.bytes)} (${result.deleted} older backup${result.deleted === 1 ? '' : 's'})`
+        + (result.skipped ? `. ${result.skipped} in use by a running restore ${result.skipped === 1 ? 'was' : 'were'} kept` : ''), 'success');
+    }, 'Space not freed');
+  };
+  const placeName = LIBRARY_PLACES.find(item => item.value === place)?.label;
+  const listName = list === 'other' ? 'No folder' : list.startsWith('f:') ? folderName(list.slice(2)) : '';
+  const exportScope = [placeName, listName].filter(Boolean).join(' › ');
+  const searchPlaceholder = showUnidentified
+    ? showAccounts ? 'Search accounts and backups' : 'Search unidentified backups'
+    : 'Search by name, UID, note, email, phone or reason';
+
+  return <section className="space-y-3">
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {!!hidden?.count && <Button size="sm" variant="ghost" loading={busy === 'free'} disabled={!!busy} onClick={() => void freeSpace()}
+        title={`${hidden.count === 1 ? '1 older backup, replaced by a newer one, is' : `${hidden.count} older backups, replaced by newer ones, are`} kept out of sight. Delete ${hidden.count === 1 ? 'it' : 'them'} to free space.`}>
+        {busy !== 'free' && <Eraser className="mr-1.5 h-3.5 w-3.5" />}Free {formatSize(hidden.bytes)}</Button>}
+      <Button size="sm" variant="outline" loading={syncing} onClick={() => void sync()}
+        title="Load the Library again now. It also refreshes itself in the background.">
+        {!syncing && <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}Sync</Button>
+      <Button size="sm" variant="outline" onClick={() => setImporting(true)} loading={uploading}
         disabled={importJob?.state === 'running'} title={IDENTITY_IMPORT_SCOPE}>
-        <Upload className="mr-1.5 h-3.5 w-3.5" />{uploading ? 'Uploading ZIP…' : 'Import accounts ZIP'}
-      </Button>
+        {!uploading && <Upload className="mr-1.5 h-3.5 w-3.5" />}{uploading ? 'Uploading ZIP…' : 'Import ZIP'}</Button>
+      {showAccounts && <Button size="sm" variant="outline" disabled={!matching.length || zipRun?.state === 'running'}
+        onClick={() => setExporting(true)}
+        title={chosen.length ? 'Export the selected accounts' : 'Export every account in this view (select rows to export only those)'}>
+        <Download className="mr-1.5 h-3.5 w-3.5" />Export{chosen.length ? ` (${chosen.length})` : matching.length ? ` all ${matching.length}` : ''}</Button>}
     </div>
     {importError && <Alert variant="warning">{importError}</Alert>}
     {importJob && !uploading && <JobList jobs={[importJob]} />}
-    <LeftoverLogins active={active} />
+    {zipRun && <LibraryExportProgress run={zipRun} onDismiss={() => setZipRun(null)} />}
+    <LeftoverLogins active={visible} />
     {error && <Alert variant="warning">{error}</Alert>}
-    {!rows && !error && <Spinner label="Loading identities" />}
-    {rows?.length === 0 && <EmptyState icon={<UserRound className="h-6 w-6" />} title="No identities yet"
-      description="Import an identity list or read a user from the Android users tab." />}
-    {!!rows?.length && shown.length === 0 && <p className="text-xs text-zinc-500">
-      No identities match{search.trim() ? ' this search' : ''} in “{IDENTITY_FILTERS.find(item => item.value === filter)!.label}”.</p>}
-    {!!rows?.length && shown.length > 0 && <div className="overflow-x-auto rounded-panel border border-border">
-      <table className="w-full min-w-[48rem] text-left text-xs">
-        <thead className="bg-zinc-900 text-[11px] text-zinc-500">
-          <tr><th className="w-10 px-2 py-2 text-right font-medium">#</th>
-            <th className="px-3 py-2 font-medium">Name</th><th className="px-3 py-2 font-medium">UID</th><th className="px-3 py-2 font-medium">Email</th>
-            <th className="px-3 py-2 font-medium">Account</th><th className="px-3 py-2 font-medium">Note</th>
-            <th className="px-3 py-2 font-medium">Last seen on</th><th className="px-3 py-2 font-medium">Backups</th>
-            <th className="px-3 py-2 font-medium">Saved login</th></tr>
-        </thead>
-        <tbody ref={windowRows.bodyRef}>
-          {windowRows.padTop > 0 && <tr aria-hidden="true"><td colSpan={9} style={{ height: windowRows.padTop, padding: 0 }} /></tr>}
-          {shown.slice(windowRows.start, windowRows.end).map((row, offset) => <IdentityRow key={row.uid} row={row}
-            index={windowRows.start + offset} onReveal={setRevealing} onEditNote={setNoting} rowRef={windowRows.measure(row.uid)} />)}
-          {windowRows.padBottom > 0 && <tr aria-hidden="true"><td colSpan={9} style={{ height: windowRows.padBottom, padding: 0 }} /></tr>}
-        </tbody>
-      </table>
+    {run && <RestoreManyProgress run={run} phones={phones} backups={ownBackups} onDismiss={() => setRun(null)} />}
+    {!data && !error && <Spinner label="Loading the Library" />}
+    {data && <div className="flex items-start gap-3">
+      <LibrarySidebar place={place} onPlaceChange={setPlaceState}
+        statuses={statuses} onStatusChange={(status, checked) => setStatuses(current => ({ ...current, [status]: checked }))}
+        folder={list} onFolderChange={setList} folders={folders} counts={folderCounts}
+        onCreateFolder={() => void newFolder()} onRenameFolder={folder => void renameFolder(folder)}
+        onDeleteFolder={folder => void removeFolder(folder)} onDropAccounts={dropOn} />
+      <div className="min-w-0 flex-1 space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-48 max-w-sm flex-1"><Input value={search} onChange={event => setSearch(event.target.value)}
+            className={search ? 'pr-8' : undefined} placeholder={searchPlaceholder} aria-label="Search the Library" />
+            {search && <button type="button" onClick={() => setSearch('')} title="Clear the search" aria-label="Clear the search"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100">
+              <X className="h-3.5 w-3.5" /></button>}</div>
+          {showAccounts && <span className="text-[11px] text-zinc-500">
+            {shown.length < matching.length ? `${shown.length} of ${matching.length}` : matching.length} account{matching.length === 1 ? '' : 's'}
+            {matching.length > 100 && <>{' · '}<button type="button" className="text-blue-300 underline-offset-2 hover:underline"
+              onClick={() => setShowAll(!showAll)}>{showAll ? 'Show first 100' : 'Show all'}</button></>}</span>}
+        </div>
+        {showAccounts && <>
+        {chosen.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-panel border border-border bg-zinc-900/60 px-2 py-1.5">
+          <span className="px-1 text-[11px] text-zinc-400">{chosen.length} selected</span>
+          <Button size="sm" variant="outline" disabled={!!run?.status.running || !chosen.some(row => row.backup)}
+            onClick={() => void restoreChosen()} title="Restore the selected accounts' backups into users of one phone, one after another">
+            <ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore</Button>
+          <Button size="sm" variant="outline" disabled={!!busy || !chosen.some(phoneUserOf)} loading={busy === 'backup'}
+            onClick={() => void backUpChosen()}
+            title={chosen.some(phoneUserOf) ? 'Back up the selected accounts’ phone users now' : 'Only accounts on a phone user can be backed up from here'}>
+            {busy !== 'backup' && <Archive className="mr-1.5 h-3.5 w-3.5" />}Back up</Button>
+          <Select className="w-44" value="" placeholder={busy === 'move' ? 'Moving…' : 'Move to folder'} disabled={!!busy}
+            ariaLabel="Move the selected accounts to a folder" onValueChange={value => moveTo(chosen.map(row => row.uid), value === 'other' ? null : value)}
+            options={[...folders.map(folder => ({ value: folder.id, label: folder.name })), { value: 'other', label: 'Other (no folder)' }]} />
+          <Button size="sm" variant="outline" disabled={!!busy} loading={busy === 'mark'} onClick={() => void mark(chosen, true)}>
+            <AlertTriangle className="mr-1.5 h-3.5 w-3.5" />Mark attention</Button>
+          {chosen.some(row => row.attention.manual) && <Button size="sm" variant="ghost" disabled={!!busy}
+            onClick={() => void mark(chosen.filter(row => row.attention.manual), false)}>Clear mark</Button>}
+          <div className="flex-1" />
+          <Button size="sm" variant="danger" disabled={!!busy || chosen.some(row => row.location !== 'unused')} loading={busy === 'delete'}
+            title={chosen.some(row => row.location !== 'unused') ? 'Only Unused accounts can be deleted' : 'Delete the selected accounts, their logins and backups'}
+            onClick={() => void removeChosen()}><Trash2 className="mr-1.5 h-3.5 w-3.5" />Delete</Button>
+          <button type="button" className="rounded p-1 text-zinc-500 hover:text-zinc-200" aria-label="Clear the selection"
+            onClick={() => setSelected(new Set())}><X className="h-3.5 w-3.5" /></button>
+        </div>}
+        {rows.length === 0 && <EmptyState icon={<UserRound className="h-6 w-6" />} title="No accounts yet"
+          description="Import an accounts ZIP, or back up or read a user from the Android users tab." />}
+        {rows.length > 0 && shown.length === 0 && <p className="text-xs text-zinc-500">
+          {searchTerm ? 'No accounts here match the search.' : accountStatus ? 'No accounts here match the ticked statuses.' : list !== 'all'
+            ? 'This folder is empty here. Select accounts and use “Move to folder”, or drag rows onto it.' : 'No accounts here.'}</p>}
+        {/* overflow-x-clip, not auto: a scrolling wrapper would stop the header sticking to the pane. */}
+        {shown.length > 0 && <div className="overflow-x-clip rounded-panel border border-border bg-zinc-950/40">
+          <table className="w-full table-fixed text-left text-xs">
+            <thead className="sticky -top-5 z-10 bg-zinc-900 text-[10px] uppercase tracking-wide text-zinc-500 shadow-[inset_0_-1px_0_rgb(var(--color-border))]">
+              <tr><th className="w-9 px-3 py-2"><Checkbox checked={allChecked} ariaLabel="Select every account shown"
+                  onCheckedChange={on => setSelected(on ? new Set(shown.map(row => row.uid)) : new Set())} /></th>
+                <th className="w-10 px-1 py-2 text-right font-medium">#</th>
+                <th className="w-[24%] px-2 py-2 font-medium">Account</th>
+                <th className="w-[20%] px-2 py-2 font-medium">Where</th>
+                <th className="px-2 py-2 font-medium">Attention</th>
+                <th className="w-28 px-2 py-2 font-medium">Backup</th>
+                <th className="w-44 px-3 py-2 text-right font-medium"><span className="sr-only">Actions</span></th></tr>
+            </thead>
+            <tbody ref={windowRows.bodyRef}>
+              {windowRows.padTop > 0 && <tr aria-hidden="true"><td colSpan={7} style={{ height: windowRows.padTop, padding: 0 }} /></tr>}
+              {shown.slice(windowRows.start, windowRows.end).map((row, index) => <LibraryRow key={row.uid} row={row}
+                number={windowRows.start + index + 1}
+                checked={selected.has(row.uid)} folder={list === 'all' && row.folder_id ? folderName(row.folder_id) : null}
+                activity={row.backup ? activities.get(row.backup.id) ?? null : null} onToggle={toggle} onRestore={onRestore}
+                onDragStart={onDragRow} onEditNote={setNoting} onReveal={setRevealing} onMark={onMark} onUseOriginal={useOriginal}
+                old={isOld(row)} rowRef={windowRows.measure(row.uid)} />)}
+              {windowRows.padBottom > 0 && <tr aria-hidden="true"><td colSpan={7} style={{ height: windowRows.padBottom, padding: 0 }} /></tr>}
+            </tbody>
+          </table>
+        </div>}
+        </>}
+        {showUnidentified && <section className="space-y-2 pt-1" aria-label="Unidentified backups">
+          <h3 className="text-xs font-semibold text-zinc-200">Unidentified backups</h3>
+          <UnidentifiedBackups key={list} backups={matchingBackups} activities={activities} onRestore={onRestore} onChanged={load} />
+        </section>}
+      </div>
     </div>}
     {revealing && <CredentialsDialog identity={revealing} onClose={() => setRevealing(null)} />}
     {noting && <IdentityNoteDialog identity={noting} onClose={() => setNoting(null)} onSaved={noteSaved} />}
+    {importing && <LibraryImportDialog folders={folders} onClose={() => setImporting(false)} onFile={(file, folderId) => void upload(file, folderId)} />}
+    {exporting && <LibraryExportDialog uids={(chosen.length ? chosen : matching).map(row => row.uid)}
+      scope={chosen.length ? `${chosen.length} selected in ${exportScope}`
+        : `Every account in ${exportScope}${needsAttention ? ' that needs attention' : ''}${searchTerm ? ' matching the search' : ''}`}
+      onClose={() => setExporting(false)} onZipStarted={setZipRun} />}
+    {restoringMany && <RestoreManyDialog backups={restoringMany} phones={phones} onClose={() => setRestoringMany(null)}
+      onStarted={(serial, status) => { setRestoringMany(null); setSelected(new Set()); setRun({ serial, status }); }} />}
+  </section>;
+}
+
+/** A short tag for an attention line; the full message opens on click. */
+function attentionCode(line: { label: string; text: string }) {
+  if (line.label === 'Marked') return 'Marked';
+  const text = line.text.toLowerCase();
+  if (text.includes('identity verification')) return 'ID verify';
+  if (text.includes('password')) return 'Password';
+  if (text.includes('log in') || text.includes('login')) return 'Login';
+  if (text.includes('checkpoint')) return 'Checkpoint';
+  if (text.includes('rests') || text.includes('refused')) return 'Resting';
+  if (text.includes('lock screen')) return 'Lock screen';
+  if (text.includes('disabled') || text.includes('suspend')) return 'Disabled';
+  if (text.includes('not installed')) return 'No app';
+  if (text.includes('ready')) return 'Not ready';
+  return 'Attention';
+}
+
+const AVATAR_TONES = ['bg-sky-500/15 text-sky-200', 'bg-violet-500/15 text-violet-200', 'bg-emerald-500/15 text-emerald-200',
+  'bg-rose-500/15 text-rose-200', 'bg-amber-500/15 text-amber-200', 'bg-teal-500/15 text-teal-200'];
+function avatarTone(key: string) {
+  let hash = 0;
+  for (const char of key) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length];
+}
+function initials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(part => /\p{L}/u.test(part[0] ?? ''));
+  return ((parts[0]?.[0] ?? '#') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+}
+function timeAgo(seconds: number) {
+  const days = Math.floor((Date.now() / 1000 - seconds) / 86400);
+  if (days < 1) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days < 30) return `${days} days ago`;
+  const months = Math.floor(days / 30);
+  return months < 12 ? `${months} month${months === 1 ? '' : 's'} ago` : `${Math.floor(months / 12)}y ago`;
+}
+
+/** One account of the Library; drawn again only when its own row, check or restore changes. */
+const LibraryRow = memo(function LibraryRow({ row, number, checked, folder, activity, onToggle, onRestore, onDragStart,
+  onEditNote, onReveal, onMark, onUseOriginal, old, rowRef }: {
+  row: LibraryIdentity;
+  /** Position in the list as shown (1, 2, 3, ...), after its filters and search. */
+  number: number;
+  checked: boolean; folder: string | null; activity: Activity | null;
+  /** On a device with no backup, or one past the chosen age. */
+  old: boolean;
+  onToggle: (uid: string, on: boolean, shiftKey: boolean) => void; onRestore: (choice: RestoreChoice) => void;
+  onDragStart: (uid: string, event: DragEvent) => void;
+  onEditNote: (identity: { uid: string; name: string | null; notes: string }) => void;
+  onReveal: (identity: { uid: string; name: string | null }) => void; onMark: (row: LibraryIdentity) => void;
+  onUseOriginal: (row: LibraryIdentity) => void; rowRef: (element: HTMLElement | null) => void;
+}) {
+  const { showToast } = useAppDialog();
+  const menu = useContextMenu();
+  const [reading, setReading] = useState(false);
+  const name = row.name || row.uid;
+  const backup = row.backup;
+  const backupDate = backup && new Date(backup.created * 1000);
+  const backupSource = backup && (backup.kind === 'imported' ? 'Imported' : backup.kind === 'before_restore' ? 'Before restore'
+    : `${backup.phone_label || backup.phone || 'Phone'}, user ${backup.user_id}`);
+  const lines = attentionLines(row);
+  const pages = adminOf(row);
+  const device = row.in_use?.where;
+  const account = row.in_use?.account?.name;
+  const phoneUserOnly = !!device && !account;
+  const whereDetails = [phoneUserOnly ? 'Phone user, no account' : account, device, pages].filter(Boolean).join('\n');
+  const attentionDetails = lines.map(line => `${line.label}: ${line.text}`).join('\n');
+
+  const actions: ActionMenuItem[] = [
+    { label: 'Copy UID', icon: <Copy className="h-3.5 w-3.5" aria-hidden="true" />, hint: row.uid, onSelect: () => {
+      void writeHostClipboardText(row.uid).then(() => showToast('UID copied', 'success'))
+        .catch(() => showToast('Couldn’t copy the UID', 'error'));
+    } },
+    { label: row.notes ? 'Edit note' : 'Add note', icon: <StickyNote className="h-3.5 w-3.5" aria-hidden="true" />,
+      onSelect: () => onEditNote({ uid: row.uid, name: row.name, notes: row.notes }) },
+    { label: row.attention.manual ? 'Clear attention mark' : 'Mark as needing attention',
+      icon: <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />, onSelect: () => onMark(row),
+      hint: row.attention.manual ? 'Clears your own mark' : undefined },
+  ];
+  if (row.has_password || row.has_2fa) {
+    actions.push({ label: 'Show saved login', icon: <Eye className="h-3.5 w-3.5" aria-hidden="true" />,
+      onSelect: () => onReveal({ uid: row.uid, name: row.name }) });
+  }
+  if (backup && row.can_use_original) {
+    actions.push({ label: 'Use original backup', icon: <Archive className="h-3.5 w-3.5" aria-hidden="true" />,
+      onSelect: () => onUseOriginal(row) });
+  }
+
+  const WhereIcon = row.in_use?.surface === 'pc' || device === 'PC' ? Monitor : device ? Smartphone : pages ? Flag : null;
+  const whereMain = device || account || (pages ? pages.replace(/^Admin of /, '') : '') || (row.location === 'unused' ? 'Unused' : '');
+  const whereSub = device ? (phoneUserOnly ? 'Phone user, no account' : pages ?? (account !== device ? account : null))
+    : pages ? 'Page admin' : null;
+
+  return <tr ref={rowRef} draggable onDragStart={event => onDragStart(row.uid, event)} title="Drag onto a folder to move it there"
+    className={`group border-t border-zinc-800/60 align-middle transition-colors first:border-t-0 ${checked ? 'bg-blue-500/[0.07]' : 'hover:bg-zinc-900/60'}`}>
+    <td className={`relative px-3 py-2 ${checked ? 'before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-blue-400' : ''}`}>
+      <Checkbox checked={checked} ariaLabel={`Select ${name}`}
+        onCheckedChange={(on, { shiftKey }) => onToggle(row.uid, on, shiftKey)} /></td>
+    <td className="px-1 py-2 text-right text-[11px] tabular-nums text-zinc-500">{number}</td>
+    <td className="px-2 py-2">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span aria-hidden="true" className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${avatarTone(row.uid)}`}>
+          {initials(name)}</span>
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate font-medium text-zinc-100"
+              title={[row.name, `UID ${row.uid}`, folder].filter(Boolean).join('\n')}>{name}</span>
+            {row.notes && <span role="img" className="shrink-0 text-amber-200/90" title={row.notes} aria-label="Has a note">
+              <StickyNote className="h-3 w-3" aria-hidden="true" />
+            </span>}
+          </div>
+          <div className="flex min-w-0 items-center gap-1 text-[10px] text-zinc-500">
+            {row.name && <CopyUid uid={row.uid} bare className="shrink-0 text-[10px] text-zinc-500" />}
+            {folder && <span className="truncate">· {folder}</span>}
+          </div>
+        </div>
+      </div>
+    </td>
+    <td className="px-2 py-2" title={whereDetails || undefined}>
+      {whereMain && <div className="flex min-w-0 items-center gap-2">
+        {WhereIcon && <WhereIcon className={`h-3.5 w-3.5 shrink-0 ${phoneUserOnly ? 'text-amber-300/80' : 'text-zinc-500'}`} aria-hidden="true" />}
+        <div className="min-w-0">
+          <div className={`truncate ${phoneUserOnly ? 'text-amber-200/90' : whereMain === 'Unused' ? 'text-zinc-500' : 'text-zinc-200'}`}>{whereMain}</div>
+          {whereSub && <div className="truncate text-[10px] text-zinc-500">{whereSub}</div>}
+        </div>
+      </div>}
+    </td>
+    <td className="px-2 py-2">
+      {lines.length > 0 && <button type="button" title={`${attentionDetails}\n\nClick to read the full message`}
+        aria-label={`Attention for ${name}: ${lines.map(line => attentionCode(line)).join(', ')}. Show the message`}
+        onClick={() => setReading(true)}
+        className="flex max-w-full flex-wrap items-center gap-1 rounded focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500">
+        {lines.map(line => <span key={line.label} className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium
+          ${line.tone === 'warning' ? 'border-amber-500/30 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+            : 'border-blue-500/30 bg-blue-500/10 text-blue-200 hover:bg-blue-500/20'}`}>
+          <span className={`h-1.5 w-1.5 rounded-full ${line.tone === 'warning' ? 'bg-amber-400' : 'bg-blue-400'}`} aria-hidden="true" />
+          {line.label === 'Last account' ? 'Last: ' : ''}{attentionCode(line)}</span>)}
+      </button>}
+      {reading && <Dialog open onOpenChange={open => { if (!open) setReading(false); }} title="Needs attention"
+        description={`${name} · UID ${row.uid}`}
+        footer={<>
+          {row.attention.manual && <Button size="sm" variant="ghost" onClick={() => { setReading(false); onMark(row); }}>Clear mark</Button>}
+          <Button size="sm" onClick={() => setReading(false)}>Close</Button>
+        </>}>
+        <ul className="space-y-3">
+          {lines.map(line => <li key={line.label} className={`rounded-panel border px-3 py-2.5 ${line.tone === 'warning'
+            ? 'border-amber-500/25 bg-amber-500/[0.06]' : 'border-blue-500/25 bg-blue-500/[0.06]'}`}>
+            <div className="mb-1 flex items-center gap-2 text-[11px]">
+              <span className={`font-semibold ${line.tone === 'warning' ? 'text-amber-200' : 'text-blue-200'}`}>{attentionCode(line)}</span>
+              <span className="text-zinc-500">{line.label === 'Account' ? 'Current account' : line.label === 'Last account' ? 'Previous account' : 'Your mark'}</span>
+            </div>
+            <p className="select-text whitespace-pre-wrap text-xs leading-relaxed text-zinc-200">{line.text}</p>
+          </li>)}
+        </ul>
+      </Dialog>}
+    </td>
+    <td className="px-2 py-2">
+      {backup && backupDate && <div title={`${fromUnix(backup.created)}\n${formatSize(backup.size)} · ${backupSource}`}>
+        {backup.broken != null ? <Badge variant="danger" className="py-0">Broken</Badge>
+          : <><time dateTime={backupDate.toISOString()} className="block truncate text-zinc-300">
+            {backupDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</time>
+            <span className={`block truncate text-[10px] ${old ? 'font-medium text-amber-300' : 'text-zinc-500'}`}
+              title={old ? 'Old backup: the account has changed since. Back it up to refresh it.' : undefined}>{timeAgo(backup.created)}</span></>}
+      </div>}
+      {!backup && old && <span className="text-[11px] font-medium text-amber-300" title="On a device with no backup yet">No backup</span>}
+    </td>
+    <td className="px-3 py-2">
+      <div className="flex items-center justify-end gap-1.5">
+        {activity && <LibraryRestoreStatus activity={activity} />}
+        {backup && <RestoreButton compact onClick={() => onRestore({ source: 'phone_manager', id: backup.id, filename: backup.filename, account: row.name })} />}
+        <Button type="button" size="icon" variant="ghost" className="h-6 w-6 shrink-0 text-zinc-500 group-hover:text-zinc-200"
+          aria-label={`Actions for ${name}`} aria-haspopup="menu" aria-expanded={!!menu.element}
+          onMouseDown={event => event.preventDefault()}
+          onClick={event => menu.open(event, actions)}>
+          <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      </div>
+      {menu.element}
+    </td>
+  </tr>;
+}, (previous, next) => previous.row === next.row && previous.checked === next.checked && previous.old === next.old
+  && previous.folder === next.folder && sameActivity(previous.activity, next.activity) && previous.onToggle === next.onToggle
+  && previous.onRestore === next.onRestore && previous.onMark === next.onMark && previous.onUseOriginal === next.onUseOriginal);
+
+function LibraryRestoreStatus({ activity }: { activity: Activity }) {
+  if (activity.kind === 'waiting') {
+    return <Badge className="shrink-0 whitespace-nowrap px-1.5 py-0" title={WAITING[activity.operation]}>Waiting</Badge>;
+  }
+  const { job } = activity;
+  const state = JOB_STATE[job.state];
+  const target = job.target;
+  const label = activity.kind === 'running' ? 'Restoring' : job.state === 'succeeded' ? 'Restored' : state.label;
+  const details = [
+    label,
+    job.error ?? job.messages[job.messages.length - 1]?.text ?? job.stage,
+    target.user_id != null && `${target.phone_label ?? target.phone} · ${target.user_name ?? `user ${target.user_id}`}`,
+  ].filter(Boolean).join('\n');
+  return <Badge className="shrink-0 whitespace-nowrap px-1.5 py-0" variant={state.variant} title={details}>{label}</Badge>;
+}
+
+/** Backups whose Facebook identity is not known: restore one (its identity is then read), or delete it. */
+function UnidentifiedBackups({ backups, activities, onRestore, onChanged }: {
+  backups: LibraryListingResult['unidentified']; activities: Map<string, Activity>; onRestore: (choice: RestoreChoice) => void;
+  onChanged: () => Promise<unknown>;
+}) {
+  const { showConfirm, showAlert, showToast } = useAppDialog();
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deleting, setDeleting] = useState(false);
+  const chosen = backups.filter(backup => selected.has(backup.id));
+  const remove = async () => {
+    const ok = await showConfirm(`Delete ${chosen.length} unidentified backup${chosen.length === 1 ? '' : 's'} ` +
+      `(${formatSize(chosen.reduce((sum, backup) => sum + backup.size, 0))})? The files are removed from this computer and cannot be recovered.`,
+      { title: 'Delete backups?', confirmLabel: 'Delete', variant: 'danger' });
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      const result = await deleteOwnBackups(chosen.map(backup => backup.id));
+      showToast(`Deleted ${result.deleted.length} backup${result.deleted.length === 1 ? '' : 's'}`, 'success');
+      setSelected(new Set());
+    } catch (reason) {
+      await showAlert(errorText(reason, 'Could not delete the backups'), { title: 'Backups not deleted', variant: 'warning' });
+    } finally {
+      setDeleting(false);
+      await onChanged();
+    }
+  };
+  if (backups.length === 0) return <p className="text-xs text-zinc-500">No unidentified backups match this view.</p>;
+  return <div className="space-y-2">
+    <div className="flex items-center gap-2">
+      <p className="flex-1 text-[11px] text-zinc-500">The account in these backups is not known. Restoring one reads who it is and files it under that account.</p>
+      <Button size="sm" variant="danger" disabled={!chosen.length} loading={deleting} onClick={() => void remove()}>
+        <Trash2 className="mr-1.5 h-3.5 w-3.5" />Delete{chosen.length ? ` (${chosen.length})` : ''}</Button>
+    </div>
+    <div className="overflow-x-auto rounded-panel border border-border">
+      <table className="w-full min-w-[40rem] text-left text-xs">
+        <thead className="bg-zinc-900 text-[11px] text-zinc-500">
+          <tr><th className="w-8 px-3 py-2"><Checkbox checked={chosen.length === 0 ? false : chosen.length === backups.length ? true : 'indeterminate'}
+              ariaLabel="Select every unidentified backup" onCheckedChange={on => setSelected(on ? new Set(backups.map(backup => backup.id)) : new Set())} /></th>
+            <th className="px-3 py-2 font-medium">Backup</th><th className="px-3 py-2 font-medium">From</th>
+            <th className="px-3 py-2 font-medium">Restore</th><th className="px-3 py-2" /></tr>
+        </thead>
+        <tbody>
+          {backups.map(backup => <tr key={backup.id} className="border-t border-zinc-800/70 align-top">
+            <td className="px-3 py-2"><Checkbox checked={selected.has(backup.id)} ariaLabel={`Select ${backup.filename}`}
+              onCheckedChange={on => setSelected(previous => setIds(previous, [backup.id], on))} /></td>
+            <td className="px-3 py-2"><p className="break-all font-medium text-zinc-100">{backup.filename}</p>
+              <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">{formatSize(backup.size)} · {fromUnix(backup.created)}
+                {backup.broken != null && <Badge variant="danger">Broken</Badge>}</p></td>
+            <td className="px-3 py-2 text-zinc-400">{backup.kind === 'imported'
+              ? <><p>Imported{backup.collection ? ` · ${backup.collection}` : ''}</p>{backup.source_filename && <p className="break-all text-[11px] text-zinc-500">{backup.source_filename}</p>}</>
+              : <p>{backup.phone_label || backup.phone} · user {backup.user_id}</p>}</td>
+            <td className="w-48 px-3 py-2"><RestoreActivity activity={activities.get(backup.id) ?? null} /></td>
+            <td className="px-3 py-2 text-right"><RestoreButton onClick={() => onRestore({ source: 'phone_manager', id: backup.id,
+              filename: backup.filename, account: null })} /></td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
   </div>;
 }
 
-/** One row of the identities table; drawn again only when its own identity changes. */
-const IdentityRow = memo(function IdentityRow({ row, index, onReveal, onEditNote, rowRef }: {
-  row: Identity; index: number; onReveal: (row: Identity) => void; onEditNote: (row: Identity) => void;
-  rowRef: (element: HTMLElement | null) => void;
+/** Exports accounts as `|`-separated text (columns picked and ordered here) or as a ZIP in the import
+ * format. Both hold passwords and 2FA secrets in plain text. */
+function LibraryExportDialog({ uids, scope, onClose, onZipStarted }: {
+  uids: string[]; scope: string; onClose: () => void; onZipStarted: (run: LibraryExportRun) => void;
 }) {
-  return <tr ref={rowRef} className="whitespace-nowrap border-t border-zinc-800/70 align-middle">
-    <td className="px-2 py-1 text-right font-mono text-[11px] text-zinc-500">{index + 1}</td>
-    <td className="px-3 py-1 font-medium text-zinc-100">{row.name ?? 'Name unknown'}</td>
-    <td className="px-3 py-1"><CopyUid uid={row.uid} bare /></td>
-    <td className="max-w-64 truncate px-3 py-1 text-zinc-400" title={row.email || undefined}>
-      {row.email || <span className="text-zinc-600">—</span>}</td>
-    <td className="px-3 py-1 text-zinc-400">
-      {row.accounts.length === 0 ? <span className="text-zinc-500">No account</span>
-        : row.accounts.map(account => <p key={account.profile_id}>{account.name}{account.detached ? ' · unlinked' : ''}</p>)}
-    </td>
-    <td className="px-3 py-1">
-      <button type="button" onClick={() => onEditNote(row)} title={row.notes ? `${row.notes}\n\nClick to edit the note` : 'Write a note about this account'}
-        className={`flex max-w-56 items-center gap-1 rounded text-left ${row.notes ? 'text-amber-200/90 hover:text-amber-100' : 'text-zinc-600 hover:text-zinc-300'}`}>
-        <StickyNote className="h-3 w-3 shrink-0" aria-hidden="true" /><span className="truncate">{row.notes || 'Add note'}</span></button>
-    </td>
-    <td className="px-3 py-1 text-zinc-400">
-      {row.on_users.length === 0 ? <span className="text-zinc-500">Not on a phone</span>
-        : row.on_users.map(user => <p key={`${user.phone}-${user.user_id}`}>{user.phone} · user {user.user_id}
-          <span className="text-[11px] text-zinc-500"> · {fromUnix(user.at)}</span></p>)}
-    </td>
-    <td className="px-3 py-1 text-zinc-400">{row.backups}</td>
-    <td className="px-3 py-1">
-      {row.has_password || row.has_2fa
-        ? <Button size="sm" variant="ghost" className="min-h-6 px-2 py-0" onClick={() => onReveal(row)}><Eye className="mr-1.5 h-3.5 w-3.5" />Show</Button>
-        : <span className="text-zinc-500">None saved</span>}
-    </td>
-  </tr>;
-});
+  const { showToast } = useAppDialog();
+  const [format, setFormat] = useState<'text' | 'zip'>('text');
+  const [available, setAvailable] = useState<ExportColumn[] | null>(null);
+  const [columns, setColumns] = useState<string[]>([]);
+  const [header, setHeader] = useState(false);
+  const [error, setError] = useState('');
+  const [working, setWorking] = useState(false);
+  const desktop = isDesktopApp();
+  useEffect(() => {
+    let current = true;
+    fetchExportColumns().then(result => {
+      if (!current) return;
+      setAvailable(result.columns);
+      setColumns(result.default);
+    }).catch(reason => { if (current) setError(errorText(reason, 'Could not load the export columns')); });
+    return () => { current = false; };
+  }, []);
+  const label = (id: string) => available?.find(column => column.id === id)?.label ?? id;
+  const toggleColumn = (id: string, on: boolean) => setColumns(current => on ? [...current, id] : current.filter(item => item !== id));
+  const shift = (index: number, by: number) => setColumns(current => {
+    const next = [...current];
+    const [moved] = next.splice(index, 1);
+    next.splice(index + by, 0, moved);
+    return next;
+  });
+  const reimportable = columns.join('|') === 'name|uid|password|2fa' && !header;
+  const start = async () => {
+    setError('');
+    setWorking(true);
+    try {
+      if (format === 'zip') {
+        const folder = await pickFolder(`Save the ZIP of ${uids.length} account${uids.length === 1 ? '' : 's'} in…`);
+        if (!folder) return;
+        onZipStarted(await exportIdentitiesZip(uids, folder));
+        onClose();
+        return;
+      }
+      const folder = desktop ? await pickFolder(`Save the text file of ${uids.length} account${uids.length === 1 ? '' : 's'} in…`) : null;
+      if (desktop && !folder) return;
+      const result = await exportIdentitiesText(uids, columns, header, folder ?? undefined);
+      if (result.content !== undefined) {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([result.content], { type: 'text/plain;charset=utf-8' }));
+        link.download = result.filename ?? 'accounts.txt';
+        link.click();
+        URL.revokeObjectURL(link.href);
+      }
+      showToast(`Exported ${result.accounts} account${result.accounts === 1 ? '' : 's'}${result.path ? ` to ${result.path}` : ''}`
+        + (result.replaced ? `. ${result.replaced} value${result.replaced === 1 ? ' had' : 's had'} a | or line break replaced by a space` : ''),
+        result.replaced ? 'warning' : 'success');
+      onClose();
+    } catch (reason) {
+      setError(errorText(reason, 'Could not export the accounts'));
+    } finally {
+      setWorking(false);
+    }
+  };
+  return <Dialog open onOpenChange={open => { if (!open && !working) onClose(); }} className="max-w-lg"
+    title={`Export ${uids.length} account${uids.length === 1 ? '' : 's'}`} description={scope}
+    footer={<>
+      <Button size="sm" variant="ghost" onClick={onClose} disabled={working}>Cancel</Button>
+      <Button size="sm" loading={working} onClick={() => void start()}
+        disabled={(format === 'text' && columns.length === 0) || (format === 'zip' && !desktop)}>
+        {!working && <Download className="mr-1.5 h-3.5 w-3.5" />}{format === 'zip' || desktop ? 'Choose folder and export' : 'Download'}</Button>
+    </>}>
+    <div className="space-y-3 text-xs">
+      <Tabs value={format} onValueChange={setFormat} ariaLabel="Export format"
+        options={[{ value: 'text', label: 'Text file (|)' }, { value: 'zip', label: 'ZIP (import format)' }]} />
+      {format === 'text' ? <>
+        <p className="text-zinc-400">One account per line, the ticked columns in this order, separated by |.</p>
+        {!available && !error && <Spinner label="Loading columns" />}
+        {available && <ol className="space-y-0.5 rounded-panel border border-border p-1.5">
+          {columns.map((id, index) => <li key={id} className="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-zinc-900">
+            <Checkbox checked ariaLabel={`Leave out ${label(id)}`} onCheckedChange={() => toggleColumn(id, false)} />
+            <span className="w-5 text-right font-mono text-[11px] text-zinc-500">{index + 1}</span>
+            <span className="flex-1 text-zinc-200">{label(id)}</span>
+            <button type="button" className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+              disabled={index === 0} aria-label={`Move ${label(id)} up`} onClick={() => shift(index, -1)}><ArrowUp className="h-3 w-3" /></button>
+            <button type="button" className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-30"
+              disabled={index === columns.length - 1} aria-label={`Move ${label(id)} down`} onClick={() => shift(index, 1)}><ArrowDown className="h-3 w-3" /></button>
+          </li>)}
+          {available.filter(column => !columns.includes(column.id)).map(column =>
+            <li key={column.id} className="flex items-center gap-2 rounded px-1.5 py-1 text-zinc-500 hover:bg-zinc-900">
+              <Checkbox checked={false} ariaLabel={`Add ${column.label}`} onCheckedChange={() => toggleColumn(column.id, true)} />
+              <span className="w-5" /><span className="flex-1">{column.label}</span>
+            </li>)}
+        </ol>}
+        <label className="flex items-center gap-2 text-zinc-300">
+          <Checkbox checked={header} ariaLabel="Start with a line of column names" onCheckedChange={on => setHeader(on === true)} />
+          Start with a line of column names</label>
+        <p className="text-[11px] text-zinc-500">{reimportable ? 'Name | UID | Password | 2FA with no heading line imports back unchanged.'
+          : 'Only Name | UID | Password | 2FA with no heading line imports back unchanged.'} A | or line break inside a value becomes a space.</p>
+      </> : <>
+        <p className="text-zinc-400">accounts.json with each login, folder, note and mark, and each account’s latest backup as
+          &lt;UID&gt;.tgz. Import it here to get the same accounts back. Accounts with no backup go in without one.</p>
+        {!desktop && <Alert variant="info">Saving a ZIP needs the desktop app.</Alert>}
+      </>}
+      <Alert variant="warning">The file holds passwords and 2FA secrets{format === 'zip' ? ' and logged-in Facebook sessions' : ''} in plain text. Keep it private.</Alert>
+      {error && <Alert variant="warning">{error}</Alert>}
+    </div>
+  </Dialog>;
+}
 
-/** Fetches one identity's saved login only when opened; nothing is kept after it closes. */
+/** Imports an accounts ZIP, optionally filing every account in one folder. */
+function LibraryImportDialog({ folders, onClose, onFile }: {
+  folders: BackupFolder[]; onClose: () => void; onFile: (file: File, folderId: string | null) => void;
+}) {
+  const [folderId, setFolderId] = useState('zip');
+  const picker = useRef<HTMLInputElement>(null);
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }} title="Import accounts ZIP" description={IDENTITY_IMPORT_SCOPE}
+    footer={<>
+      <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
+      <Button size="sm" onClick={() => picker.current?.click()}><Upload className="mr-1.5 h-3.5 w-3.5" />Choose ZIP</Button>
+    </>}>
+    <div className="space-y-2 text-xs">
+      <Field label="Put the accounts in" htmlFor="library-import-folder"
+        description="“As in the ZIP” uses the folder each account has in a ZIP exported from here; other accounts keep theirs or stay in Other.">
+        <Select value={folderId} onValueChange={setFolderId} ariaLabel="Folder for the imported accounts"
+          options={[{ value: 'zip', label: 'As in the ZIP' }, ...folders.map(folder => ({ value: folder.id, label: folder.name }))]} />
+      </Field>
+      <input ref={picker} type="file" accept=".zip,application/zip" aria-label="Accounts ZIP" hidden
+        onChange={event => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (file) onFile(file, folderId === 'zip' ? null : folderId);
+        }} />
+    </div>
+  </Dialog>;
+}
+
+/** How far a ZIP export has got, and where it was saved. */
+function LibraryExportProgress({ run, onDismiss }: { run: LibraryExportRun; onDismiss: () => void }) {
+  const running = run.state === 'running';
+  const percent = run.bytes_total ? Math.min(100, Math.round(run.bytes_done / run.bytes_total * 100)) : running ? 0 : 100;
+  return <div className={`rounded-panel border p-3 text-xs ${run.state === 'failed' ? 'border-red-900/60 bg-red-950/20'
+    : run.state === 'done' ? 'border-emerald-900/50 bg-emerald-950/10' : 'border-border bg-surface'}`}>
+    <div className="flex items-center gap-2">
+      {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-300" aria-hidden="true" />
+        : <Download className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />}
+      <p className="font-medium text-zinc-100">{running ? `Writing the ZIP of ${run.accounts} accounts: backup ${Math.min(run.done + 1, run.total)} of ${run.total}`
+        : run.state === 'failed' ? 'The ZIP export stopped' : `Exported ${run.accounts} accounts and ${run.backups ?? 0} backups`}</p>
+      <div className="flex-1" />
+      {!running && <button type="button" className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100"
+        aria-label="Dismiss" onClick={onDismiss}><X className="h-3.5 w-3.5" /></button>}
+    </div>
+    {running && <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-800" role="progressbar" aria-valuemin={0}
+      aria-valuemax={100} aria-valuenow={percent} aria-label="Export progress">
+      <div className="h-full rounded-full bg-blue-500 transition-[width]" style={{ width: `${percent}%` }} /></div>}
+    <p className="mt-1.5 break-all text-[11px] text-zinc-500">{run.path ?? `To ${run.folder}`}</p>
+    {run.missing.length > 0 && <p className="mt-1 text-[11px] text-amber-300">
+      {run.missing.length} account{run.missing.length === 1 ? '' : 's'} went in without a backup: its file is no longer on this computer.</p>}
+    {run.error && <p className="mt-1 text-[11px] text-red-300">{run.error}</p>}
+  </div>;
+}

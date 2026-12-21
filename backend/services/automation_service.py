@@ -1174,15 +1174,22 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
         try:
             plan_file = await asyncio.to_thread(page_info.runner_plan_file, profile_id, execution_id)
         except (ValueError, OSError) as error:
+            already_filled = isinstance(error, page_info.AlreadyFilled)
+            status = "completed" if already_filled else "failed_before_publish"
+            failure = None if already_filled else f"Page info: {error}"
             queue = load_queue_for(execution_id)
             match = find_queue_execution(queue, execution_id)
             if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
-                match["execution"].update(status="failed_before_publish", stage="failed_before_publish",
-                                          error=f"Page info: {error}", ended_at=datetime.now(timezone.utc).isoformat())
+                match["execution"].update(status=status, stage=status, error=failure,
+                                          ended_at=datetime.now(timezone.utc).isoformat())
+                if already_filled:
+                    match["execution"]["logs"] = [str(error)]
                 release_execution_lease(match["execution"], lease_id)
                 save_posting_queue(queue)
-            page_info.record_result(profile_id, execution_id, "failed_before_publish", None, str(error))
+            page_info.record_result(profile_id, execution_id, status, None, None if already_filled else str(error))
             asyncio.create_task(_delayed_dispatch(100))
+            if already_filled:
+                return {"success": True, "status": "completed"}
             return {"success": False, "status": "failed_before_publish", "error": str(error)}
         args = ["-u", str(runner_script), "--profile", profile_id, "--task", "page_info", "--plan", str(plan_file)]
     elif task_type == "warming":

@@ -45,6 +45,10 @@ CHUNK = 1024**2
 MANIFEST = "manifest.json"
 ACCOUNTS_JSON = "accounts.json"
 JSON_FIELDS = ("name", "uid", "password", "2fa")  # then the other keys, in file order
+# Keys the Library's own ZIP export adds to each account (docs/PHONE_LIBRARY_PLAN.md). They describe
+# the identity in the Library rather than its login, so they are not kept as extra fields. Builds
+# that do not know them keep them as extra fields instead, so the ZIP still imports there.
+LIBRARY_KEYS = ("folder", "notes", "attention", "confirmed_email")
 BACKUP_SUFFIXES = (".gz", ".tgz")
 
 upload_lock = threading.Lock()
@@ -142,8 +146,9 @@ def _read_text(bundle: zipfile.ZipFile, entry: zipfile.ZipInfo) -> str:
         raise InvalidExport(f"{label} must use UTF-8.") from exc
 
 
-def parse_accounts_json(text: str) -> dict[str, list[str]]:
-    """UID -> [name, UID, password, 2FA secret, extra...] from accounts.json. Only the UID is required."""
+def parse_accounts_json(text: str, library_fields: dict[str, dict[str, str]] | None = None) -> dict[str, list[str]]:
+    """UID -> [name, UID, password, 2FA secret, extra...] from accounts.json. Only the UID is required.
+    The Library's own keys (LIBRARY_KEYS) go into `library_fields` per UID, not into the extras."""
     try:
         data = json.loads(text)
     except ValueError as exc:
@@ -162,7 +167,8 @@ def parse_accounts_json(text: str) -> dict[str, list[str]]:
             raise InvalidExport(f"Invalid account {number} in accounts.json: a field is not text.")
         text_of = {key: "" if value is None else str(value).strip() for key, value in values.items()}
         fields = [text_of.get(key, "") for key in JSON_FIELDS]
-        fields += [value for key, value in text_of.items() if key not in JSON_FIELDS]
+        fields += [value for key, value in text_of.items() if key not in JSON_FIELDS and key not in LIBRARY_KEYS]
+        own = {key: text_of[key][:MAX_EXTRA_FIELD_CHARS] for key in LIBRARY_KEYS if text_of.get(key)}
         problem = _line_problem(fields)
         if problem:
             problem = problem.replace("(field 1)", "(name)").replace("(field 2)", "(uid)").replace("field ", "value ")
@@ -170,6 +176,8 @@ def parse_accounts_json(text: str) -> dict[str, list[str]]:
         if fields[1] in accounts:
             raise InvalidExport(f"Duplicate account ID in accounts.json (account {number}).")
         accounts[fields[1]] = fields
+        if own and library_fields is not None:
+            library_fields[fields[1]] = own
     if not accounts:
         raise InvalidExport("accounts.json has no accounts.")
     return accounts
@@ -235,15 +243,17 @@ def _copy_backup(bundle: zipfile.ZipFile, member: zipfile.ZipInfo, target: Path)
     return digest.hexdigest(), copied
 
 
-def stage_export(source: BinaryIO, staging: Path, job_id: str | None = None
+def stage_export(source: BinaryIO, staging: Path, job_id: str | None = None,
+                 library_fields: dict[str, dict[str, str]] | None = None
                  ) -> tuple[dict[str, list[str]], list[dict[str, Any]], int]:
-    """Reads and checks the whole export, copying each backup into `staging`. Files nothing."""
+    """Reads and checks the whole export, copying each backup into `staging`. Files nothing. The
+    Library's own keys from accounts.json are put into `library_fields`."""
     try:
         with zipfile.ZipFile(_ZipReader(source)) as bundle:
             text_entry, backups, skipped = _check_members(bundle.infolist())
             text = _read_text(bundle, text_entry)
             is_json = PurePosixPath(text_entry.orig_filename).name.lower() == ACCOUNTS_JSON
-            accounts = parse_accounts_json(text) if is_json else parse_accounts(text)
+            accounts = parse_accounts_json(text, library_fields) if is_json else parse_accounts(text)
             needed = sum(member.file_size for member in backups)
             if needed and shutil.disk_usage(staging).free < needed + MIN_FREE_BYTES:
                 raise InvalidExport("Free more disk space before importing this ZIP (2 GiB is kept free).")
@@ -266,11 +276,12 @@ def stage_export(source: BinaryIO, staging: Path, job_id: str | None = None
     return accounts, staged, skipped
 
 
-def start(source: BinaryIO, module: str, collection: str | None = None) -> dict:
-    """Start a local job. On success the worker owns the temporary file and upload lock."""
+def start(source: BinaryIO, module: str, collection: str | None = None, folder_id: str | None = None) -> dict:
+    """Start a local job. On success the worker owns the temporary file and upload lock.
+    `folder_id` files every imported identity in that Library folder."""
     job = maintenance_jobs.create(module, OPERATION, {}, "Import accounts and backups from ZIP")
     try:
-        threading.Thread(target=_run, args=(job["id"], source, collection), name="phone-identity-import",
+        threading.Thread(target=_run, args=(job["id"], source, collection, folder_id), name="phone-identity-import",
                          daemon=True).start()
     except RuntimeError:
         maintenance_jobs.finish(job["id"], maintenance_jobs.FAILED, error="The ZIP import could not start.")
@@ -278,18 +289,20 @@ def start(source: BinaryIO, module: str, collection: str | None = None) -> dict:
     return job
 
 
-def _run(job_id: str, source: BinaryIO, collection: str | None = None) -> None:
+def _run(job_id: str, source: BinaryIO, collection: str | None = None, folder_id: str | None = None) -> None:
     try:
         staging = library.staging_dir(job_id)
         with source:
             maintenance_jobs.update(job_id, started_at=maintenance_jobs.now())
             maintenance_jobs.progress(job_id, "validating", "Reading the account list")
-            accounts, staged, skipped = stage_export(source, staging, job_id)
+            library_fields: dict[str, dict[str, str]] = {}
+            accounts, staged, skipped = stage_export(source, staging, job_id, library_fields)
         # Written before any file enters the library, so a restart can remove what was not recorded.
         (staging / MANIFEST).write_text(json.dumps([item["backup_id"] for item in staged]), encoding="utf-8")
         maintenance_jobs.progress(job_id, "saving", "Saving accounts and backups")
-        result = library.import_export(job_id, accounts, staged, collection=collection, skipped=skipped)
-    except (InvalidExport, library.ImportConflict) as exc:
+        result = library.import_export(job_id, accounts, staged, collection=collection, skipped=skipped,
+                                       folder_id=folder_id, library_fields=library_fields)
+    except (InvalidExport, library.ImportConflict, library.FolderError) as exc:
         maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error=str(exc))
     except Exception:
         maintenance_jobs.finish(job_id, maintenance_jobs.FAILED, error="The ZIP import could not be completed.")
@@ -323,7 +336,7 @@ def reconcile(job_id: str) -> None:
             library.discard_staging(job_id)
     except (OSError, sqlite3.Error):
         maintenance_jobs.finish(job_id, maintenance_jobs.INTERRUPTED,
-                                error="The import result could not be verified. Check the Identities list before retrying.")
+                                error="The import result could not be verified. Check the Library before retrying.")
         return
     if result is not None:
         maintenance_jobs.finish(job_id, maintenance_jobs.SUCCEEDED, result=result)

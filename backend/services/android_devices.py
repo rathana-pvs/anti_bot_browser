@@ -45,6 +45,10 @@ class DeviceNotFound(LookupError):
     pass
 
 
+class PhoneProxyUnavailable(RuntimeError):
+    """No eligible pool proxy has room for the new phone account."""
+
+
 def _client() -> AdbClient:
     return AdbClient()
 
@@ -288,6 +292,8 @@ def remove_detached_account(profile_id: str) -> bool:
             return False
         if not detached_reason(config.get("runtime")):
             return False
+        from backend.modules.phone_manager.identities import keep_attention
+        keep_attention(profile_id)
         proxy_service.release_proxy(profile_id)
         account_store.remove(path)
         shutil.rmtree(path, ignore_errors=True)
@@ -1399,10 +1405,12 @@ def _facebook_name(value: str | None) -> str | None:
 
 
 def import_user(serial: str, user_id: int, name: str = "", group: str = "", proxy_id: str | None = None,
-                profile_id: str | None = None, *, auto_proxy: bool = False, share_identity: bool = False) -> dict:
+                profile_id: str | None = None, *, auto_proxy: bool = False, require_proxy: bool = False,
+                share_identity: bool = False) -> dict:
     """Makes an account of an Android user. An empty `name` takes the Facebook name when it is
     known, else the Android user's name until the phone shows who is logged in. `auto_proxy`
-    reserves the best free phone proxy when no `proxy_id` is given.
+    reserves a free phone proxy when no `proxy_id` is given. `require_proxy` also tries the pool
+    and stops account creation if it cannot reserve a proxy.
 
     When the user's identity is already an account on another device, `share_identity` (the person
     confirmed) makes a second account for it, but only on that account's proxy, which it then shares
@@ -1450,7 +1458,9 @@ def import_user(serial: str, user_id: int, name: str = "", group: str = "", prox
         profile_dir = PROFILES_DIR / profile_id
         # The pool refuses a proxy already serving as many accounts as the per-proxy limit allows.
         proxy = (proxy_service.assign_proxy_by_id(profile_id, proxy_id, surface="phone", beside=shared_with) if proxy_id
-                 else proxy_service.assign_proxy(profile_id, surface="phone") if auto_proxy else None)
+                 else proxy_service.assign_proxy(profile_id, surface="phone") if auto_proxy or require_proxy else None)
+        if require_proxy and proxy is None:
+            raise PhoneProxyUnavailable("No eligible phone proxy has room. Add or free up a phone proxy on the Proxies page, then retry.")
         try:
             stand_in = not name and not facebook_name
             profile = _android_profile(profile_id, name or facebook_name or user.get("name") or f"User {user_id}",

@@ -263,8 +263,9 @@ def test_identity_listing_hides_credentials_and_the_reveal_route_shows_them(phon
     app = FastAPI()
     module_registry.include_modules(app)
     with TestClient(app) as client:
-        listing = client.get("/api/phone-manager/identities").json()
-        assert listing[0]["has_password"] and listing[0]["accounts"][0]["name"] == "Alice"
+        listing = client.get("/api/phone-manager/identities/library").json()
+        [row] = [row for row in listing["identities"] if row["uid"] == ANN]
+        assert row["has_password"] and row["has_2fa"] and row["in_use"]["account"]["name"] == "Alice"
         assert "hunter2" not in json.dumps(listing) and "JBSWY3DP" not in json.dumps(listing)
         revealed = client.get(f"/api/phone-manager/identities/{ANN}/credentials").json()
         assert revealed["password"] == "hunter2" and revealed["secret"] == "JBSWY3DP"

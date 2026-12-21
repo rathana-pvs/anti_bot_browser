@@ -767,6 +767,8 @@ def remove_container_file(profile_id: str, name: str):
 def delete_profile(profile_id: str, deleteData: bool = Query(False)):
     profile_dir = _profile_dir(profile_id)
     try:
+        from backend.modules.phone_manager.identities import keep_attention
+        keep_attention(profile_id)
         release_proxy(profile_id)
         remove_container(profile_id)
         account_store.remove(profile_dir)

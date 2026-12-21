@@ -70,61 +70,189 @@ def test_the_city_result_allows_a_shorter_or_longer_name_in_the_same_state():
     assert city_result(lines("Chicago, Illinois"), "Evansville", "Indiana") is None
 
 
-def test_a_page_without_edit_profile_tries_each_top_bar_pencil_height():
-    """New Pages run the cover up under the status bar, so the pencil sits higher: a tap at the old height
-    lands on the cover (its sheet is closed) and the next try takes the higher pencil."""
+class _ProfileDevice:
+    width, height = 1080, 2274
+
+    def __init__(self, image, point, initial="profile", after_tap="edit"):
+        from phone.screen import load_templates
+
+        self.templates = load_templates()
+        self.frame, self.point = image, point
+        self.screen, self.initial, self.after_tap = initial, initial, after_tap
+        self.taps, self.keys, self.snapshots = [], [], []
+        self.time = 0.0
+
+    def pt(self, x, y):
+        return x, y
+
+    async def read(self):
+        from phone.screen import Line
+
+        if self.screen == "feed":
+            return [Line("≡ facebook", (155, 180)), Line("What's on your min", (300, 415)),
+                    Line("Post", (740, 315)), Line("0 followers", (300, 1200))]
+        if self.screen == "edit":
+            return [Line("Edit Page", (540, 199))]
+        if self.screen == "personal editor":
+            return [Line("Edit profile", (540, 199)), Line("Friends", (300, 1500))]
+        if self.screen == "personal profile":
+            return [Line("300 friends", (540, 1060)), Line("Edit profile", self.point)]
+        lines = [Line("Page Example", (540, 960)), Line("0 followers · 0 following", (540, 1051)),
+                 Line("Advertise", (735, 1340))]
+        if self.screen == "profile with label":
+            lines.append(Line("Edit profile", self.point))
+        return lines
+
+    def judged_image(self):
+        return self.frame
+
+    async def tap(self, point):
+        self.taps.append(point)
+        assert point == pytest.approx(self.point, abs=1)
+        self.screen = self.after_tap
+
+    async def key(self, code):
+        self.keys.append(code)
+
+    async def settle(self, **_):
+        pass
+
+    def now(self):
+        return self.time
+
+    async def sleep(self, duration):
+        self.time += duration
+
+    def snapshot(self, name):
+        self.snapshots.append(name)
+
+
+def _profile_flows(device, opened=None):
+    from phone.flows import Flows
+
+    class ProfileFlows(Flows):
+        opens = 0
+
+        async def discard_until_feed(self):
+            self.device.screen = "feed"
+
+        async def open_profile(self, *, select_posts=True):
+            assert not select_posts
+            self.opens += 1
+            self.device.screen = next(opened) if opened is not None else self.device.initial
+
+        async def scroll(self, *_args):
+            pass
+
+    return ProfileFlows(device, lambda **_: None)
+
+
+@pytest.mark.parametrize("template, point", [
+    ("page_edit_toolbar", (800, 137)),
+    ("page_edit_toolbar", (840, 206)),
+    ("page_edit_toolbar", (800, 325)),
+    ("page_edit_cover", (992, 206)),
+    ("page_edit_action", (1015, 1340)),
+])
+def test_edit_control_is_tapped_where_it_is_drawn(template, point):
     import asyncio
 
-    from phone.page_info import COVER_SHEET, EDIT_TITLE, PageEditor
+    from phone.page_info import PageEditor
+
+    device = _ProfileDevice(np.full((2274, 1080, 3), 255, np.uint8), point)
+    pencil = device.templates[template]
+    h, w = pencil.shape[:2]
+    x, y = point[0] - w // 2, point[1] - h // 2
+    device.frame[y:y + h, x:x + w] = pencil
+    asyncio.run(PageEditor(_profile_flows(device)).open())
+    assert len(device.taps) == 1 and device.keys == []
+
+
+@pytest.mark.parametrize("edit_option", ["Edit Page", "Edit profile", None])
+@pytest.mark.parametrize("template, menu, inverted", [
+    ("page_edit_options", (985, 1340), False),
+    ("page_toolbar_options", (1010, 186), False),
+    ("page_toolbar_options", (1010, 186), True),
+])
+def test_page_options_can_open_the_page_editor(template, menu, inverted, edit_option):
+    import asyncio
+
+    from phone.flows import StepFailed
+    from phone.page_info import PageEditor
     from phone.screen import Line
 
-    class Device:
-        width, height = 1080, 2274
+    edit = (300, 500)
 
-        def __init__(self):
-            self.taps, self.keys = [], []
-
-        def pt(self, x, y):
-            return x, y
-
+    class OptionsDevice(_ProfileDevice):
         async def read(self):
-            return [Line("Amber Ridge Gazette", (540, 920)), Line("0 followers · 0 following", (540, 1051))]
+            if self.screen == "options":
+                return [Line("Page settings", (540, 195)), Line("Activity log", (300, 600)),
+                        Line(edit_option or "Copy Page link", edit)]
+            if self.screen == "edit":
+                return [Line("Edit Page", (540, 195)), Line("Intro", (95, 1050))]
+            return await super().read()
 
         async def tap(self, point):
             self.taps.append(point)
+            if self.screen == "profile":
+                assert point == pytest.approx(menu, abs=1)
+                self.screen = "options"
+            else:
+                assert point == edit and edit_option
+                self.screen = "edit"
 
-        async def key(self, code):
-            self.keys.append(code)
+    device = OptionsDevice(np.full((2274, 1080, 3), 255, np.uint8), menu)
+    image = device.templates[template]
+    if inverted:
+        image = cv2.bitwise_not(image)
+    h, w = image.shape[:2]
+    x, y = menu[0] - w // 2, menu[1] - h // 2
+    device.frame[y:y + h, x:x + w] = image
+    editor = PageEditor(_profile_flows(device))
+    if edit_option:
+        asyncio.run(editor.open())
+        assert device.taps[1:] == [edit]
+    else:
+        with pytest.raises(StepFailed, match="Page options"):
+            asyncio.run(editor.open())
+        assert len(device.taps) == 1 and device.snapshots
 
-        async def settle(self, **_):
-            return None
 
-    answers = iter([COVER_SHEET[0], EDIT_TITLE])
+def test_landing_on_the_feed_reopens_the_profile_without_tapping_the_feed():
+    import asyncio
 
-    class Flows:
-        def __init__(self):
-            self.device = Device()
+    from phone.page_info import PageEditor
 
-        log = staticmethod(lambda **_: None)
-
-        async def discard_until_feed(self):
-            return None
-
-        async def open_profile(self):
-            return None
-
-        async def profile_to_top(self):
-            return None
-
-        async def scroll(self, *_args, **_kw):
-            return None
-
-        async def wait_for(self, *_args, **_kw):
-            return next(answers), None, []
-
-    flows = Flows()
+    device = _ProfileDevice(None, (700, 1340))
+    flows = _profile_flows(device, iter(["feed", "profile with label"]))
     asyncio.run(PageEditor(flows).open())
-    assert flows.device.taps == [(800, 206), (800, 137)] and len(flows.device.keys) == 1
+    assert flows.opens == 2
+    assert device.taps == [(700, 1340)] and device.keys == []
+
+
+def test_missing_pencil_fails_without_tapping_a_guessed_position():
+    import asyncio
+
+    from phone.flows import StepFailed
+    from phone.page_info import PageEditor
+
+    device = _ProfileDevice(None, None)
+    with pytest.raises(StepFailed, match="edit control missing from the Page header"):
+        asyncio.run(PageEditor(_profile_flows(device)).open())
+    assert device.taps == [] and device.keys == []
+    assert len(device.snapshots) == 1
+
+
+def test_personal_profile_editor_is_reported():
+    import asyncio
+
+    from phone.flows import StepFailed
+    from phone.page_info import PageEditor
+
+    device = _ProfileDevice(None, (700, 1340), initial="personal profile", after_tap="personal editor")
+    with pytest.raises(StepFailed, match="personal profile"):
+        asyncio.run(PageEditor(_profile_flows(device)).open())
+    assert device.taps == [(700, 1340)] and device.keys == []
 
 
 def test_with_no_result_naming_the_city_the_top_result_is_taken():

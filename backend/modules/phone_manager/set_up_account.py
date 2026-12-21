@@ -55,10 +55,10 @@ def set_up(serial: str, user_id: int) -> dict[str, Any]:
         raise jobs.AdmissionRefused(refusal)
     try:
         if uid:
-            profile = android_devices.import_user(phone, user_id, "", auto_proxy=True)
+            profile = android_devices.import_user(phone, user_id, "", require_proxy=True)
         else:
             profile = android_devices.import_user(phone, user_id, label.get("name") or "",
-                                                   group=label.get("group") or "", auto_proxy=True)
+                                                   group=label.get("group") or "", require_proxy=True)
     except android_devices.IdentityTaken as error:
         raise jobs.AdmissionRefused(str(error)) from error
     except (ValueError, android_devices.DeviceNotFound) as error:

@@ -53,12 +53,16 @@ CONTEXT_RE = re.compile(r"u:object_r:app_data_file:s0(?::c\d+(?:,c\d+)*)?")
 VERIFY_BATCH = 30
 STAGING = ".pm-restore"  # inside the app's data folder, never one of TOPS
 
-__all__ = ["RestoreFailed", "RollbackFailed", "check_archive", "restore", "read_result", "read_state",
+__all__ = ["ArchiveInvalid", "RestoreFailed", "RollbackFailed", "check_archive", "restore", "read_result", "read_state",
            "read_snapshot", "run_worker"]
 
 
 class RestoreFailed(CaptureFailed):
     """A reason the restore stopped, written for the person who started it."""
+
+
+class ArchiveInvalid(RestoreFailed):
+    """The backup file itself is unusable (not a valid backup), found before the phone is touched."""
 
 
 class RollbackFailed(RestoreFailed):
@@ -78,7 +82,7 @@ class _Limited(io.RawIOBase):
 
     def readinto(self, buffer) -> int:
         if self.left <= 0:
-            raise RestoreFailed("The backup is larger than 512 MiB.")
+            raise ArchiveInvalid("The backup is larger than 512 MiB.")
         data = self.stream.read(min(len(buffer), self.left))
         self.left -= len(data)
         buffer[:len(data)] = data
@@ -98,33 +102,33 @@ def archive_entries(path: Path) -> Iterator[tuple[tarfile.TarFile, tarfile.TarIn
                 tarfile.open(fileobj=io.BufferedReader(_Limited(compressed, MAX_BYTES + 64 * 1024 ** 2)), mode="r|") as source:
             for index, item in enumerate(source):
                 if not item.name.startswith(PREFIX):
-                    raise RestoreFailed("The backup holds files other than Facebook's app data.")
+                    raise ArchiveInvalid("The backup holds files other than Facebook's app data.")
                 name = item.name[len(PREFIX):].rstrip("/")
                 parts = PurePosixPath(name).parts
                 if (not name or name.startswith("/") or ".." in parts or "\\" in name
                         or any(ord(char) < 32 for char in name) or str(PurePosixPath(name)) != name
                         or parts[0] not in TOPS or name in seen or (len(parts) == 1 and not item.isdir())
                         or not (item.isfile() or item.isdir())):
-                    raise RestoreFailed("The backup has an unsafe or unsupported entry.")
+                    raise ArchiveInvalid("The backup has an unsafe or unsupported entry.")
                 if any("/".join(parts[:i]) in files for i in range(1, len(parts))) or (item.isfile() and name in parents):
-                    raise RestoreFailed("The backup has a file and a folder with the same name.")
+                    raise ArchiveInvalid("The backup has a file and a folder with the same name.")
                 if item.isfile():
                     files.add(name)
                 parents.update("/".join(parts[:i]) for i in range(1, len(parts)))
                 seen.add(name)
                 total += item.size
                 if index >= MAX_ENTRIES or item.size < 0 or total > MAX_BYTES or len(name) > 1024:
-                    raise RestoreFailed("The backup exceeds the 512 MiB / 20,000 entry limit.")
+                    raise ArchiveInvalid("The backup exceeds the 512 MiB / 20,000 entry limit.")
                 yield source, item, name
     except (tarfile.TarError, EOFError, OSError, zlib.error) as exc:
-        raise RestoreFailed("The backup is not a valid .tar.gz file, or it is truncated.") from exc
+        raise ArchiveInvalid("The backup is not a valid .tar.gz file, or it is truncated.") from exc
 
 
 def check_archive(path: Path) -> int:
     """Reads the whole backup once and returns how many files it holds; refuses one without any."""
     count = sum(1 for _source, item, _name in archive_entries(path) if item.isfile())
     if not count:
-        raise RestoreFailed("The backup has no app files.")
+        raise ArchiveInvalid("The backup has no app files.")
     return count
 
 
@@ -444,10 +448,10 @@ def run_worker(argv: list[str] | None = None, client: AdbClient | None = None, *
             except OSError:
                 pass
 
-    def failed(error: str, *, rollback_failed: bool = False) -> dict[str, Any]:
+    def failed(error: str, *, rollback_failed: bool = False, archive_invalid: bool = False) -> dict[str, Any]:
         state = read_state(out_dir) or {}
         return {"status": "failed", "error": error, "rollback_failed": rollback_failed,
-                "data_changed": bool(state.get("data_changed"))}
+                "archive_invalid": archive_invalid, "data_changed": bool(state.get("data_changed"))}
 
     try:
         restored = restore(client or AdbClient(), args.serial, args.user, out_dir / SOURCE_NAME, out_dir, progress,
@@ -456,6 +460,8 @@ def run_worker(argv: list[str] | None = None, client: AdbClient | None = None, *
         return 0
     except RollbackFailed as exc:
         write_result(out_dir, failed(str(exc), rollback_failed=True))
+    except ArchiveInvalid as exc:
+        write_result(out_dir, failed(str(exc), archive_invalid=True))
     except CaptureFailed as exc:
         write_result(out_dir, failed(str(exc)))
     except AdbError as exc:

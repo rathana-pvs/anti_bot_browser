@@ -141,3 +141,31 @@ def test_a_finished_warming_visit_saves_its_page_reading(monkeypatch, tmp_path):
     assert execution["status"] == "completed"
     saved = facebook_page.load("profile-test")
     assert saved["name"] == "News 429M" and saved["followers"] == 3400 and saved["execution_id"] == "exec-test"
+
+
+def test_page_info_retry_completes_without_starting_a_container_when_all_fields_are_done(monkeypatch):
+    from backend.services import android_jobs, page_info
+
+    lease = {"lease_id": "lease-test", "kind": "preparer"}
+    execution = {"execution_id": "exec-test", "profile_id": "profile-test",
+                 "status": "running", "scheduler_lease": lease}
+    post = {"type": "warming", "warming_options": {"page_info": True}, "executions": [execution]}
+    queue = {"daily_batches": [{"posts": [post]}]}
+    monkeypatch.setattr(svc, "claim_queue_execution", lambda *_: {
+        "targetExec": execution, "targetPost": post, "leaseId": "lease-test", "lease": lease})
+    monkeypatch.setattr(android_jobs, "phone_of", lambda _: None)
+    monkeypatch.setattr(svc, "load_queue_for", lambda _: queue)
+    monkeypatch.setattr(svc, "save_posting_queue", Mock(return_value=True))
+    monkeypatch.setattr(svc, "_delayed_dispatch", AsyncMock())
+    monkeypatch.setattr(svc, "ensure_profile_container_ready", AsyncMock())
+    message = "This Page already has every chosen field."
+    monkeypatch.setattr(page_info, "runner_plan_file", Mock(side_effect=page_info.AlreadyFilled(message)))
+    monkeypatch.setattr(page_info, "record_result", Mock())
+
+    result = asyncio.run(svc._execute_queue_item_inner("exec-test", "preparer"))
+
+    assert result == {"success": True, "status": "completed"}
+    assert execution["status"] == "completed" and execution["error"] is None
+    assert execution["logs"] == [message]
+    page_info.record_result.assert_called_once_with("profile-test", "exec-test", "completed", None, None)
+    svc.ensure_profile_container_ready.assert_not_awaited()

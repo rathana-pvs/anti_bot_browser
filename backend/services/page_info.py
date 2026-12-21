@@ -387,6 +387,10 @@ def edit_plan(profile_id: str, changes: dict) -> dict:
 DONE = ("filled", "already_set", "replaced")
 
 
+class AlreadyFilled(ValueError):
+    """Every selected field has a successful result from a previous run."""
+
+
 def done_fields(record: dict) -> set[str]:
     """Fields an earlier run filled or found already on the Page: not opened again."""
     results = (record.get("last_run") or {}).get("fields") or {}
@@ -405,14 +409,15 @@ def runnable(record: dict, overwrite: bool = False) -> dict:
         "address": address if address.get("city") and address.get("street") else None,
         "profile_photo": plan.get("profile_photo"), "cover_photo": plan.get("cover_photo"),
     }
-    chosen = {field: values[field] for field in FIELDS if fields.get(field) and values[field] and field not in done}
+    selected = {field for field in FIELDS if fields.get(field)}
+    if selected and selected <= done:
+        raise AlreadyFilled("This Page already has every chosen field.")
+    chosen = {field: values[field] for field in FIELDS if field in selected and values[field] and field not in done}
     for field in ("profile_photo", "cover_photo"):
         if field in chosen and not Path(chosen[field]).is_file():
             raise ValueError(f"The {field.replace('_', ' ')} file is missing: {chosen[field]}")
     if not chosen:
-        if any(fields.get(field) for field in done):
-            raise ValueError("This Page already has every chosen field.")
-        raise ValueError("Nothing to fill: choose at least one field.")
+        raise ValueError("Nothing to fill: choose at least one field with a value.")
     return chosen
 
 

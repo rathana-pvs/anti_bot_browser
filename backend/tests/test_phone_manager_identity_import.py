@@ -73,7 +73,7 @@ def test_import_files_accounts_with_credentials_and_backups_by_uid(desktop):
                                 "unmatched": 1, "ignored_files": 1}
     assert result["target"] == {} and not phone_reservations.reservations()
 
-    identities = {row["uid"]: row for row in desktop.get(f"{BASE}/identities").json()}
+    identities = {row["uid"]: row for row in library.identities()}
     assert identities["12345678"]["name"] == "Current name"  # read from the phone: kept
     assert identities["87654321"]["has_password"] and identities["87654321"]["has_2fa"]
     assert not identities["55555"]["has_password"]
@@ -82,8 +82,6 @@ def test_import_files_accounts_with_credentials_and_backups_by_uid(desktop):
     assert (saved["password"], saved["secret"], saved["extra"]) == ("secret-pass-2", "SECRET2FA2", ["extra-field"])
     assert library.credentials("12345678")["password"] == "secret-pass-1"
 
-    revision = desktop.get(f"{BASE}/backups/revision").json()["revision"]
-    assert revision and desktop.get(f"{BASE}/backups/revision").json()["revision"] == revision  # unchanged: same
     backups = {row["source_filename"]: row for row in desktop.get(f"{BASE}/backups").json()}
     assert set(backups) == {"profiles/87654321.tar.gz", "profiles/12345678.tgz", "loose/unknown-99999.gz"}
     assert backups["profiles/87654321.tar.gz"]["identity_uid"] == "87654321"
@@ -99,7 +97,7 @@ def test_import_files_accounts_with_credentials_and_backups_by_uid(desktop):
                                             + ["library.sqlite3", "staging"])
     assert not any((library.LIBRARY_DIR / "staging").iterdir())
 
-    everything = json.dumps([result, desktop.get(f"{BASE}/identities").json(), desktop.get(f"{BASE}/backups").json(),
+    everything = json.dumps([result, desktop.get(f"{BASE}/identities/library").json(), desktop.get(f"{BASE}/backups").json(),
                              desktop.get(f"{BASE}/jobs").json()])
     assert "secret-pass" not in everything and "SECRET2FA" not in everything and "extra-field" not in everything
 
@@ -274,14 +272,12 @@ def test_selected_backups_are_deleted_and_one_a_restore_uses_is_kept(desktop):
     assert len(library.listing()) == 3 and library.archive_path(a).is_file()
     maintenance_jobs.finish(job["id"], maintenance_jobs.SUCCEEDED)
 
-    before = desktop.get(f"{BASE}/backups/revision").json()["revision"]
     response = desktop.post(f"{BASE}/backups/delete", json={"ids": [a["id"], b["id"], "nope"]})
     assert response.status_code == 200
-    assert desktop.get(f"{BASE}/backups/revision").json()["revision"] != before  # the app sees the change
     assert sorted(response.json()["deleted"]) == sorted([a["id"], b["id"]]) and response.json()["missing"] == ["nope"]
     assert [row["id"] for row in library.listing()] == [c["id"]]
     assert not library.archive_path(a).exists() and not library.archive_path(b).exists()
     # The identities and their logins stay; only their backup counts drop.
-    counts = {row["uid"]: row["backups"] for row in desktop.get(f"{BASE}/identities").json()}
+    counts = {row["uid"]: row["backups"] for row in library.identities()}
     assert counts == {"11111": 0, "22222": 0}
     assert desktop.post(f"{BASE}/backups/delete", json={"ids": []}).status_code == 400

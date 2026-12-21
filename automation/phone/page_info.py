@@ -23,10 +23,12 @@ from backend.services.adb_client import AdbError
 
 from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME, PhoneError, media_mime
 from engine.page_pictures import default_cover, default_profile_picture
+from phone import screen
 from phone.flows import AccountBlocked, Flows, StepFailed, asks_camera_roll
 from phone.screen import Line, Point, match, same_screen, squash, texts
 
 EDIT_TITLE = "Edit Page"
+EDIT_OPTIONS = (EDIT_TITLE, "Edit Page info", "Edit profile", "Edit")
 ORDER = ("bio", "website", "email", "phone", "address", "profile_photo", "cover_photo")
 # Each empty field's grey label on Edit Page.
 LABELS = {"bio": "About you", "website": "Websites, blogs, portfolios", "email": "Email",
@@ -35,15 +37,8 @@ EDIT_PAGE_SCROLLS = 10  # swipes from the top of Edit Page to its end
 # 1080-wide px under a label where a filled field shows its value; the next row starts about 116 below.
 VALUE_BELOW = (15, 85)
 GALLERY_CELL = (180, 243)     # the newest photo: x, and its height under the picker's "Gallery" title
-# 1080-wide px: Edit profile's pencil in a Page profile's top bar. It sits lower under a white status bar
-# and higher when the cover runs up under the status bar (new Pages, December 2026); each try takes the
-# next one, and a tap that lands on the cover only opens the cover sheet, which is closed again.
-TOP_BAR_PENCILS = ((800, 206), (800, 137))
-# The top bar (and its pencil) shows only with the whole cover in view. There the followers line sits
-# about 1126 px down; with the cover half scrolled away it is near 900, and the pencil's spot is cover.
-FOLLOWERS_AT_TOP_Y = 1040
-OPEN_TRIES = 4  # two tries at each top-bar pencil height
-# A tap that hit the cover instead of the pencil opens this sheet.
+OPEN_TRIES = 3
+PROFILE_HEADER_SCROLLS = 5
 COVER_SHEET = ("Upload photo", "Choose cover photo")
 SAVE_WAIT_S = 30
 PHOTO_SAVE_WAIT_S = 120  # a photo uploads before Edit Page comes back
@@ -57,6 +52,46 @@ def _full(dev, point: Point) -> tuple[float, float]:
 def _lines_whole(lines: list[Line], label: str) -> list[Line]:
     key = squash(label)
     return [line for line in lines if squash(line.text) == key]
+
+
+def _find_header_icon(image: np.ndarray, template: np.ndarray, bounds: tuple[float, float, float, float],
+                      *, allow_inverted: bool = False) -> Point | None:
+    height, width = image.shape[:2]
+    scale = width / screen.TEMPLATE_WIDTH
+    left, top, right, bottom = (round(value * scale) for value in bounds)
+    top, bottom = max(0, top), min(height, bottom)
+    if bottom <= top:
+        return None
+    point = screen.find_template(image[top:bottom, left:right], template, spread=0.22, frame_width=width,
+                                 allow_inverted=allow_inverted)
+    return (left + point[0], top + point[1]) if point else None
+
+
+def find_profile_pencil(image: np.ndarray, templates: dict[str, np.ndarray],
+                        advertise: Point | None) -> Point | None:
+    """Find the edit pencil in the toolbar, upper cover corner, or Advertise row."""
+    # Some layouts put Facebook's navigation tabs above the Page toolbar.
+    regions = [("page_edit_toolbar", (650, 85, 920, 385)),
+               ("page_edit_cover", (920, 85, 1080, 385))]
+    if advertise:
+        row = advertise[1] * screen.TEMPLATE_WIDTH / image.shape[1]
+        regions.append(("page_edit_action", (885, row - 50, 1080, row + 50)))
+    for name, bounds in regions:
+        point = _find_header_icon(image, templates[name], bounds)
+        if point:
+            return point
+    return None
+
+
+def find_profile_options(image: np.ndarray, templates: dict[str, np.ndarray],
+                         advertise: Point | None) -> Point | None:
+    """Page options can appear beside Advertise or at the right end of the cover toolbar."""
+    if advertise:
+        row = advertise[1] * screen.TEMPLATE_WIDTH / image.shape[1]
+        point = _find_header_icon(image, templates["page_edit_options"], (920, row - 50, 1080, row + 50))
+        if point:
+            return point
+    return _find_header_icon(image, templates["page_toolbar_options"], (925, 85, 1080, 385), allow_inverted=True)
 
 
 def city_result(lines: list[Line], city: str, region: str) -> Line | None:
@@ -136,6 +171,8 @@ def find_pictures(image: np.ndarray, top: int, bottom: int) -> Pictures | None:
 
 
 class PageEditor:
+    save_return_titles = (EDIT_TITLE,)
+
     def __init__(self, flows: Flows, dry_run: bool = False):
         self.flows = flows
         # A rehearsal: every screen up to Save, then out again without saving anything.
@@ -145,78 +182,131 @@ class PageEditor:
 
     # --- getting there ------------------------------------------------------------------------
     async def open(self) -> None:
-        """From the feed to Edit Page, through the profile's Edit profile button."""
+        """Reach the Page's editor from its profile header."""
         flows, dev = self.flows, self.dev
-        for attempt in (1, 2):
-            await flows.discard_until_feed()
-            try:
-                await flows.open_profile()
-                break
-            except StepFailed as missed:
-                # Facebook can reopen on a feed scrolled into a reel, where the profile tap misses.
-                # Home brings the feed back to its top; one more try from there.
-                if attempt == 2:
-                    raise
-                self.log(event="page_info", action="profile not reached, from the feed again",
-                         reason=str(missed)[:160])
         lines: list[Line] = []
+        reason = ""
         for attempt in range(1, OPEN_TRIES + 1):
-            await flows.profile_to_top()
-            await self.profile_fully_up()
-            await dev.settle(timeout=2.0)
-            button = match(await dev.read(), "Edit profile", whole=True)
-            if not button:
-                # Some Pages show Edit profile only as the pencil in the top bar, left of Search.
-                spot = TOP_BAR_PENCILS[(attempt - 1) % len(TOP_BAR_PENCILS)]
-                self.log(event="page_info", action="tap the top bar's pencil", attempt=attempt, spot=spot)
-                button = dev.pt(*spot)
+            if not self._profile_shown(lines):
+                try:
+                    await flows.discard_until_feed()
+                    await flows.open_profile(select_posts=False)
+                except StepFailed as missed:
+                    reason = f"could not open the profile: {missed}"
+                    self.log(event="page_info", action="reopen profile", attempt=attempt, reason=reason[:160])
+                    continue
+            button, lines = await self._profile_edit_button()
+            if button is None:
+                if self._profile_shown(lines):
+                    if await self._open_from_page_options(lines):
+                        return
+                    reason = "edit control missing from the Page header"
+                else:
+                    reason = "could not reach the Page header"
+                self.log(event="page_info", action=reason, attempt=attempt)
+                continue
+            self.log(event="page_info", action="tap profile edit control", attempt=attempt, point=button)
             await dev.tap(button)
-            try:
-                found, _, lines = await flows.wait_for("edit page", [EDIT_TITLE, "Edit profile", *COVER_SHEET],
-                                                       exact=True, timeout=20, evidence=attempt == OPEN_TRIES)
-            except StepFailed:
-                if attempt == OPEN_TRIES:
-                    raise
-                await dev.key(KEY_BACK)
-                await dev.settle(timeout=2.0)
-                continue
-            if found in COVER_SHEET:
-                # The tap landed on the cover: close its sheet and bring the whole cover into view again.
-                self.log(event="page_info", action="tapped the cover, not the pencil", attempt=attempt)
-                await dev.key(KEY_BACK)
-                await dev.settle(timeout=2.0)
-                continue
-            if found != EDIT_TITLE:
-                raise StepFailed(f"edit page: this account is a personal profile, not a Page; {texts(lines)}")
             await dev.settle(timeout=2.0)
-            return
-        raise StepFailed(f"edit page: the pencil kept missing; {texts(lines)}")
-
-    async def profile_fully_up(self) -> None:
-        """Past "followers in view" to the very top, where the top bar shows: swipes down until the
-        followers line is low enough or a swipe no longer moves the profile."""
-        dev = self.dev
-        lines = await dev.read()
-        for _ in range(4):
-            followers = match(lines, "followers")
-            if followers and followers[1] >= dev.pt(0, FOLLOWERS_AT_TOP_Y)[1]:
+            try:
+                targets = (EDIT_TITLE, "Edit profile", *COVER_SHEET)
+                found, point, lines = await flows.wait_for("edit page", list(targets), whole=targets,
+                                                           timeout=20, evidence=False)
+            except StepFailed:
+                reason = "the edit tap did not open the editor"
+                lines = await dev.read()
+                continue
+            if found == EDIT_TITLE:
+                await dev.settle(timeout=2.0)
                 return
-            await self.flows.scroll(dev.pt(540, 900), dev.pt(540, 1500))
+            if found in COVER_SHEET:
+                reason = "the edit tap opened the cover photo menu"
+                await dev.key(KEY_BACK)
+                await dev.settle(timeout=2.0)
+                lines = await dev.read()
+            elif point[1] < dev.pt(0, 300)[1] or not self._profile_shown(lines):
+                raise StepFailed(f"edit page: this account is a personal profile, not a Page; {texts(lines)}")
+            else:
+                reason = "the edit tap stayed on the profile header"
+        dev.snapshot(f"fail_edit_page_{int(time.time())}")
+        raise StepFailed(f"edit page: {reason}; screen shows {texts(lines)}")
+
+    async def _open_from_page_options(self, lines: list[Line]) -> bool:
+        dev = self.dev
+        advertise = match(lines, "Advertise", whole=True)
+        image = dev.judged_image()
+        if image is None:
+            return False
+        options = find_profile_options(image, dev.templates, advertise)
+        if options is None:
+            return False
+        self.log(event="page_info", action="open Page options", point=options)
+        await dev.tap(options)
+        await dev.settle(timeout=2.0)
+        option, point, _ = await self.flows.wait_for("Page options", list(EDIT_OPTIONS), timeout=8, whole=EDIT_OPTIONS)
+        self.log(event="page_info", action="choose the edit option", option=option)
+        await dev.tap(point)
+        await dev.settle(timeout=2.0)
+        await self.to_top()
+        return True
+
+    def _feed_shown(self, lines: list[Line]) -> bool:
+        top = [line for line in lines if line.point[1] < self.dev.pt(0, 300)[1]]
+        return bool(screen.feed_bar(top) or match(top, "facebook", whole=True))
+
+    def _profile_shown(self, lines: list[Line]) -> bool:
+        return not self._feed_shown(lines) and bool(
+            screen.page_header(lines, self.dev.width) or match(lines, "Business Dashboard", whole=True)
+            or (match(lines, "friends") and match(lines, "Edit profile", whole=True))
+        )
+
+    async def _profile_edit_button(self) -> tuple[Point | None, list[Line]]:
+        """Look for a control while scrolling the profile back to its cover."""
+        dev = self.dev
+        await dev.settle(timeout=2.0)
+        lines = await dev.read()
+        for swipe in range(PROFILE_HEADER_SCROLLS + 1):
+            self.flows.check_account(lines)
+            if self._feed_shown(lines):
+                return None, lines
+            if self._profile_shown(lines):
+                button = match(lines, "Edit profile", whole=True)
+                if button:
+                    return button, lines
+                image = dev.judged_image()
+                if image is not None:
+                    button = find_profile_pencil(image, dev.templates, match(lines, "Advertise", whole=True))
+                    if button:
+                        return button, lines
+            if swipe == PROFILE_HEADER_SCROLLS:
+                break
+            await self.flows.scroll(dev.pt(540, 800), dev.pt(540, 2000))
             await dev.settle(timeout=1.5)
             after = await dev.read()
             if same_screen(lines, after):
-                return
+                return None, after
             lines = after
+        return None, lines
 
     async def on_edit_page(self) -> bool:
-        return bool(match(await self.dev.read(), EDIT_TITLE, exact=True))
+        return bool(self._edit_page_title(await self.dev.read()))
+
+    def _edit_page_title(self, lines: list[Line]) -> Point | None:
+        toolbar = [line for line in lines if line.point[1] < self.dev.pt(0, 300)[1]]
+        return match(toolbar, EDIT_TITLE, whole=True)
+
+    def _editor_top_shown(self, lines: list[Line]) -> bool:
+        if not self._edit_page_title(lines):
+            return False
+        photo = match(lines, "Profile picture", whole=True)
+        return bool(match(lines, "Intro", whole=True) or (photo and photo[1] < self.dev.pt(0, 420)[1]))
 
     async def back_to_edit_page(self) -> None:
         """After a field that failed: Back out of its screen, past Exit without saving, to Edit Page."""
         dev = self.dev
         for _ in range(4):
             lines = await dev.read()
-            if match(lines, EDIT_TITLE, exact=True):
+            if self._edit_page_title(lines):
                 return
             leave = match(lines, "Exit", exact=True) or match(lines, "Discard", exact=True)
             if leave and (match(lines, "without saving") or match(lines, "Discard changes")):
@@ -232,7 +322,7 @@ class PageEditor:
         lines: list[Line] = []
         for _ in range(5):
             lines = await dev.read()
-            if match(lines, "Intro", exact=True) and match(lines, EDIT_TITLE, exact=True):
+            if self._editor_top_shown(lines):
                 return lines
             await self.flows.scroll(dev.pt(540, 700), dev.pt(540, 1900))
             await dev.settle(timeout=1.5)
@@ -245,9 +335,9 @@ class PageEditor:
         the next one is usually below. Only when it reaches the end without the label does it go back to
         the top and search the whole page once."""
         lines = await self.dev.read()
-        if match(lines, EDIT_TITLE, exact=True):
+        if self._edit_page_title(lines):
             found = await self._search_down(label, lines)
-            if found or match(lines, "Intro", exact=True):
+            if found or self._editor_top_shown(lines):
                 return found  # searched from the top already: the label is not on Edit Page
             self.log(event="page_info", action="row not below, from the top", label=label)
         return await self._search_down(label, await self.to_top())
@@ -317,7 +407,8 @@ class PageEditor:
             await self.back_to_edit_page()
             raise DryRun()
         await dev.tap(button)
-        await flows.wait_for("saved", [EDIT_TITLE], exact=True, timeout=wait)
+        titles = self.save_return_titles
+        await flows.wait_for("saved", list(titles), whole=titles, timeout=wait)
         await dev.settle(timeout=2.0)
 
     async def type_into(self, point: Point, text: str, kind: str) -> None:
@@ -331,8 +422,9 @@ class PageEditor:
         if not row:
             return "already_set"
         await self.dev.tap(row.point)
-        found, field, _ = await self.flows.wait_for("bio editor", ["Introduce yourself", "Add a bio"], timeout=15)
-        if found != "Introduce yourself":
+        found, field, _ = await self.flows.wait_for("bio editor", ["Introduce yourself", "Describe yourself", "Add a bio"],
+                                                   timeout=15)
+        if found == "Add a bio":
             raise StepFailed("bio editor: the field is not empty")
         await self.type_into(field, bio, "bio")
         await self.save()
@@ -390,7 +482,8 @@ class PageEditor:
         while not fields and dev.now() < deadline:
             await dev.settle(timeout=1.0)
             lines = await dev.read()
-            fields = [line for line in _lines_whole(lines, "Phone number") if line.point[1] > dev.pt(0, 200)[1]]
+            fields = [line for line in lines if squash(line.text) in ("phonenumber", "phone")
+                      and line.point[1] > dev.pt(0, 200)[1]]
         if not fields:
             raise StepFailed(f"phone editor: no Phone number field; {texts(lines)}")
         await self.type_into(fields[0].point, phone, "phone")
@@ -463,10 +556,10 @@ class PageEditor:
         second look with no tap since the first (which left the whole top in view)."""
         dev = self.dev
         lines = await dev.read()
-        if scroll or not (match(lines, "Intro", exact=True) and match(lines, EDIT_TITLE, exact=True)):
+        if scroll or not self._editor_top_shown(lines):
             lines = await self._to_pictures()
         intro = next(iter(_lines_whole(lines, "Intro")))
-        title = match(lines, EDIT_TITLE, exact=True)
+        title = self._edit_page_title(lines)
         image = dev.judged_image()
         if image is None:
             raise StepFailed("edit page: no picture of the screen")
@@ -521,8 +614,12 @@ class PageEditor:
         pictures, image = await self._picture_state(scroll=False)
         if not self._default_profile(pictures, image):
             return "already_set"
+        return await self._fill_profile_from(pictures.profile_badge, path, media)
+
+    async def _fill_profile_from(self, control: Point, path: str, media: list[str]) -> str:
+        flows, dev = self.flows, self.dev
         media.append(await asyncio.to_thread(dev.put_media, path, _media_name(path)))
-        await dev.tap(pictures.profile_badge)
+        await dev.tap(control)
         found, point, _ = await flows.wait_for("profile picture", ["Choose profile picture", "Gallery"], timeout=15)
         if found != "Gallery":
             await dev.tap(point)
@@ -546,8 +643,12 @@ class PageEditor:
             return "already_set"
         if pictures.cover_badge is None:
             raise StepFailed("edit page: no camera button on the cover")
+        return await self._fill_cover_from(pictures.cover_badge, path, media)
+
+    async def _fill_cover_from(self, control: Point, path: str, media: list[str]) -> str:
+        flows, dev = self.flows, self.dev
         media.append(await asyncio.to_thread(dev.put_media, path, _media_name(path)))
-        await dev.tap(pictures.cover_badge)
+        await dev.tap(control)
         found, point, _ = await flows.wait_for("cover photo", ["Gallery", "Upload photo", "Choose cover photo", "Select photo"],
                                                timeout=15)
         if found != "Gallery":
@@ -587,6 +688,9 @@ async def run_page_info(device, values: dict, log: Callable[..., None], dry_run:
         await flows.open_feed()
         result["stage"] = "edit page"
         await editor.open()
+        editor_top = await editor.to_top()
+        if not match(editor_top, "Intro", whole=True):
+            raise StepFailed("Edit Page opened in the separate Profile picture, Bio, and Details layout.")
         result["stage"] = "fill"
         wanted = [field for field in ORDER if field in values]
         empty = await editor.survey() if any(field in LABELS for field in wanted) else set()

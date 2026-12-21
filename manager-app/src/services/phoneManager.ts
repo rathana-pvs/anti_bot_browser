@@ -189,26 +189,6 @@ export interface LinkedAccount {
   mismatch?: boolean;
 }
 
-/** A Facebook identity. Its password and 2FA secret are only fetched by the reveal action. */
-export interface Identity {
-  uid: string;
-  name: string | null;
-  notes: string;
-  source: string;
-  /** Unix seconds. */
-  created: number;
-  updated: number;
-  has_password: boolean;
-  has_2fa: boolean;
-  /** The email Update email added and confirmed on this Facebook account, if any. */
-  email?: string;
-  /** Unix seconds. */
-  email_confirmed?: number | null;
-  backups: number;
-  on_users: { phone: string; user_id: number; user_serial: number | null; how: string; at: number }[];
-  accounts: { profile_id: string; name: string; detached: boolean }[];
-}
-
 export interface IdentityCredentials { uid: string; name: string | null; password: string; secret: string; extra: string[] }
 
 export interface FoundIdentity { uid: string | null; name: string | null }
@@ -303,6 +283,8 @@ export interface IdentityImportResult {
   duplicates?: number;
   /** Backups imported without an account: no single UID from the TXT in the file name. */
   unmatched?: number;
+  /** Library folders made for the folder names in the ZIP's accounts.json. */
+  folders_made?: number;
 }
 
 export interface CaptureResult {
@@ -362,7 +344,9 @@ export interface OwnBackup {
   folder_id?: string | null;
   /** Who uses this backup's identity now: the active account that is it (and where), or only the
    * phone user last seen holding it (account null). Null when nothing uses it. */
-  in_use?: { account: { profile_id: string; name: string } | null; where: string | null; surface?: 'pc' | 'phone' } | null;
+  in_use?: { account: { profile_id: string; name: string } | null; where: string | null; surface?: 'pc' | 'phone';
+    /** On a phone: its serial and the Android user, so that user can be backed up. */
+    phone?: string; user_id?: number | null } | null;
   /** The Pages this backup's identity is an admin of in Page Manager. */
   pages?: { page_id: string; name: string }[];
 }
@@ -394,15 +378,9 @@ export interface RestorePreview {
 export interface NewAccountRequest { name: string; proxy: 'fresh' | 'keep' | 'none' }
 
 export const fetchJobs = (limit = 30) => get<MaintenanceJob[]>(`/jobs?limit=${limit}`, 'Could not load maintenance jobs');
-export const fetchOwnBackups = () => get<OwnBackup[]>('/backups', 'Could not load Phone Manager backups');
-/** A fingerprint of the backups list: when it is unchanged, the list need not be loaded again. */
-export const fetchOwnBackupsRevision = () =>
-  get<{ revision: string }>('/backups/revision', 'Could not check Phone Manager backups').then(result => result.revision);
-
+export const fetchOwnBackups = () => get<OwnBackup[]>('/backups', 'Could not load backups from Manager');
 /** A folder the person files backups into. */
 export interface BackupFolder { id: string; name: string; created: number; backups: number }
-
-export const fetchBackupFolders = () => get<BackupFolder[]>('/backup-folders', 'Could not load the backup folders');
 
 async function send<T>(path: string, method: string, body: unknown, fallback: string): Promise<T> {
   const res = await fetch(`${BASE()}${path}`, {
@@ -419,43 +397,7 @@ export const renameBackupFolder = (id: string, name: string) =>
 /** Removes a folder; its backups are kept, unfiled. */
 export const deleteBackupFolder = (id: string) =>
   send<{ unfiled: number }>(`/backup-folders/${encodeURIComponent(id)}`, 'DELETE', undefined, 'Could not delete the folder');
-/** Files backups into a folder, or takes them out of any (null). */
-export const moveOwnBackups = (ids: string[], folderId: string | null) =>
-  send<{ moved: number }>('/backups/move', 'POST', { ids, folder_id: folderId }, 'Could not move the backups');
-
 /** Deletes Phone Manager backups (never Hybrid's), all or none; refused while a restore uses one. */
-export interface BackupExport {
-  id: string;
-  state: 'running' | 'done' | 'failed';
-  folder: string;
-  /** Files copied so far, of `total`. */
-  done: number;
-  total: number;
-  /** The file being copied now. */
-  current: string | null;
-  bytes_done: number;
-  bytes_total: number;
-  exported: { id: string; path: string }[];
-  /** Backups with no archive file left on this computer. */
-  missing: string[];
-  error: string | null;
-}
-
-/** Starts copying the backups' archive files into a folder on this computer; the library keeps its own copies. */
-export async function exportOwnBackups(ids: string[], folder: string): Promise<BackupExport> {
-  const res = await fetch(`${BASE()}/backups/export`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, folder }),
-  });
-  if (!res.ok) throw await apiError(res, 'Could not export the backups');
-  return res.json();
-}
-
-export async function fetchBackupExport(id: string): Promise<BackupExport> {
-  const res = await fetch(`${BASE()}/backups/export/${encodeURIComponent(id)}`);
-  if (!res.ok) throw await apiError(res, 'Could not read the export’s progress');
-  return res.json();
-}
-
 export async function deleteOwnBackups(ids: string[]): Promise<{ deleted: string[]; missing: string[] }> {
   const res = await fetch(`${BASE()}/backups/delete`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }),
@@ -491,8 +433,6 @@ export async function startRestore(serial: string, userId: number, userSerial: n
 export const saveIdentityNotes = (uid: string, notes: string) =>
   send<{ uid: string; notes: string; accounts: string[] }>(`/identities/${encodeURIComponent(uid)}/notes`, 'PUT', { notes },
     'Could not save the note');
-export const fetchIdentities = () => get<Identity[]>('/identities', 'Could not load identities');
-
 /** A phone user still logged in to Facebook although no account is on it (its account was deleted). */
 export interface LeftoverLogin {
   phone: string; user_id: number; user_serial: number | null; uid: string; name: string | null; seen_at: number;
@@ -504,9 +444,12 @@ export const fetchIdentityCredentials = (uid: string) =>
 export const fetchLatestIdentityImport = async () =>
   (await get<MaintenanceJob[]>('/jobs?operation=import_identities&limit=1', 'Could not load ZIP import status'))[0] ?? null;
 
-export async function importIdentityZip(file: File): Promise<MaintenanceJob> {
+/** `folderId` files every imported account in that Library folder; otherwise each goes into the
+ * folder its accounts.json names, if any. */
+export async function importIdentityZip(file: File, folderId?: string | null): Promise<MaintenanceJob> {
   const collection = file.name.replace(/\.zip$/i, '');
-  const res = await fetch(`${BASE()}/identities/import?${new URLSearchParams({ collection }).toString()}`, {
+  const query = new URLSearchParams({ collection, ...(folderId ? { folder_id: folderId } : {}) });
+  const res = await fetch(`${BASE()}/identities/import?${query.toString()}`, {
     method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file,
   });
   if (!res.ok) throw await apiError(res, 'Could not start the ZIP import');
@@ -622,3 +565,115 @@ export async function startRead(serial: string, userId: number): Promise<Mainten
   if (!res.ok) throw await apiError(res, 'Could not start reading the user');
   return res.json();
 }
+
+// --- the Library: one row per Facebook identity (docs/PHONE_LIBRARY_PLAN.md) --------------------------
+
+/** A backup as the Library shows it: an identity's Latest, or an Unidentified one. */
+export interface ShownBackup {
+  id: string;
+  filename: string;
+  size: number;
+  /** Unix seconds. */
+  created: number;
+  kind: OwnBackup['kind'];
+  phone: string | null;
+  phone_label: string | null;
+  user_id: number | null;
+  user_name: string | null;
+  /** Unix seconds when it was found unusable; null when fine. */
+  broken: number | null;
+  collection: string | null;
+  source_filename: string | null;
+}
+
+export interface LibraryAttention {
+  /** The person's own flag; only they clear it. */
+  manual: { at: number; note: string } | null;
+  /** The active account's health: what warming, queued posting or Check now found. */
+  system: { profile_id: string; reason: string } | null;
+  /** For an identity with no account: the reason its last account had. */
+  last: { reason: string; at: number | null } | null;
+}
+
+export interface LibraryIdentity {
+  uid: string;
+  name: string | null;
+  notes: string;
+  source: string;
+  created: number;
+  updated: number;
+  email: string;
+  email_confirmed: number | null;
+  folder_id: string | null;
+  original_backup_id: string | null;
+  latest_backup_id: string | null;
+  has_password: boolean;
+  has_2fa: boolean;
+  /** The Latest backup: the only one shown. */
+  backup: ShownBackup | null;
+  /** Older backups kept on disk but never listed. */
+  hidden_copies: number;
+  can_use_original: boolean;
+  location: 'on_device' | 'unused';
+  in_use: OwnBackup['in_use'];
+  pages: { page_id: string; name: string }[];
+  attention: LibraryAttention;
+  flagged: boolean;
+}
+
+export interface LibraryListingResult {
+  identities: LibraryIdentity[];
+  unidentified: (ShownBackup & { folder_id: string | null })[];
+  folders: BackupFolder[];
+  /** Older backups kept out of sight (neither an Original nor a Latest); absent from older backends. */
+  hidden_copies?: { count: number; bytes: number };
+}
+
+/** Deletes the hidden copies for good; one a running restore uses is skipped. */
+export const deleteHiddenCopies = () => send<{ deleted: number; bytes: number; skipped: number }>(
+  '/library/hidden-copies/delete', 'POST', undefined, 'Could not free the space');
+
+export const fetchIdentityLibrary = () => get<LibraryListingResult>('/identities/library', 'Could not load the Library');
+export const setIdentityAttention = (uid: string, on: boolean, note?: string) =>
+  send<{ uid: string; on: boolean }>(`/identities/${encodeURIComponent(uid)}/attention`, 'PUT', { on, note: note ?? null },
+    'Could not change the attention flag');
+export const moveIdentities = (uids: string[], folderId: string | null) =>
+  send<{ moved: number }>('/identities/move', 'POST', { uids, folder_id: folderId }, 'Could not move the accounts');
+export const useOriginalBackup = (uid: string) =>
+  send<{ uid: string; original_backup_id: string; latest_backup_id: string }>(
+    `/identities/${encodeURIComponent(uid)}/use-original`, 'POST', undefined, 'Could not switch to the original backup');
+export const deleteIdentities = (uids: string[]) =>
+  send<{ deleted: string[]; backups: number; missing: string[] }>('/identities/delete', 'POST', { uids },
+    'Could not delete the accounts');
+
+/** A column the text export can write, in the order the person picks. */
+export interface ExportColumn { id: string; label: string }
+export const fetchExportColumns = () => get<{ columns: ExportColumn[]; default: string[] }>(
+  '/identities/export/columns', 'Could not load the export columns');
+
+/** Without `folder` the file comes back as `content` for the page to save. */
+export const exportIdentitiesText = (uids: string[], columns: string[], header: boolean, folder?: string) =>
+  send<{ path?: string; content?: string; filename?: string; accounts: number; replaced: number }>(
+    '/identities/export/text', 'POST', { uids, columns, header, folder: folder ?? null }, 'Could not export the accounts');
+
+/** A ZIP export being written, followed with fetchLibraryExport. */
+export interface LibraryExportRun {
+  id: string;
+  state: 'running' | 'done' | 'failed';
+  folder: string;
+  accounts: number;
+  done: number;
+  total: number;
+  current: string | null;
+  bytes_done: number;
+  bytes_total: number;
+  path: string | null;
+  backups?: number;
+  /** UIDs whose Latest backup had no archive file left. */
+  missing: string[];
+  error: string | null;
+}
+export const exportIdentitiesZip = (uids: string[], folder: string) =>
+  send<LibraryExportRun>('/identities/export/zip', 'POST', { uids, folder }, 'Could not start the ZIP export');
+export const fetchLibraryExport = (id: string) =>
+  get<LibraryExportRun>(`/backups/export/${encodeURIComponent(id)}`, 'Could not check the export');
