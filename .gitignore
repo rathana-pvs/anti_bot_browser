@@ -108,3 +108,6 @@ data/pc_identity.json
 data/slow_requests.txt
 data/debug_slow_requests
 data/perf-baseline.md
+
+# Local Claude Code tooling (preview configs, per-user settings)
+.claude/
