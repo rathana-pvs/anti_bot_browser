@@ -6,7 +6,9 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
 import logging
+from pathlib import Path
 import re
+import threading
 import time
 import uuid
 
@@ -53,10 +55,41 @@ def configure_structured_logging(level: int = logging.INFO) -> None:
     root.setLevel(level)
 
 
+SLOW_REQUEST_MS = 500
+_slow_lock = threading.Lock()
+
+
+def slow_request_output() -> Path | None:
+    """Where slow requests are recorded: ``data/slow_requests.txt`` while ``data/debug_slow_requests``
+    exists at startup (delete it and restart to stop), otherwise nowhere."""
+    from backend.config import DATA_DIR
+
+    return DATA_DIR / "slow_requests.txt" if (DATA_DIR / "debug_slow_requests").exists() else None
+
+
+def _route_template(scope: Scope) -> str:
+    """The matched route's template (``/api/queue/run-now/{execution_id}``), never the raw path or query."""
+    route = scope.get("route")
+    return getattr(route, "path", None) or "(unmatched)"
+
+
 class RequestLoggingMiddleware:
-    def __init__(self, app: ASGIApp):
+    def __init__(self, app: ASGIApp, slow_output: Path | None = None):
         self.app = app
         self.logger = logging.getLogger("automat.api")
+        self.slow_output = slow_output if slow_output is not None else slow_request_output()
+
+    def _record_slow(self, scope: Scope, status_code: int, duration_ms: float) -> None:
+        route = _route_template(scope)
+        self.logger.warning("slow_request", extra={"event": "slow_request", "method": scope.get("method"),
+                                                   "path": route, "status_code": status_code,
+                                                   "duration_ms": duration_ms})
+        line = f"{datetime.now(timezone.utc).isoformat(timespec='seconds')}\t{scope.get('method')}\t{route}\t{status_code}\t{duration_ms:.0f}\n"
+        try:
+            with _slow_lock, self.slow_output.open("a", encoding="utf-8") as stream:
+                stream.write(line)
+        except OSError:
+            pass
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -82,6 +115,7 @@ class RequestLoggingMiddleware:
         try:
             await self.app(scope, receive, send_with_request_id)
         finally:
+            duration_ms = round((time.monotonic() - started) * 1000, 2)
             self.logger.info(
                 "request_completed",
                 extra={
@@ -90,8 +124,12 @@ class RequestLoggingMiddleware:
                     "method": scope.get("method"),
                     "path": scope.get("path"),
                     "status_code": status_code,
-                    "duration_ms": round((time.monotonic() - started) * 1000, 2),
+                    "duration_ms": duration_ms,
                 },
             )
+            # Long-lived streams (the change events) are slow by design.
+            if (self.slow_output is not None and duration_ms >= SLOW_REQUEST_MS
+                    and not dict(scope.get("headers", [])).get(b"accept", b"").startswith(b"text/event-stream")):
+                self._record_slow(scope, status_code, duration_ms)
             request_id_context.reset(token)
 

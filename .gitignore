@@ -103,3 +103,8 @@ data/pc_identity.json
 /data/pc_identity.json.*.migrated
 /data/phone_manager.json.*.migrated
 /profiles/*/run_context*.json
+
+# Local performance recordings
+data/slow_requests.txt
+data/debug_slow_requests
+data/perf-baseline.md
