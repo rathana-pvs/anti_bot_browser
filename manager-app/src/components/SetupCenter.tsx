@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { setVisibleInterval } from '../services/visibleInterval';
 import { AppUpdates } from './AppUpdates';
 import {
   AlertCircle,
@@ -114,12 +115,12 @@ export const SetupCenter: React.FC<SetupCenterProps> = ({ initialStatus, onCompl
     };
     void pollStatus();
     void pollLog();
-    const statusInterval = window.setInterval(() => void pollStatus(), 5000);
-    const logInterval = window.setInterval(() => void pollLog(), 1000);
+    const stopStatus = setVisibleInterval(() => void pollStatus(), 5000);
+    const stopLog = setVisibleInterval(() => void pollLog(), 1000);
     return () => {
       disposed = true;
-      window.clearInterval(statusInterval);
-      window.clearInterval(logInterval);
+      stopStatus();
+      stopLog();
     };
   }, [running]);
 

@@ -1,4 +1,5 @@
 import { Check } from 'lucide-react';
+import { setVisibleInterval } from '../../services/visibleInterval';
 import { phoneOptions } from '../../utils/phoneOptions';
 import { useEffect, useRef, useState } from 'react';
 import { AndroidDevice } from '../../types/device';
@@ -30,13 +31,13 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
   // Follow a running root/unroot; when it ends, read the phone again.
   useEffect(() => {
     if (!flash || flash.state !== 'running') return;
-    const timer = window.setInterval(() => {
+    const stopPolling = setVisibleInterval(() => {
       fetchPixelFlash(flash.id).then(next => {
         setFlash(next);
         if (next.state !== 'running') setReload(value => value + 1);
       }).catch(() => undefined);
     }, 1500);
-    return () => window.clearInterval(timer);
+    return () => stopPolling();
   }, [flash]);
 
   // Phones sitting in the bootloader (a flash that did not finish), checked every few seconds.
@@ -44,8 +45,8 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     let current = true;
     const read = () => fetchBootloaderPhones().then(rows => { if (current) setInBootloader(rows); }).catch(() => undefined);
     void read();
-    const timer = window.setInterval(read, 5000);
-    return () => { current = false; window.clearInterval(timer); };
+    const stopPolling = setVisibleInterval(read, 5000);
+    return () => { current = false; stopPolling(); };
   }, [reload]);
 
   const startFlash = async (pair: PixelImagePair, action: 'root' | 'unroot') => {

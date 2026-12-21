@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { setVisibleInterval } from '../../services/visibleInterval';
 import { watchDatabase } from '../../services/databaseEvents';
 import { AlertTriangle, Archive, Link2Off, ArchiveRestore, Download, ExternalLink, Eye, Flag, OctagonAlert, Pencil, Plus, RefreshCw, RotateCcw, ScanSearch, Search, Smartphone, Monitor, Trash2, Upload, UserMinus, UserPlus, Users } from 'lucide-react';
 import {
@@ -86,8 +87,8 @@ export function PagesPage({ active, focus, onOpenAccount }: {
   const restoring = (overview?.pages ?? []).some(page => page.admins.some(admin => admin.restore?.state === 'running'));
   useEffect(() => {
     if (!active || !restoring) return;
-    const timer = window.setInterval(() => void load(), 5000);
-    return () => window.clearInterval(timer);
+    const stopPolling = setVisibleInterval(() => void load(), 5000);
+    return () => stopPolling();
   }, [active, restoring, load]);
 
   // Select the Page another page linked to, clearing filters that could hide it.

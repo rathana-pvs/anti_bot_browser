@@ -1,4 +1,5 @@
 import { DragEvent, ReactNode, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { setVisibleInterval } from '../../services/visibleInterval';
 import { phoneOptions } from '../../utils/phoneOptions';
 import { watchDatabase } from '../../services/databaseEvents';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
@@ -364,8 +365,8 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
   const anyRunning = jobs.some(job => job.state === 'running');
   useEffect(() => {
     if (!anyRunning) return;
-    const timer = window.setInterval(() => void loadJobs(), 2000);
-    return () => { window.clearInterval(timer); void onPhoneChanged(); setSettled(count => count + 1); };
+    const stopPolling = setVisibleInterval(() => void loadJobs(), 2000);
+    return () => { stopPolling(); void onPhoneChanged(); setSettled(count => count + 1); };
   }, [anyRunning, loadJobs, onPhoneChanged]);
 
   const read = async (userId: number, label: string) => {
@@ -396,7 +397,7 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
   }, [phone?.serial]);
   useEffect(() => {
     if (!phone || !readAll?.running) return;
-    const timer = window.setInterval(() => {
+    const stopPolling = setVisibleInterval(() => {
       fetchReadAll(phone.serial).then(found => {
         setReadAll(found);
         if (found.running) return;
@@ -417,7 +418,7 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
         }
       }).catch(() => { /* tried again on the next tick */ });
     }, 2000);
-    return () => window.clearInterval(timer);
+    return () => stopPolling();
   }, [phone?.serial, readAll?.running, onPhoneChanged, showAlert, showToast]);
 
   // Restoring several backups runs on the backend too: its queue shows which users wait.
@@ -427,8 +428,8 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
     let current = true;
     const check = () => fetchRestoreMany(phone.serial).then(found => { if (current) setRestoreMany(found); }).catch(() => undefined);
     void check();
-    const timer = window.setInterval(() => void check(), restoreMany?.running ? 2000 : 15000);
-    return () => { current = false; window.clearInterval(timer); };
+    const stopPolling = setVisibleInterval(() => void check(), restoreMany?.running ? 2000 : 15000);
+    return () => { current = false; stopPolling(); };
   }, [phone?.serial, restoreMany?.running]);
   useEffect(() => { if (restoreMany && !restoreMany.running) setSettled(count => count + 1); }, [restoreMany?.running]);
 
@@ -438,8 +439,8 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
   const queueRunning = !!readAll?.running || !!restoreMany?.running;
   useEffect(() => {
     if (!queueRunning) return;
-    const timer = window.setInterval(() => void loadJobs(), 2000);
-    return () => window.clearInterval(timer);
+    const stopPolling = setVisibleInterval(() => void loadJobs(), 2000);
+    return () => stopPolling();
   }, [queueRunning, loadJobs]);
   useEffect(() => { if (settled) void loadJobs(); }, [settled, loadJobs]);
 
@@ -476,8 +477,8 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
     const check = () => fetchRunningUsers(phone.serial).then(found => { if (current) setLive(found); })
       .catch(() => { if (current) setLive(null); });
     void check();
-    const timer = window.setInterval(() => void check(), 5000);
-    return () => { current = false; window.clearInterval(timer); };
+    const stopPolling = setVisibleInterval(() => void check(), 5000);
+    return () => { current = false; stopPolling(); };
   }, [phone?.serial, phone?.state, liveTick]);
   const runningOthers = live?.running.filter(id => id !== 0) ?? [];
 
@@ -1255,8 +1256,8 @@ function OwnBackups({ onRestore, phones, visible }: {
   useEffect(() => {
     if (!visible) return;
     void loadRestoreJobs();
-    const timer = window.setInterval(() => void loadRestoreJobs(), restoreRunning ? 2000 : 15000);
-    return () => window.clearInterval(timer);
+    const stopPolling = setVisibleInterval(() => void loadRestoreJobs(), restoreRunning ? 2000 : 15000);
+    return () => stopPolling();
   }, [loadRestoreJobs, restoreRunning, visible]);
   // Each backup's restore: running, waiting in a "Restore selected" run, or the last one. Worked
   // out once per change, not once per row.
@@ -1313,8 +1314,8 @@ function OwnBackups({ onRestore, phones, visible }: {
     if (!visible) return;
     if (revision.current === null) void load(); else void check();
     const stream = watchDatabase(['phone_library'], ['phone_library', 'accounts'], check);
-    const timer = window.setInterval(() => { if (!stream.live()) void check(); }, BACKUPS_CHECK_MS);
-    return () => { stream.close(); window.clearInterval(timer); };
+    const stopPolling = setVisibleInterval(() => { if (!stream.live()) void check(); }, BACKUPS_CHECK_MS);
+    return () => { stream.close(); stopPolling(); };
   }, [visible, load, check]);
   // A restore that ends may add a "Before restore" backup or change who uses an identity.
   const runningRestores = restoreJobs.filter(job => job.state === 'running').length;
@@ -1333,13 +1334,13 @@ function OwnBackups({ onRestore, phones, visible }: {
   // While restores run, check every few seconds; when the run ends, read the backups again.
   useEffect(() => {
     if (!run?.status.running) return;
-    const timer = window.setInterval(() => {
+    const stopPolling = setVisibleInterval(() => {
       fetchRestoreMany(run.serial).then(status => {
         setRun(current => current && current.serial === run.serial ? { ...current, status } : current);
         if (!status.running) void load();
       }).catch(() => undefined);
     }, 3000);
-    return () => window.clearInterval(timer);
+    return () => stopPolling();
   }, [run?.serial, run?.status.running, load]);
 
   const all = backups ?? [];
@@ -1413,7 +1414,7 @@ function OwnBackups({ onRestore, phones, visible }: {
   const exporting = exportRun?.state === 'running';
   useEffect(() => {
     if (!exportRun || exportRun.state !== 'running') return;
-    const timer = window.setInterval(() => {
+    const stopPolling = setVisibleInterval(() => {
       fetchBackupExport(exportRun.id).then(found => {
         setExportRun(found);
         if (found.state === 'done' && !found.missing.length) {
@@ -1421,7 +1422,7 @@ function OwnBackups({ onRestore, phones, visible }: {
         }
       }).catch(() => undefined);
     }, 500);
-    return () => window.clearInterval(timer);
+    return () => stopPolling();
   }, [exportRun?.id, exportRun?.state, showToast]);
   const exportChosen = async () => {
     const chosen = chosenBackups;

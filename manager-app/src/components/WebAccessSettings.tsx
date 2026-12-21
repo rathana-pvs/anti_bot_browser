@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { setVisibleInterval } from '../services/visibleInterval';
 import { Check, CircleAlert, Copy, ExternalLink, Eye, EyeOff, Loader2, MonitorSmartphone, RefreshCw } from 'lucide-react';
 import { fetchWebAccess, newWebAccessPassword, setWebAccess, type WebAccessStatus } from '../services/webAccess';
 
@@ -43,8 +44,8 @@ export function WebAccessSettings() {
       .catch((err) => { if (active) setError(err instanceof Error ? err.message : 'Could not read web access status.'); });
     void load();
     // While it is turning back on after a restart, follow along until it is on.
-    const timer = waiting ? window.setInterval(() => { void load(); }, 3000) : undefined;
-    return () => { active = false; if (timer) window.clearInterval(timer); };
+    const stopPolling = waiting ? setVisibleInterval(() => { void load(); }, 3000) : undefined;
+    return () => { active = false; stopPolling?.(); };
   }, [waiting]);
 
   // Turning on can wait for a password window or a Tailscale page; show what it is waiting for.
@@ -52,12 +53,12 @@ export function WebAccessSettings() {
   useEffect(() => {
     if (!busy) { setSetup(null); return; }
     let active = true;
-    const timer = window.setInterval(() => {
+    const stopPolling = setVisibleInterval(() => {
       fetchWebAccess()
         .then((next) => { if (active) setSetup({ setup_step: next.setup_step, action_url: next.action_url }); })
         .catch(() => { /* The status read is only a progress hint while turning on. */ });
     }, 1500);
-    return () => { active = false; window.clearInterval(timer); };
+    return () => { active = false; stopPolling(); };
   }, [busy]);
 
   const on = Boolean(status && (status.enabled || status.remembered));

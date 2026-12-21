@@ -41,8 +41,8 @@ export function StorageControl() {
   useEffect(() => { void load(); }, []);
   // Follow a running pass closely, including the daily one started by the app.
   useEffect(() => {
-    const timer = setInterval(load, running ? 700 : 15000);
-    return () => clearInterval(timer);
+    const stopPolling = setVisibleInterval(load, running ? 700 : 15000);
+    return () => stopPolling();
   }, [running]);
   useEffect(() => {
     const progress = status?.progress;

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { setVisibleInterval } from '../services/visibleInterval';
 import { Select } from './ui/Select';
 import { AppUpdates } from './AppUpdates';
 import { ResourceModeControl } from './ResourceModeControl';
@@ -190,8 +191,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
       if (live) setKeyStatuses(Object.fromEntries(draftKeys.map((key, index) => [key, keys[index]])));
     }).catch(() => { /* The badges stay as they were; calls still report limits themselves. */ });
     void refresh();
-    const timer = window.setInterval(refresh, 5000);
-    return () => { live = false; window.clearInterval(timer); };
+    const stopPolling = setVisibleInterval(refresh, 5000);
+    return () => { live = false; stopPolling(); };
     // draftKeysKey stands for draftKeys; statusTick refreshes right after a Test.
   }, [isOpen, section, draftKeysKey, statusTick]);
 

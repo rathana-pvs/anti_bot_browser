@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { setVisibleInterval } from '../../services/visibleInterval';
 import { Check, Circle, Loader2, RotateCcw, X } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import { CleanProgress, fetchPhoneClean, startPhoneClean } from '../../services/devices';
@@ -37,8 +38,8 @@ export function CleanPhoneDialog({ profile, initial, onClose, onFinished }: {
 
   useEffect(() => {
     if (!running) return;
-    const timer = window.setInterval(() => void read(), POLL_MS);
-    return () => window.clearInterval(timer);
+    const stopPolling = setVisibleInterval(() => void read(), POLL_MS);
+    return () => stopPolling();
   }, [running, read]);
 
   useEffect(() => {
