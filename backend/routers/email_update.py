@@ -108,7 +108,7 @@ async def run(request: RunRequest):
     if ready:
         for attempt in range(10):
             try:
-                queued = with_queue_claim_lock(enqueue)
+                queued = await asyncio.to_thread(with_queue_claim_lock, enqueue)
                 break
             except RuntimeError as error:
                 if str(error) != "queue_claim_in_progress" or attempt == 9:

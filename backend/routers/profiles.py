@@ -389,7 +389,7 @@ async def export_profile(profile_id: str, request: ExportRequest):
     profile_dir = _profile_dir(profile_id)
     if not account_store.exists(profile_dir):
         raise HTTPException(status_code=404, detail="Profile not found")
-    if get_container_status(profile_id) != "stopped":
+    if await run_in_threadpool(get_container_status, profile_id) != "stopped":
         raise HTTPException(status_code=409, detail="Stop the browser before exporting, so its login is saved completely.")
     try:
         # The same claim the scheduler takes, so no post or warming visit starts the browser mid-copy.
@@ -623,7 +623,7 @@ async def check_profile(profile_id: str):
     import asyncio
     for attempt in range(10):
         try:
-            execution, created = with_queue_claim_lock(enqueue)
+            execution, created = await asyncio.to_thread(with_queue_claim_lock, enqueue)
             break
         except RuntimeError as error:
             # The dispatcher holds the queue lock only briefly.

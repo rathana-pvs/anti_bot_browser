@@ -42,17 +42,17 @@ def call(fn, *args):
 
 
 @router.get('/settings')
-async def settings(profile_id: str):
+def settings(profile_id: str):
     return call(live.get_settings, profile_id)
 
 
 @router.put('/settings')
-async def save_settings(profile_id: str, payload: Settings):
+def save_settings(profile_id: str, payload: Settings):
     return call(live.save_settings, profile_id, payload.model_dump())
 
 
 @router.get('/status')
-async def status(profile_id: str):
+def status(profile_id: str):
     return call(live.get_status, profile_id)
 
 
@@ -74,7 +74,7 @@ async def stop(profile_id: str, execution_id: str | None = None):
 
 
 @router.post('/review')
-async def review(profile_id: str, payload: Review):
+def review(profile_id: str, payload: Review):
     if not payload.confirmed_ended:
         raise HTTPException(400, 'Confirm on Facebook that the previous broadcast has ended')
     return call(live.clear_review, profile_id)

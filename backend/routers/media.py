@@ -10,7 +10,7 @@ router = APIRouter(prefix="/api/media", tags=["media"])
 VIDEO_EXTS = {".mp4", ".mov", ".webm"}
 
 @router.post("/upload")
-async def upload_media(files: list[UploadFile] = File(...)):
+def upload_media(files: list[UploadFile] = File(...)):
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded")
 

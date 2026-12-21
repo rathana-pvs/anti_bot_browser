@@ -389,6 +389,17 @@ def parse_schedule_choice(schedule_window: dict, start_now: bool, now: datetime 
 
 @router.post("/batch")
 async def create_batch(payload: dict = Body(...)):
+    # Reading, planning and saving the queue block; they run off the event loop.
+    result, start_now = await asyncio.to_thread(_create_batch, payload)
+    if start_now:
+        async def _start_soon():
+            await asyncio.sleep(0.5)
+            await dispatch_pending_queue()
+        asyncio.get_running_loop().create_task(_start_soon())
+    return result
+
+
+def _create_batch(payload: dict) -> tuple[dict, bool]:
     name = payload.get("name")
     target_profiles = payload.get("target_profiles")
     schedule_window = payload.get("schedule_window") or {}
@@ -452,7 +463,7 @@ async def create_batch(payload: dict = Body(...)):
         if existing.get('request_fingerprint') != request_fingerprint:
             raise HTTPException(status_code=409, detail='This Read more preparation already belongs to a batch. Prepare a new posting job.')
         return {'success': True, 'batch_id': batch_id, 'accepted_profiles': existing['target_profiles'],
-                'skipped_profiles': [], 'total_executions': sum(len(post['executions']) for post in existing['posts']), 'batch': existing}
+                'skipped_profiles': [], 'total_executions': sum(len(post['executions']) for post in existing['posts']), 'batch': existing}, False
 
     used_preparations = {post.get('website_preparation_id') for batch in queue.get('daily_batches', []) for post in batch.get('posts', [])}
     if any(preparation_id in used_preparations for preparation_id in preparation_ids):
@@ -663,16 +674,6 @@ async def create_batch(payload: dict = Body(...)):
     if not save_posting_queue(queue):
         raise HTTPException(status_code=500, detail="Could not persist the batch")
 
-    if is_start_now:
-        async def _start_soon():
-            await asyncio.sleep(0.5)
-            await dispatch_pending_queue()
-        try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(_start_soon())
-        except RuntimeError:
-            pass
-
     return {
         "success": True,
         "batch_id": batch_id,
@@ -680,7 +681,7 @@ async def create_batch(payload: dict = Body(...)):
         "skipped_profiles": skipped_profiles,
         "total_executions": len(accepted_profiles) * len(posts),
         "batch": new_batch,
-    }
+    }, bool(is_start_now)
 
 @router.post("/batch/{batch_id}/posts")
 async def append_batch_posts(batch_id: str, payload: dict = Body(...)):
@@ -814,7 +815,7 @@ async def append_batch_posts(batch_id: str, payload: dict = Body(...)):
             "executions_added": len(appended_posts) * len(profile_order),
         }
 
-    result = with_queue_claim_lock(_append)
+    result = await asyncio.to_thread(with_queue_claim_lock, _append)
     try:
         asyncio.get_running_loop().create_task(dispatch_pending_queue())
     except RuntimeError:
@@ -848,12 +849,12 @@ def _set_paused(batch_id: str, paused: bool):
 @router.post("/batch/{batch_id}/pause")
 async def pause_batch(batch_id: str):
     """Nothing new in the batch starts until it is resumed; jobs already working finish."""
-    return _set_paused(batch_id, True)
+    return await asyncio.to_thread(_set_paused, batch_id, True)
 
 
 @router.post("/batch/{batch_id}/resume")
 async def resume_batch(batch_id: str):
-    result = _set_paused(batch_id, False)
+    result = await asyncio.to_thread(_set_paused, batch_id, False)
     _dispatch_soon()
     return result
 
@@ -909,7 +910,7 @@ async def update_batch(batch_id: str, payload: dict = Body(...)):
                    if isinstance(eid, str) and eid not in still]
         return {"success": True, **result, "started_while_editing": started, "batch": batch}
 
-    result = with_queue_claim_lock(change)
+    result = await asyncio.to_thread(with_queue_claim_lock, change)
     _dispatch_soon()
     return result
 
@@ -941,7 +942,7 @@ async def update_execution(execution_id: str, payload: dict = Body(...)):
             raise HTTPException(status_code=500, detail="Could not save the job")
         return {"success": True, "changes": labels, "execution": match["execution"]}
 
-    result = with_queue_claim_lock(change)
+    result = await asyncio.to_thread(with_queue_claim_lock, change)
     _dispatch_soon()
     return result
 
@@ -1112,7 +1113,7 @@ async def rerun_batch(batch_id: str):
                             f"{blocked} posts are active, cleaning up, or cloud-managed. "
                             f"{finished} posts are already finished.")}
 
-    result = with_queue_claim_lock(enqueue)
+    result = await asyncio.to_thread(with_queue_claim_lock, enqueue)
     if result["queued"]:
         asyncio.create_task(dispatch_pending_queue())
     return result
@@ -1120,7 +1121,7 @@ async def rerun_batch(batch_id: str):
 
 @router.post("/run-now/{execution_id}")
 async def run_execution_now(execution_id: str):
-    queue = load_posting_queue()
+    queue = await asyncio.to_thread(load_posting_queue)
     match = find_queue_execution(queue, execution_id)
     if not match:
         raise HTTPException(status_code=404, detail="Execution not found")
@@ -1174,7 +1175,7 @@ async def run_execution_now(execution_id: str):
             if not save_posting_queue(queue):
                 raise HTTPException(status_code=500, detail="Could not persist retry")
 
-        with_queue_claim_lock(enqueue_interrupted)
+        await asyncio.to_thread(with_queue_claim_lock, enqueue_interrupted)
         asyncio.create_task(dispatch_pending_queue())
         return {"success": True, "queued": True, "message": "Retry queued for this item."}
 
@@ -1241,7 +1242,7 @@ async def run_execution_now(execution_id: str):
             deferred_reason = "waiting for the phone to finish its current job"
         else:
             raise HTTPException(status_code=409, detail="The phone is running another job.")
-    elif phone and android_devices.phone_rooted(phone.get("device_serial")):
+    elif phone and await asyncio.to_thread(android_devices.phone_rooted, phone.get("device_serial")):
         if is_manual_retry:
             deferred_reason = "waiting for root to be turned off on the phone"
         else:
@@ -1278,7 +1279,7 @@ async def run_execution_now(execution_id: str):
             history = []
             target_exec["stage_history"] = history
         history.append({"stage": "pending", "timestamp": now_iso, "reason": "manual_retry"})
-        save_posting_queue(queue)
+        await asyncio.to_thread(save_posting_queue, queue)
 
     if deferred_reason:
         asyncio.create_task(dispatch_pending_queue())
@@ -1491,6 +1492,17 @@ def backfill_comment(execution_id: str, payload: dict = Body(...)):
 
 @router.post("/retry-comment/{execution_id}")
 async def retry_comment(execution_id: str):
+    # The queue read, Docker status calls and admission claim block; they run off the event loop.
+    on_phone, outcome = await asyncio.to_thread(_retry_comment_checks, execution_id)
+    if on_phone:
+        asyncio.create_task(dispatch_pending_queue())
+        return {**outcome, "message": "The first comment will be retried when the phone is free."}
+    asyncio.create_task(execute_queue_comment_retry(execution_id, outcome))
+    return {"success": True, "message": f"Started comment-only retry for execution {execution_id}"}
+
+
+def _retry_comment_checks(execution_id: str) -> tuple[bool, object]:
+    """(True, the phone's queued retry) or (False, whether a container start admission was claimed)."""
     queue = load_posting_queue()
     match = find_queue_execution(queue, execution_id)
     if not match:
@@ -1506,9 +1518,7 @@ async def retry_comment(execution_id: str):
         raise HTTPException(status_code=409, detail=f"Automation is already running for profile '{pid}'")
 
     if android_jobs.phone_of(pid):  # no container: the comment waits for the phone as a follow-up
-        result = android_jobs.request_comment_retry(execution_id)
-        asyncio.create_task(dispatch_pending_queue())
-        return {**result, "message": "The first comment will be retried when the phone is free."}
+        return True, android_jobs.request_comment_retry(execution_id)
 
     scheduler_cfg = get_scheduler_config()
     slot_check = can_acquire_scheduler_slot(queue, active_in_memory_scheduler_leases(), "publisher", pid, scheduler_cfg)
@@ -1524,6 +1534,4 @@ async def retry_comment(execution_id: str):
         if not admission["allowed"]:
             raise HTTPException(status_code=409, detail=f"Container start delayed: {admission['reason']}.")
         start_admission_claimed = True
-
-    asyncio.create_task(execute_queue_comment_retry(execution_id, start_admission_claimed))
-    return {"success": True, "message": f"Started comment-only retry for execution {execution_id}"}
+    return False, start_admission_claimed

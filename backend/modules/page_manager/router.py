@@ -280,7 +280,7 @@ async def create_on_phone(body: CreateOnPhone) -> dict:
 
     for attempt in range(10):
         try:
-            execution = with_queue_claim_lock(enqueue)
+            execution = await asyncio.to_thread(with_queue_claim_lock, enqueue)
             break
         except RuntimeError as error:
             if str(error) != "queue_claim_in_progress" or attempt == 9:

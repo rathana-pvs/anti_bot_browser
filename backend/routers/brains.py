@@ -49,7 +49,7 @@ def rollback_brain(brain_id: str):
         raise HTTPException(status_code=400, detail=str(err))
 
 @router.post("/upload")
-async def upload_brain(
+def upload_brain(
     package: UploadFile = File(...),
     activate: str = Form("false"),
 ):
