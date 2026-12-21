@@ -1,3 +1,33 @@
+# Version 3.3.0
+
+- **Your data now lives in one database.** Settings, accounts, phones,
+  proxies, the posting queue and the Phone Manager and Page Manager libraries
+  move into `data/app.sqlite3` on first start. Nothing is lost: the move was
+  rehearsed on a real setup (106 accounts, 8,843 queue items, 90 proxies,
+  phones, backups and Pages) and reads back the same data. Settings files stay
+  readable by older versions, so going back keeps the same PC identity.
+- **Much faster while posting and setting up.** The app no longer re-reads
+  the whole posting history every few seconds. Opening pages, switching tabs
+  and clicking stay responsive while posts and phone setups run; the
+  backend's idle CPU drops from about one full core to about a quarter.
+- **Screens update by themselves.** Queue, accounts, mini status, Phone
+  Manager and Pages refresh when something changes instead of polling, and
+  polls pause while the window is hidden.
+- **Phone Manager library:** a folder sidebar, library slots, ZIP export of
+  selected accounts, and a row number (1, 2, 3, …) on each account.
+- **Page info** finishes at once when every field is already filled, without
+  opening the phone, and handles Facebook's new Page edit screens.
+- **Replace with Available** moves the accounts on the selected proxies to
+  other pool proxies with room, from any source. The old proxies stay in the
+  pool, empty.
+- **Phone Create Page and the feed** work with Facebook's video-first layout,
+  the new Page creation screens (always a Creator Page, never professional
+  mode), a tab bar under the logo, and pop-ups that open over the feed. An
+  account already acting as a Page is skipped, not failed.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.2.2
 
 - **Devices shows each phone user's real proxy.** After setup or **Verify
