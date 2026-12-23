@@ -29,7 +29,7 @@ from backend.services.adb_client import AdbError
 
 from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME, PhoneError
 from phone.flows import AccountBlocked, Flows, StepFailed
-from phone.screen import Line, Point, feed_bar, feed_title, match, page_header, same_screen, squash, texts
+from phone.screen import Line, Point, feed_bar, feed_title, match, menu_before_logo, page_header, same_screen, squash, texts
 
 MENU_BUTTON_X = 69          # 1080-wide px: ☰, at the height of the "facebook" logo
 LOGO_AFTER_MENU_X = 250     # 1080-wide px: the logo's centre lies right of this when a ☰ sits before it
@@ -289,7 +289,7 @@ class PageCreator:
     def menu_button(self, logo: Point, lines: list[Line] = ()) -> tuple[Point, str] | None:
         """The ☰ left of the "facebook" logo, or the last tab of a tab bar at the bottom or just under the logo."""
         dev = self.dev
-        if logo[0] > dev.pt(LOGO_AFTER_MENU_X, 0)[0] or feed_title(lines):
+        if logo[0] > dev.pt(LOGO_AFTER_MENU_X, 0)[0] or feed_title(lines) or menu_before_logo(lines):
             return (dev.pt(MENU_BUTTON_X, 0)[0], logo[1]), "top"
         home = dev.find_icon("home_tab")
         if home and home[1] > dev.height / 2:

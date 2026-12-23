@@ -64,9 +64,32 @@ def feed_title(lines: list[Line]) -> Point | None:
     return None
 
 
+# The lowercase logo, alone or with the ☰ before it read into the same line. Some OCR models (PP-OCRv6)
+# read the ☰ as "≡" or "三": one character that is no ASCII letter or digit, then the logo. "Keep Facebook
+# open." or a post that names Facebook is never taken for it.
+LOGO = "facebook"
+MENU_BEFORE_LOGO = re.compile(r"[^A-Za-z0-9\s]\s?facebook")
+
+
+def _logo(lines: list[Line]) -> Line | None:
+    for line in lines:
+        text = line.text.strip()
+        if text == LOGO or MENU_BEFORE_LOGO.fullmatch(text):
+            return line
+    return None
+
+
 def feed_bar(lines: list[Line]) -> Point | None:
     """The posts feed's top bar: the "facebook" logo or the "Feed" title."""
-    return match(lines, "facebook", exact=True) or feed_title(lines)
+    logo = _logo(lines)
+    return logo.point if logo else feed_title(lines)
+
+
+def menu_before_logo(lines: list[Line]) -> bool:
+    """The ☰ was read into the logo's line, so it sits left of the logo. That line's centre then lies
+    left of the logo's own, so its position alone cannot tell."""
+    logo = _logo(lines)
+    return bool(logo and logo.text.strip() != LOGO)
 
 
 def same_screen(before: list[Line], after: list[Line], tolerance: float = 15.0) -> bool:

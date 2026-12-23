@@ -78,6 +78,13 @@ def test_the_menu_button_is_the_top_left_icon_when_it_sits_before_the_logo():
     assert place == "top" and point == (69, 163.0)
 
 
+def test_a_menu_read_into_the_logo_line_is_the_top_left_icon_though_the_line_centre_is_further_left():
+    from phone.screen import Line
+    logo = (249.0, 163.0)  # "≡ facebook": the line spans the ☰ too, so its centre sits left of the logo's
+    point, place = menu_updater(MenuDevice(home=None)).menu_button(logo, [Line("≡ facebook", logo)])
+    assert place == "top" and point == (69, 163.0)
+
+
 def test_the_menu_button_is_the_last_bottom_tab_when_the_logo_starts_at_the_edge():
     point, place = menu_updater(MenuDevice(home=(90.0, 2075.0))).menu_button((210.0, 163.0))
     assert place == "bottom tab" and point == (989, 2075.0)
