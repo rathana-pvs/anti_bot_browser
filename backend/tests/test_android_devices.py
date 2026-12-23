@@ -356,6 +356,52 @@ def test_setup_skip_never_changes_owner_or_another_users_screen():
     client.shell.assert_not_called()
 
 
+@pytest.mark.parametrize("foreground", [False, True])
+def test_lineage_setup_routes_home_to_quickstep_for_the_secondary_user(foreground):
+    client = Mock(spec=adb_client.AdbClient)
+    client.setting.return_value = "1"
+    client.current_user.return_value = 11 if foreground else 0
+    wizard = "org.lineageos.setupwizard"
+    client.focused_window.return_value = f"{wizard}/.WelcomeActivity"
+    client.package_installed.return_value = True
+    launcher = "com.android.launcher3/.uioverrides.QuickstepLauncher"
+    home = ("-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+    resolve = ("PIXEL", "cmd", "package", "resolve-activity", "--components", "--query-flags", "786432",
+               "--user", "11", *home)
+    client.shell.side_effect = [f"{wizard}/.SetupWizardActivity\n", f"{launcher}\n", "", f"{launcher}\n", ""]
+
+    android_devices.complete_android_user_setup(client, "PIXEL", 11, prepare_lineage_home=not foreground)
+
+    expected = [call(*resolve), call(*resolve, "-n", launcher),
+                call("PIXEL", "pm", "disable-user", "--user", "11", wizard), call(*resolve)]
+    if foreground:
+        expected.append(call("PIXEL", "am", "start", "--user", "11", *home, "-n", launcher))
+    else:
+        client.focused_window.assert_not_called()
+    assert client.shell.call_args_list == expected
+    client.switch_user.assert_not_called()
+
+
+@pytest.mark.parametrize("launcher_available", [False, True])
+def test_lineage_setup_keeps_the_wizard_when_quickstep_cannot_take_over(launcher_available):
+    client = Mock(spec=adb_client.AdbClient)
+    client.setting.return_value = "1"
+    client.current_user.return_value = 0
+    client.package_installed.return_value = True
+    wizard = "org.lineageos.setupwizard"
+    launcher = "com.android.launcher3/.uioverrides.QuickstepLauncher"
+    client.shell.side_effect = [f"{wizard}/.SetupWizardActivity",
+                                launcher if launcher_available else "No activity found",
+                                "", "No activity found", ""]
+
+    with pytest.raises(AdbError, match="Quickstep"):
+        android_devices.complete_android_user_setup(client, "PIXEL", 11, prepare_lineage_home=True)
+
+    package_changes = [command for command in client.shell.call_args_list if command.args[1] == "pm"]
+    assert package_changes == ([call("PIXEL", "pm", "disable-user", "--user", "11", wizard),
+                                call("PIXEL", "pm", "enable", "--user", "11", wizard)] if launcher_available else [])
+
+
 def test_list_devices_reports_missing_adb(phone, monkeypatch):
     class Missing(FakeAdb):
         def devices(self):

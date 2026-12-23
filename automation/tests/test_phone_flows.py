@@ -166,6 +166,18 @@ class ScreenTests(unittest.TestCase):
     def test_logged_out(self):
         self.assertTrue(screen.logged_out(lines(("Log in", 900), ("Create new account", 1100))))
 
+    def test_confirm_human_is_a_checkpoint(self):
+        shown = lines(("facebook", 60), ("Carl Kendrick, confirm you\u2019re human to use your profile", 500),
+                      ("Continue", 700))
+        self.assertTrue(screen.checkpoint(shown))
+
+    def test_confirm_human_stops_the_feed_step_as_blocked(self):
+        device = FakeDevice([lines(("facebook", 60), ("Carl Kendrick, confirm you're human to use your profile", 500),
+                                   ("Continue", 700))])
+        with self.assertRaises(AccountBlocked):
+            run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertNotIn(("key", flows_module.KEY_BACK), device.actions)
+
 
 TOOLBAR = os.path.join(os.path.dirname(__file__), "fixtures", "reel_editor_toolbar.png")
 
@@ -201,6 +213,13 @@ class ActionButtonTests(unittest.TestCase):
     def test_icons_read_as_stray_letters_do_not_spoil_the_label(self):
         found = toolbar("Next") + [Line("e", (545.0, 1156.0))]  # the arrow, read as a letter
         self.assertEqual(screen.action_button(found, toolbar_image()).label, "Next")
+
+    def test_a_tool_label_beside_the_button_is_not_part_of_its_label(self):
+        # Seen on a phone: the editor's new Captions tool, read with the button as "Captions Next".
+        for found in (toolbar("Captions Next"), toolbar("Next") + [Line("Captions", (530.0, 1190.0))]):
+            with self.subTest(found=found[-1].text):
+                button = screen.action_button(found, toolbar_image())
+                self.assertEqual((button.label, button.kind), ("Next", "forward"))
 
     def test_a_wide_blue_bar_is_seen_whole_and_its_label_read(self):
         import cv2

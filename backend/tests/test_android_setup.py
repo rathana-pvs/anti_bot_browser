@@ -48,7 +48,7 @@ class FakeAgent:
         if method == "try_config":
             if key(arg) in self.reachable:
                 self.proxy, self.active = arg, f"{arg['host']}:{arg['port']}"
-                return {"ok": True, "applied": True}
+                return {"ok": True, "applied": True, "exit": {"ip": arg["host"], "location": "US"}}
             return {"ok": True, "applied": False, "reverted": True}
         if method == "check" and not self.proxy and not phone.vpn_running(user_id):
             # No proxy and no VPN: the phone's own internet, unless the kill switch blocks it.
@@ -597,7 +597,8 @@ def test_replacing_a_placeholder_proxy_tries_it_on_the_phone_and_drops_the_place
     (tmp_path / "pool.json").write_text(json.dumps(pool))
     taken.agents[11].reachable.add(("72.1.183.109", 1080, "u2", "pw"))
     result = android_ownership.replace_proxy("profile_020", "ny")
-    assert result["status"] == "verified" and taken.agents[11].proxy["host"] == "72.1.183.109"
+    # It returns once traffic got through; the full check is left to Verify and to opening the account.
+    assert result["status"] == "tunnel_on" and result["exit_ip"] and taken.agents[11].proxy["host"] == "72.1.183.109"
     assert [p["id"] for p in json.loads((tmp_path / "pool.json").read_text())] == ["ny"]
 
 
@@ -627,7 +628,8 @@ def test_a_proxy_that_stopped_working_can_be_swapped_during_setup_on_a_new_phone
     (tmp_path / "pool.json").write_text(json.dumps(pool))
     phone.agents[11].reachable.add(("72.1.183.109", 1080, "u2", "pw"))
 
-    assert android_ownership.replace_proxy("profile_020", "ny")["status"] == "verified"
+    assert android_ownership.replace_proxy("profile_020", "ny")["status"] == "tunnel_on"
+    assert android_network.verify("profile_020")["status"] == "verified"
     saved = {p["id"]: p for p in json.loads((tmp_path / "pool.json").read_text())}
     assert saved["ny"]["profile_id"] == "profile_020"
     assert saved["la"]["profile_id"] is None and saved["la"]["assigned"] is False  # One account, one proxy.

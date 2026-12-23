@@ -75,6 +75,14 @@ def test_a_checkpoint_needs_attention_until_a_later_success():
     assert compute(config(), posts(12) + [checkpoint, entry(1)], NOW)["stage"] == "ready"
 
 
+def test_a_checkpoint_on_a_held_account_shows_attention_and_keeps_the_hold():
+    held = config(on_hold={"since": NOW.isoformat(), "note": "Facebook stopped this account on the phone"})
+    health = compute(held, posts(12) + [entry(5, status="skipped_auth_required")], NOW)
+    assert health["stage"] == "attention"
+    assert health["held_since"] == NOW.isoformat() and "on hold" not in health["reason"]
+    assert compute(held, posts(12), NOW)["stage"] == "on_hold"
+
+
 def test_routine_failures_do_not_mark_the_account_as_needing_attention():
     failures = [entry(3, "failed_before_publish"), entry(2, "skipped_session_unverified"), entry(1, "failed_before_publish")]
     assert compute(config(), posts(12) + failures, NOW)["stage"] == "ready"

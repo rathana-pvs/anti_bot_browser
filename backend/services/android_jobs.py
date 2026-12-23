@@ -24,7 +24,7 @@ from backend.config import AUTOMATION_PYTHON, AUTOMATION_RUNNER, PROFILES_DIR, R
 from backend.services import account_hold, android_devices, android_live, android_network
 from backend.services.adb_client import AdbError
 from backend.services.android_devices import ANDROID_RUNTIME, read_profile_runtime
-from backend.services.queue_safety import apply_warming_result
+from backend.services.queue_safety import PHONE_CHECKPOINT_ERROR as PHONE_BLOCKED_ERROR, apply_warming_result
 from backend.services.queue_scheduler import release_execution_lease
 from backend.services.queue_service import (execution_logs, find_queue_execution, load_posting_queue,
                                             load_queue_for, load_recent_queue,
@@ -157,14 +157,24 @@ def _update(execution_id: str, lease_id: str | None, change) -> dict | None:
     return match["execution"]
 
 
-def _put_on_hold(profile_id: str, note: str) -> None:
+PHONE_BLOCKED_NOTE = "Facebook logged out or stopped this account on the phone"
+
+
+def put_on_hold(profile_id: str, note: str) -> None:
     profile_dir = PROFILES_DIR / profile_id
     try:
         config = account_store.read(profile_dir)
     except (OSError, ValueError):
         return
+    if account_hold.on_hold(config):  # an existing hold keeps its own note and start
+        return
     account_hold.hold(config, note, datetime.now(timezone.utc))
     account_store.write(profile_dir, config)
+
+
+def _blocked_error(result: dict) -> str:
+    reason = result.get("reason")
+    return f"{PHONE_BLOCKED_ERROR}: {reason}"[:400] if reason else PHONE_BLOCKED_ERROR
 
 
 async def _run_runner(args: list[str], record: dict, on_event, hold: tuple[str, str] | None = None) -> dict:
@@ -286,9 +296,13 @@ async def execute_queue_phone(claim_res: dict) -> dict:
             return finish("published", None, published_at=now_iso(), stage="published",
                           publish_tapped_at=tapped_at[0] if tapped_at else None, **comment, **common)
         if outcome == "blocked":
-            record["status"] = "needs_review"
-            _put_on_hold(profile_id, "Facebook logged out or stopped this account on the phone")
-            return finish("needs_review", result.get("reason"), **common)
+            # Attention and on hold. A post whose publish tap happened stays for review, never skipped.
+            put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
+            if tapped_at:
+                record["status"] = "needs_review"
+                return finish("needs_review", result.get("reason"), **common)
+            record["status"] = "skipped_auth_required"
+            return finish("skipped_auth_required", _blocked_error(result), **common)
         if outcome == "uncertain" or tapped_at:
             record["status"] = "uncertain"
             return finish("uncertain", result.get("reason") or "The phone job stopped after the publish tap",
@@ -323,7 +337,9 @@ async def execute_queue_warming(claim_res: dict) -> dict:
     fill_page = options["page_info"]
     add_email = options["add_email"] and not fill_page
     create_page = options["create_page"] and not fill_page and not add_email
-    task = "page_info" if fill_page else "email" if add_email else "page_create" if create_page else "warming"
+    switch_page = options["switch_page"] and not fill_page and not add_email and not create_page
+    task = ("page_info" if fill_page else "email" if add_email else "page_create" if create_page
+            else "page_switch" if switch_page else "warming")
     # Create Page is not idempotent: once its runner started, a run with no result may have made the Page.
     runner = {"started": False}
 
@@ -402,6 +418,8 @@ async def execute_queue_warming(claim_res: dict) -> dict:
                 return finish("failed_before_publish", str(missing))
             args = ["--serial", serial, "--user", str(user_id), "--task", "create_page", "--plan", str(run_file),
                     "--evidence-dir", str(evidence)]
+        elif switch_page:
+            args = ["--serial", serial, "--user", str(user_id), "--task", "switch_page", "--evidence-dir", str(evidence)]
         else:
             args = ["--serial", serial, "--user", str(user_id), "--task", "warming", "--profile", profile_id,
                     "--warming-options", json.dumps(options), "--evidence-dir", str(evidence)]
@@ -413,14 +431,25 @@ async def execute_queue_warming(claim_res: dict) -> dict:
         outcome = result.get("status")
         if outcome == "completed":
             record["status"] = "completed"
+            if switch_page:
+                # "already_page" (nothing tapped) or "switched", and the Page it ended on.
+                common.update(page_switch=result.get("page"), page_name=result.get("page_name"))
             return finish("completed", None, result, **common)
         if outcome == "blocked":
-            record["status"] = "needs_review"
-            _put_on_hold(profile_id, "Facebook logged out or stopped this account on the phone")
-            return finish("needs_review", result.get("reason"), result if create_page else None, **common)
+            # Attention and on hold. A Create Page run that may have tapped Create stays for review.
+            put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
+            if create_page and result.get("create_tapped"):
+                record["status"] = "needs_review"
+                return finish("needs_review", result.get("reason"), result, **common)
+            record["status"] = "skipped_auth_required"
+            return finish("skipped_auth_required", _blocked_error(result), result if create_page else None, **common)
         if create_page and outcome == "uncertain":
             record["status"] = "uncertain"
             return finish("uncertain", result.get("reason"), result, **common)
+        if switch_page and outcome == "skipped":
+            # The switcher listed no Page: a retry would not help.
+            record["status"] = "skipped"
+            return finish("skipped_unsupported", result.get("reason"), result, **common)
         if create_page and outcome == "skipped":
             # The account already acts as a Page on the phone: nothing was made and a retry would not help.
             record["status"] = "skipped"
@@ -594,7 +623,7 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
         await lifecycle.release(profile_id, token, _never_stop)
     comment = result.get("comment")
     if result.get("account_blocked"):
-        _put_on_hold(profile_id, "Facebook logged out or stopped this account on the phone")
+        put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
     status = {"posted": "submitted_verified", "uncertain": "submitted_unverified", "skipped": "failed_input_not_found",
               "not_started": COMMENT_PENDING}.get(comment)
     if status is None:  # no result line: the runner died; after the send tap it may have gone out

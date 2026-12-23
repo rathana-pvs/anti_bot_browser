@@ -9,7 +9,7 @@ const { outputText } = ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
 } });
 
-function mount(autoStart) {
+function mount(autoStart, onScreen = false) {
   const effects = [], timers = new Map(), sockets = [], states = [], decoders = [];
   let timerId = 0;
   const react = {
@@ -43,13 +43,68 @@ function mount(autoStart) {
     EncodedVideoChunk: class {},
     WebSocket: class { static OPEN = 1; readyState = 1; constructor() { sockets.push(this); } close() { this.closed = true; } send() {} },
   });
-  exports.PhoneLiveView({ runtime: { device_serial: 'PHONE', android_user_id: 0 }, autoStart });
+  exports.PhoneLiveView({ runtime: { device_serial: 'PHONE', android_user_id: 0 }, autoStart, onScreen });
   return { effects, timers, sockets, states, decoders, flush() {
     const pending = [...timers.values()];
     timers.clear();
     pending.forEach(fn => fn());
   } };
 }
+
+test('temporary disconnects retry three times, then keep a visible error', () => {
+  const view = mount(true, true);
+  view.effects.forEach(setup => setup());
+  view.flush();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    view.sockets.at(-1).onclose({ code: 1006, reason: '' });
+    assert.match(view.states.at(-1).message, new RegExp(`Retrying.*${attempt}/3`));
+    view.flush();
+    assert.equal(view.sockets.length, attempt + 1);
+  }
+  view.sockets.at(-1).onclose({ code: 1011, reason: 'service restarted' });
+  assert.match(view.states.findLast(state => state?.kind === 'error').message, /1011: service restarted/);
+  assert.equal(view.timers.size, 0);
+});
+
+test('automatic reconnect does not start for an account that is not on screen', () => {
+  const view = mount(true, false);
+  view.effects.forEach(setup => setup());
+  view.flush();
+  view.sockets[0].onclose({ code: 1006, reason: '' });
+  view.flush();
+  assert.equal(view.sockets.length, 1);
+});
+
+test('closing the viewer cancels a scheduled reconnect', () => {
+  const view = mount(true, true);
+  const cleanup = view.effects.map(setup => setup());
+  view.flush();
+  view.sockets[0].onerror();
+  cleanup.forEach(fn => fn?.());
+  view.flush();
+  assert.equal(view.sockets.length, 1);
+});
+
+test('backend errors are shown without automatic reconnect', async () => {
+  const view = mount(true, true);
+  view.effects.forEach(setup => setup());
+  view.flush();
+  view.sockets[0].onmessage({ data: JSON.stringify({ type: 'error', message: 'ADB is running as root' }) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.states.findLast(state => state?.kind === 'error').message, 'ADB is running as root');
+  view.flush();
+  assert.equal(view.sockets.length, 1);
+});
+
+test('policy closes preserve the close code and reason without retrying', () => {
+  const view = mount(true, true);
+  view.effects.forEach(setup => setup());
+  view.flush();
+  view.sockets[0].onclose({ code: 1008, reason: 'Invalid session' });
+  assert.match(view.states.findLast(state => state?.kind === 'error').message, /1008: Invalid session/);
+  view.flush();
+  assert.equal(view.sockets.length, 1);
+});
 
 test('StrictMode effect replay opens one phone connection and cleans it up', () => {
   const view = mount(true);

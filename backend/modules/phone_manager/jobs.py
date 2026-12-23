@@ -583,6 +583,22 @@ def _file_snapshot(job: dict[str, Any]) -> tuple[str | None, str | None]:
         return None, f"The previous data could not be filed; it stays in {staging}: {exc}"
 
 
+def _drop_empty_snapshot(snapshot_id: str | None) -> str | None:
+    """After a restore that worked: a "Before restore" backup with no Facebook login holds no account
+    to come back to, so it is deleted instead of sitting in the Library as an unidentified backup.
+    Returns the id still kept, if any. Never raises: the restore itself succeeded."""
+    if not snapshot_id:
+        return None
+    try:
+        backup = library.get(snapshot_id)
+        if not backup or backup.get("identity_uid") or identities.archive_has_login(library.archive_path(backup)):
+            return snapshot_id
+        return None if snapshot_id in library.delete_backups([snapshot_id])["deleted"] else snapshot_id
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Phone Manager] Kept the empty before-restore backup {snapshot_id}: {exc}")
+        return snapshot_id
+
+
 def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
     job_id, target = job["id"], job["target"]
     phone, holder = target["phone"], _holder(job_id, RESTORE)
@@ -631,6 +647,7 @@ def _settle_restore(job: dict[str, Any]) -> dict[str, Any] | None:
         created, create_error = _create_restored_account(target, written, detached)
         # The replaced account stays only as its "Before restore" backup: no account is kept on hold.
         removed = detached and android_devices.remove_detached_account(target["detach_profile_id"])
+        snapshot_id = _drop_empty_snapshot(snapshot_id)
         library.record_restore({
             "job_id": job_id, "phone": phone, "user_id": target["user_id"], "user_serial": restored.get("user_serial"),
             "source": target["source"], "backup_id": target["backup_id"], "backup_filename": target.get("backup_filename"),

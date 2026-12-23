@@ -150,10 +150,10 @@ def _account(config: dict, devices: dict, health: dict) -> dict[str, Any]:
     stage = (health.get(config["id"]) or {}).get("stage")
     if detached:
         state = None
+    elif stage == "attention":
+        state = "attention"  # a checkpoint shows even while held; hold_note still says it is held
     elif hold and hold.get("since"):
         state = "held"
-    elif stage == "attention":
-        state = "attention"
     else:
         state = "live"
     reading = facebook_page.load(config["id"])

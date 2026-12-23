@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from backend.core import module_registry
 from backend.core.jobs import maintenance_jobs
 from backend.core.resources import phone_reservations
-from backend.modules.phone_manager import hybrid_library, jobs, library
+from backend.modules.phone_manager import hybrid_library, identities, jobs, library
 from backend.modules.phone_manager import module as phone_manager_module  # noqa: F401 (registers it)
 from backend.modules.phone_manager.operations import restore as restore_op
 from backend.services import account_hold, android_devices, android_ownership
@@ -29,7 +29,9 @@ from backend.tests.test_phone_manager_capture import USB, FakePhone, as_the_phon
 
 PACKAGE = restore_op.PACKAGE
 CONTEXT = "u:object_r:app_data_file:s0:c512,c768"
-OLD = {"databases/old_db": b"old account", "shared_prefs/old.xml": b"<old/>"}
+# The user's previous data: a logged-in account, so its "Before restore" backup is kept.
+OLD = {"databases/old_db": b"old account", "shared_prefs/old.xml": b"<old/>",
+       "shared_prefs/authentication.xml": b'<map><string name="uid">61500000099</string></map>'}
 NEW = {"databases/new_db": b"new account", "shared_prefs/new.xml": b"<new/>", "files/f/x.bin": b"\x00\x01"}
 
 
@@ -750,3 +752,36 @@ def test_the_worker_says_when_the_archive_itself_is_invalid(tmp_path):
     result = restore_op.read_result(out)
     assert result["archive_invalid"] is True and result["data_changed"] is False
     assert phone.fs[11] == OLD
+
+
+# A user with Facebook installed but nobody logged in: what a cleared or logged-out user leaves.
+EMPTY_SNAPSHOT = hybrid_archive({"shared_prefs/lacrima.xml": b"<map/>"})
+
+
+def test_a_worked_restore_drops_a_before_restore_backup_with_no_login(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, ALICE_FILES)
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(
+        result=RESTORED, snapshot=EMPTY_SNAPSHOT, wait_for_snapshot=True)))
+    done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
+    assert done["state"] == "succeeded" and done["result"]["snapshot_backup_id"] is None
+    assert not [item for item in library.listing() if item["kind"] == library.KIND_BEFORE_RESTORE]
+    assert library.restores_for_phone(USB)[0]["snapshot_backup_id"] is None
+
+
+def test_an_interrupted_restore_keeps_even_an_empty_before_restore_backup(phone, tmp_path, monkeypatch):
+    backup = own_backup(tmp_path, ALICE_FILES, profile_id="acct11")
+    monkeypatch.setattr(jobs, "_spawn", fake_worker(restore_worker(
+        snapshot=EMPTY_SNAPSHOT, state={"stage": "restoring", "data_changed": True}, die=True)))
+    done = wait_finished(jobs.start_restore(USB, 11, "phone_manager", backup["id"], client=phone)["id"])
+    assert done["state"] == "interrupted"
+    kept = library.get(done["result"]["snapshot_backup_id"])
+    assert kept["kind"] == library.KIND_BEFORE_RESTORE
+
+
+def test_an_unreadable_archive_never_counts_as_holding_no_login(tmp_path):
+    broken = tmp_path / "broken.tar.gz"
+    broken.write_bytes(b"not a gzip file")
+    assert identities.archive_has_login(broken)
+    empty = tmp_path / "empty.tar.gz"
+    empty.write_bytes(EMPTY_SNAPSHOT)
+    assert not identities.archive_has_login(empty)

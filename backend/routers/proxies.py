@@ -19,7 +19,7 @@ from backend.services.proxy_service import (
     limit_of,
     set_account_limit,
 )
-from backend.services import central_server, proxy_check, proxy_sources, webshare_service
+from backend.services import central_server, proxy_check, proxy_sources, proxy_usage, webshare_service
 
 router = APIRouter(prefix="/api/proxies", tags=["proxies"])
 
@@ -207,11 +207,34 @@ def create_proxy_source(request: SourceRequest):
 @router.put("/sources/{source_id}")
 def update_proxy_source(source_id: str, request: SourceRequest):
     try:
-        return proxy_sources.update(source_id, _source_changes(request))
+        updated = proxy_sources.update(source_id, _source_changes(request))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    proxy_usage.forget(source_id)
+    return updated
+
+
+@router.get("/sources/{source_id}/usage")
+def proxy_source_usage(source_id: str, refresh: bool = False):
+    """Bandwidth this billing period for a Webshare source, against its plan's limit. Refresh also
+    reads new per-proxy activity in the background."""
+    try:
+        usage = proxy_usage.source_usage(source_id, refresh=refresh)
+    except webshare_service.WebshareError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if refresh:
+        proxy_usage.sync_soon()
+    return usage
+
+
+@router.get("/usage")
+def proxies_usage(days: int = 7):
+    """Bandwidth per proxy IP over the last `days` days, summed from Webshare's activity."""
+    if days not in (1, 7, 30, 90):
+        raise HTTPException(status_code=422, detail="Choose 1, 7, 30 or 90 days.")
+    return proxy_usage.proxy_usage(days)
 
 
 @router.delete("/sources/{source_id}")

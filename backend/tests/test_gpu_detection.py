@@ -63,3 +63,27 @@ class GpuDetectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IntelGpuLoadTests(unittest.TestCase):
+    def setUp(self):
+        from backend.services import docker_service
+
+        self.load = docker_service.intel_gpu_load_percent
+
+    def test_awake_at_lowest_clock_reads_as_light_load(self):
+        # Awake 90% of the time but clocked at 350 of 1450 MHz.
+        self.assertEqual(self.load(2000, 200, 350, 1450), 22.0)
+
+    def test_awake_at_full_clock_reads_as_full_load(self):
+        self.assertEqual(self.load(2000, 0, 1450, 1450), 100.0)
+
+    def test_idle_gpu_reads_zero(self):
+        self.assertEqual(self.load(2000, 2000, 350, 1450), 0.0)
+
+    def test_falls_back_to_awake_share_without_clock_data(self):
+        self.assertEqual(self.load(2000, 1000, None, None), 50.0)
+
+    def test_ignores_counter_glitches(self):
+        self.assertEqual(self.load(0, 0, 350, 1450), 0.0)
+        self.assertEqual(self.load(2000, 2500, 350, 1450), 0.0)

@@ -347,12 +347,12 @@ def _rotate_known_good_backup(path: Path, backup: Path) -> bool:
         return False
 
 
-def save_posting_queue(data: dict) -> bool:
+def save_posting_queue(data: dict, *, confirmed_removals=frozenset()) -> bool:
     global _last_written_signature
     with _QUEUE_IO_LOCK:
         try:
             if database := database_for("queue", QUEUE_FILE):
-                sql_queue.save(database, data)
+                sql_queue.save(database, data, confirmed_removals=confirmed_removals)
                 return True
             # Keep the last known-good generation. A corrupt primary is never
             # promoted over an existing valid backup.

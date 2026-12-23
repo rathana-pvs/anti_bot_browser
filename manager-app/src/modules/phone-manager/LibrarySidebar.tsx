@@ -18,7 +18,7 @@ export type LibraryPlace = typeof LIBRARY_PLACES[number]['value'];
 export type LibraryFolder = 'all' | 'other' | `f:${string}`;
 export type LibraryStatuses = { attention: boolean; pages: boolean; unidentified: boolean };
 /** Per folder: accounts in scope, those needing attention, those admin of a Page, those matching the
- * ticked account statuses (any of them), and unidentified backups. */
+ * ticked account statuses (any of them; plain accounts when none is ticked), and unidentified backups. */
 export type LibraryFolderCounts = { accounts: number; attention: number; pages: number; matched: number; unidentified: number };
 
 const placeOptions = [...LIBRARY_PLACES];
@@ -52,7 +52,8 @@ export function LibrarySidebar({
   const matched = folderCounts?.matched ?? 0;
   const unidentified = folderCounts?.unidentified ?? 0;
   const accountStatus = statuses.attention || statuses.pages;
-  const accountCount = accountStatus ? matched : accounts;
+  // With no box ticked the list holds plain accounts only, so the count is always what it shows.
+  const accountCount = matched;
   const scopeHint = LIBRARY_PLACES.find(item => item.value === place)?.hint;
   const canFilterFolders = folders.length > folderFilterFrom;
   const needle = canFilterFolders ? folderFilter.trim().toLocaleLowerCase() : '';
@@ -61,12 +62,12 @@ export function LibrarySidebar({
   const backupLabel = `${unidentified.toLocaleString()} backup${unidentified === 1 ? '' : 's'}`;
   const summary = statuses.unidentified
     ? accountStatus ? `${accountLabel} · ${backupLabel}` : backupLabel
-    : accountStatus ? `${matched.toLocaleString()} of ${accounts.toLocaleString()}` : accountLabel;
+    : matched < accounts ? `${matched.toLocaleString()} of ${accounts.toLocaleString()}` : accountLabel;
 
   function countOf(key: LibraryFolder) {
     const current = counts.get(key);
     if (!current) return 0;
-    if (!statuses.unidentified) return accountStatus ? current.matched : current.accounts;
+    if (!statuses.unidentified) return current.matched;
     return current.unidentified + (accountStatus ? current.matched : 0);
   }
 

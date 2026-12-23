@@ -17,6 +17,8 @@ export interface WarmingOptions {
   add_email?: boolean;
   /** Create Page: make a new Facebook Page on a phone account and switch into it, not a warm-up. */
   create_page?: boolean;
+  /** Switch to Page: a phone account on the person's profile switches into its first Page, not a warm-up. */
+  switch_page?: boolean;
 }
 
 export interface AutomationLog {

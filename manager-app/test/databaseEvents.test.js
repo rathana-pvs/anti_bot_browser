@@ -71,3 +71,29 @@ test('stays on fallback polling while a watched domain is not in the database', 
     watch.close();
   }
 });
+
+test('panels share one stream, so they do not use up the connections other requests need', async () => {
+  const stream = fakeStream();
+  const reloads = { queue: 0, accounts: 0, late: 0 };
+  const queue = watchDatabase(['queue'], ['queue'], async () => { reloads.queue += 1; });
+  const accounts = watchDatabase(['accounts'], ['accounts'], async () => { reloads.accounts += 1; });
+  let late;
+  try {
+    await settle();
+    assert.equal(stream.requests.length, 1);
+    stream.send({ sequence: 1, sync: true, domains: ['accounts', 'queue'] });
+    await settle();
+    assert.deepEqual([queue.live(), accounts.live()], [true, true]);
+    late = watchDatabase(['queue'], ['queue'], async () => { reloads.late += 1; });
+    await settle();
+    assert.equal(stream.requests.length, 1, 'a panel opened later joins the open stream');
+    assert.equal(late.live(), true);
+    stream.send({ sequence: 2, topics: ['accounts'] });
+    await settle();
+    assert.deepEqual(reloads, { queue: 1, accounts: 2, late: 1 });
+  } finally {
+    queue.close();
+    accounts.close();
+    late?.close();
+  }
+});

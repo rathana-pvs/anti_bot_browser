@@ -580,6 +580,8 @@ class Flows:
                 self.log(event="unknown screen", action="back", detail=str(unknown)[:200])
                 await dev.key(KEY_BACK)
                 continue
+            # A checkpoint shows the "facebook" logo too, so it is told apart before Back is tried.
+            self.check_account(lines)
             discard = screen.discard_button(lines)
             if discard:
                 self.log(event="leftover", action="discard")
@@ -617,6 +619,7 @@ class Flows:
         lines = await dev.read()  # the last pass may have just reached the top
         if screen.feed_bar(lines) and match(lines, FEED_PROMPT):
             return
+        self.check_account(lines)
         dev.snapshot(f"fail_feed_{int(time.time())}")
         raise StepFailed(f"open facebook: could not reach the feed; screen shows {texts(lines)}")
 

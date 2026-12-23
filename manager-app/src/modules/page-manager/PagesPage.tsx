@@ -23,6 +23,8 @@ import { Spinner } from '../../components/ui/Spinner';
 import { useAppDialog } from '../../components/ui/AppDialogProvider';
 import { cn } from '../../components/ui/cn';
 import { pickFolder } from '../../services/pageInfo';
+import { cachedDevices, fetchDevices } from '../../services/devices';
+import type { AndroidDevice } from '../../types/device';
 
 const STATE: Record<AdminState, { label: string; variant: 'success' | 'warning' | 'danger' | 'info' | 'neutral'; hint: string }> = {
   live: { label: 'Live', variant: 'success', hint: 'An active account is this identity.' },
@@ -714,42 +716,89 @@ function RestoreStatus({ admin }: { admin: PageAdmin }) {
     {restore.state === 'failed' ? 'Restore failed' : 'Restore needs a look'}{restore.message ? `: ${restore.message}` : ''}</span>;
 }
 
+/** Android users in the order their names read on the phone ("2" before "10", "User02" before "User24"). */
+function sortUsers<T extends { user_name: string | null; user_id: number }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => (a.user_name ?? `User ${a.user_id}`).localeCompare(b.user_name ?? `User ${b.user_id}`,
+    undefined, { numeric: true }) || a.user_id - b.user_id);
+}
+
+/** Serials and other names of the rooted phones in a device list; null without a list. */
+function rootsOf(devices: AndroidDevice[] | undefined): Set<string> | null {
+  return devices ? new Set(devices.filter(device => device.health?.root?.rooted)
+    .flatMap(device => [device.serial, ...(device.aliases ?? [])])) : null;
+}
+
 /** Restore an admin that is only in a backup: pick the backup and a free Android user. */
 function RestoreAdminDialog({ page, admin, onClose, onStarted }: {
   page: FacebookPage; admin: PageAdmin; onClose: () => void; onStarted: () => void;
 }) {
-  const [options, setOptions] = useState<RestoreOptions | null>(null);
+  // Everything the backend offers; `options` keeps the rooted phones' users only.
+  const [found, setFound] = useState<RestoreOptions | null>(null);
   const [backup, setBackup] = useState('');
+  const [phone, setPhone] = useState('');
   const [user, setUser] = useState('');
   const [name, setName] = useState(admin.name ?? `${page.name} admin`);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(false);
-  const { showToast } = useAppDialog();
+  // Serials (and their other names) of the rooted phones: only they are offered. It starts from the
+  // phones last listed in this window, as a fresh list asks every phone and is slow while queued jobs
+  // run; the fresh one replaces it when it comes. null when neither is known yet: every phone is shown,
+  // and the restore itself still refuses a phone without root.
+  const [rooted, setRooted] = useState<Set<string> | null>(() => rootsOf(cachedDevices()?.devices));
+  const { showToast, showConfirm } = useAppDialog();
   const userKey = (row: RestoreOptions['users'][number]) => `${row.phone}|${row.user_id}`;
   const backupKey = (row: RestoreOptions['backups'][number]) => `${row.source}|${row.backup_id}`;
 
   useEffect(() => {
     let current = true;
-    fetchRestoreOptions(page.page_id, admin.uid!).then(found => {
+    fetchRestoreOptions(page.page_id, admin.uid!).then(result => {
       if (!current) return;
-      setOptions(found);
-      if (found.backups[0]) setBackup(backupKey(found.backups[0]));
-      if (found.users[0]) setUser(userKey(found.users[0]));
-    }).catch(reason => { if (current) setError(errorText(reason, 'Could not load the backups')); });
+      setFound(result);
+      if (result.backups[0]) setBackup(backupKey(result.backups[0]));
+    }).catch(reason => { if (current) setError(errorText(reason, 'Could not load the backups and phones')); });
+    fetchDevices().then(listed => { if (current) setRooted(rootsOf(listed.devices)); }).catch(() => undefined);
     return () => { current = false; };
   }, [page.page_id, admin.uid]);
 
+  const options = useMemo(() => found && (rooted ? { ...found, users: found.users.filter(row => rooted.has(row.phone)) } : found),
+    [found, rooted]);
+  // Start on a free user when there is one, and again if the chosen user's phone turns out not rooted.
+  useEffect(() => {
+    if (!options || options.users.some(row => userKey(row) === user)) return;
+    const sorted = sortUsers(options.users);
+    const first = sorted.find(row => !row.account && !row.holds_owner) ?? sorted[0];
+    setPhone(first?.phone ?? '');
+    setUser(first ? userKey(first) : '');
+  }, [options, user]);
+
   const chosenBackup = options?.backups.find(row => backupKey(row) === backup);
   const chosenUser = options?.users.find(row => userKey(row) === user);
+  // First the phone, then one of its free users, by the user's name on the phone.
+  const phones = [...new Map((options?.users ?? []).map(row => [row.phone, row.phone_label])).entries()]
+    .sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
+  const phoneUsers = sortUsers((options?.users ?? []).filter(row => row.phone === phone));
+  const freeOn = (serial: string) => options?.users.filter(row => row.phone === serial && !row.account && !row.holds_owner).length ?? 0;
+  const pickPhone = (serial: string) => {
+    setPhone(serial);
+    const onPhone = sortUsers((options?.users ?? []).filter(row => row.phone === serial));
+    const first = onPhone.find(row => !row.account && !row.holds_owner) ?? onPhone[0];
+    setUser(first ? userKey(first) : '');
+  };
 
   const begin = async () => {
     if (!chosenBackup || !chosenUser) return;
+    const replacing = chosenUser.account;
+    if (replacing && !await showConfirm(
+      `User ${chosenUser.user_name ?? chosenUser.user_id} holds the account “${replacing.name}”. Restoring ${admin.name ?? 'this admin'} there ` +
+      `replaces it: “${replacing.name}” is removed once the restore succeeds and lives on only as the user’s “Before restore” backup.`,
+      { title: 'Replace this account?', confirmLabel: 'Replace and restore', variant: 'danger' })) return;
     setStarting(true);
     setError('');
     try {
       await restorePageAdmin(page.page_id, admin.uid!, {
         source: chosenBackup.source, backup_id: chosenBackup.backup_id, phone: chosenUser.phone,
         user_id: chosenUser.user_id, user_serial: chosenUser.user_serial, account_name: name,
+        replace_account: !!replacing,
       });
       showToast('Restore started', 'success');
       onStarted();
@@ -770,18 +819,37 @@ function RestoreAdminDialog({ page, admin, onClose, onStarted }: {
       {options && <>
         {options.backups.length === 0 && <Alert variant="warning">No backup of this identity is in Manager's or Hybrid's library.</Alert>}
         {options.users.length === 0 && <Alert variant="warning">
-          No free Android user: every scanned user is linked to an account. Create a user on the Devices tab, install Facebook in it, scan the phone, then come back.
+          {rooted && rooted.size === 0 ? 'No rooted phone is connected. A restore writes into a user of a rooted phone: connect one, then come back.'
+            : 'No Android user on a rooted phone is known. Scan the phone on the Devices tab, then come back.'}
         </Alert>}
         {options.backups.length > 0 && <Field label="Backup" htmlFor="restore-backup">
           <Select value={backup} onValueChange={setBackup} ariaLabel="Backup"
             options={options.backups.map(row => ({ value: backupKey(row),
               label: `${row.created ? new Date(row.created * 1000).toLocaleString() : 'Unknown date'} · ${row.kind === 'before_restore' ? 'Before restore' : 'Backup'}${row.from ? ` · ${row.from}` : ''}` }))} />
         </Field>}
-        {options.users.length > 0 && <Field label="Restore into" htmlFor="restore-user"
-          description="Android users no account is linked to. Facebook must already be installed in the user.">
-          <Select value={user} onValueChange={setUser} ariaLabel="Android user"
-            options={options.users.map(row => ({ value: userKey(row), label: `${row.phone_label} · ${row.user_name ?? `User ${row.user_id}`}` }))} />
-        </Field>}
+        {options.users.length > 0 && <>
+          <Field label="Phone" htmlFor="restore-phone" description="Rooted phones only: a restore needs root.">
+            <Select value={phone} onValueChange={pickPhone} ariaLabel="Phone"
+              options={phones.map(([serial, label]) => {
+                const all = options.users.filter(row => row.phone === serial).length;
+                return { value: serial, label: `${label} · ${all} user${all === 1 ? '' : 's'}, ${freeOn(serial)} free` };
+              })} />
+          </Field>
+          <Field label="User" htmlFor="restore-user"
+            description="By the user’s name on the phone. Facebook must already be installed in the user.">
+            <Select value={user} onValueChange={setUser} ariaLabel="Android user on the phone"
+              options={phoneUsers.map(row => ({ value: userKey(row),
+                label: `${row.user_name ?? `User ${row.user_id}`}${row.account ? ` · ${row.account.name}`
+                  : row.holds_owner ? ` · ${row.holds_owner.name}'s login` : ' · free'}` }))} />
+          </Field>
+        </>}
+        {chosenUser?.account && <Alert variant="warning">
+          This user holds the account “{chosenUser.account.name}”. Restoring here replaces it: the account is removed once the restore succeeds.
+        </Alert>}
+        {chosenUser?.holds_owner && <Alert variant="warning">
+          This user holds the login of “{chosenUser.holds_owner.name}”, an account elsewhere. Restoring here overwrites that login on this
+          user only; “{chosenUser.holds_owner.name}” itself is not touched.
+        </Alert>}
         {chosenUser?.holds_uid && <Alert variant="warning">
           This user last held identity {chosenUser.holds_uid}. Its data is saved as a "Before restore" backup, then replaced.
         </Alert>}

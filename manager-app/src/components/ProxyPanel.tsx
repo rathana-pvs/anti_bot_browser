@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { accountLimit, proxyAddressLabel, formatProxyGeography, hasRoom, PROXY_FOLDERS, PROXY_USE_LABEL, ProxyItem, ProxySource, proxyHolders, proxyIpListText, qualityRank } from '../types/proxy';
 import { checkProxyGeography, fetchProxySettings, fetchProxySources, importProxies, moveProxiesIntoSource, syncCentralSource, syncProxySource, refreshProxyStatuses, testProxyPing, deleteSelectedProxies, saveProxyList, updateAccountsPerProxy } from '../services/api';
-import type { ProxyElsewhere } from '../services/api';
+import type { ProxyElsewhere, ProxyUsage } from '../services/api';
 import { Download, Globe, Plus, Trash2, Activity, MapPin, X, Loader2, Search, Lock, Folder, Gauge, Monitor, Smartphone, Users, RefreshCw, Settings2 } from 'lucide-react';
 import { useAppDialog } from './ui/AppDialogProvider';
 import { Checkbox } from './ui/Checkbox';
@@ -15,12 +15,15 @@ import { ALL_FOLDERS } from './accounts/FolderList';
 import { ALL_SOURCES, ProxySourceList } from './ProxySourceList';
 import { ProxySourceDialog } from './ProxySourceDialog';
 import { CentralLeaseDialog } from './CentralLeaseDialog';
+import { formatUsageBytes, SourceUsageStrip, useProxiesUsage, useSourceUsage } from './ProxyUsage';
 import { isAndroid } from './accounts/accountModel';
 import { Profile } from '../types/profile';
 
 const ACCOUNT_LIMIT_OPTIONS = Array.from({ length: 20 }, (_, i) => i + 1);
 
-type ProxySortKey = 'proxy' | 'location' | 'assignment' | 'latency' | 'quality';
+type ProxySortKey = 'proxy' | 'location' | 'assignment' | 'latency' | 'quality' | 'usage';
+
+const USAGE_DAY_OPTIONS = [{ value: '1', label: 'Usage: 24 h' }, { value: '7', label: 'Usage: 7 days' }, { value: '30', label: 'Usage: 30 days' }];
 
 interface ProxyPanelProps {
   active?: boolean;
@@ -52,6 +55,15 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
   useEffect(() => { if (sourceId !== ALL_SOURCES && sources.length && !source) setSourceId(ALL_SOURCES); }, [sources, sourceId, source]);
   const inSource = (proxy: ProxyItem) => sourceId === ALL_SOURCES || (proxy.source_id || 'default') === sourceId;
   const sourceProxies = proxies.filter(inSource);
+  // Bandwidth comes from each Webshare source's API: per source this billing period, per proxy IP from its activity.
+  const sourceUsage = useSourceUsage(sources, active);
+  const [usageDays, setUsageDays] = useState(7);
+  const withUsage = (proxy: ProxyItem) => { const from = sourceById.get(proxy.source_id || 'default'); return from?.provider === 'webshare' && from.key_set; };
+  const showUsage = sources.some(s => s.provider === 'webshare' && s.key_set);
+  const proxiesUsage = useProxiesUsage(usageDays, active, showUsage);
+  /** undefined: not a Webshare proxy with a key · null: not counted yet. */
+  const usageOf = (proxy: ProxyItem): ProxyUsage | null | undefined => !withUsage(proxy) ? undefined
+    : proxiesUsage ? proxiesUsage.by_address[proxy.host] ?? (proxiesUsage.synced[proxy.source_id || 'default'] ? { bytes: 0, requests: 0, failed: 0, partial: false } : null) : null;
   const [importSource, setImportSource] = useState('default');
   const checkRun = useProxyCheckRun(onRefresh, active);
   const checkingIds = new Set(checkRun.run.running_ids || []);
@@ -87,6 +99,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
       case 'assignment': return proxyHolders(proxy).length;
       case 'latency': return proxy.latency_ms;
       case 'quality': return qualityRank(proxy);
+      case 'usage': return usageOf(proxy)?.bytes ?? null;
     }
   };
   // The global setting; a source may set its own limit instead.
@@ -332,7 +345,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-background select-none">
-      <ProxySourceList sources={sources} proxies={proxies} sourceId={sourceId} folder={folder}
+      <ProxySourceList sources={sources} proxies={proxies} sourceId={sourceId} folder={folder} usage={sourceUsage.entries}
         onSelect={(nextSource, nextFolder) => { setSourceId(nextSource); setFolder(nextFolder); }}
         onAdd={() => setEditing('new')} onEdit={setEditing} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-hidden p-4 sm:p-5">
@@ -409,6 +422,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
         {'Used proxies stay locked to their accounts. '}
         Proxies move to Poor proxy only when download or upload times out, or they can't connect. Speeds under 1 Mbps show in yellow but stay in Available.
       </div>
+      {source?.provider === 'webshare' && source.key_set && <SourceUsageStrip entry={sourceUsage.entries[source.id]} onRefresh={() => void sourceUsage.refresh(source.id)} />}
       <CheckRunBar run={checkRun.run} showSummary={checkRun.showSummary} onStop={() => void checkRun.stop()} onDismiss={checkRun.dismiss}
         onCheckSkipped={() => void checkProxies(undefined, true)} />
       <WebshareRunBar run={webshare.run} />
@@ -425,6 +439,9 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
               options={[{ value: 'all', label: 'All proxies' }, { value: 'available', label: 'Available' }, { value: 'assigned', label: 'Assigned' }]} />
           </div>
           {location.controls({ className: "w-48", selectClassName: "min-h-8 py-2" })}
+          {showUsage && <div className="w-36">
+            <Select value={String(usageDays)} onValueChange={v => setUsageDays(Number(v))} ariaLabel="Usage period" className="min-h-8 py-2" options={USAGE_DAY_OPTIONS} />
+          </div>}
           {selectedIds.size > 0 && (
             <>
               <button onClick={() => void checkProxies([...selectedIds], true)} disabled={busy} className="px-2 py-1.5 text-xs text-blue-300 disabled:opacity-40">Check selected</button>
@@ -461,7 +478,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
         </div>
 
         <div className="min-h-0 flex-1 overflow-auto">
-          <table className="w-full min-w-[760px] text-left text-xs">
+          <table className="w-full min-w-[840px] text-left text-xs">
             <thead className="sticky top-0 z-10 bg-zinc-950 text-[10px] uppercase tracking-wide text-zinc-500">
               <tr className="border-b border-border">
                 <th className="w-10 py-2.5 pl-3 font-medium">
@@ -474,12 +491,14 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
                 <th className="px-3 py-2.5 font-medium"><SortButton label="Assignment" column="assignment" sort={sort} onToggle={toggle} /></th>
                 <th className="px-3 py-2.5 font-medium"><SortButton label="Latency" column="latency" sort={sort} onToggle={toggle} /></th>
                 <th className="px-3 py-2.5 font-medium"><SortButton label="Quality" column="quality" sort={sort} onToggle={toggle} /></th>
+                {showUsage && <th className="px-3 py-2.5 font-medium" title="Bandwidth through this proxy IP, from Webshare's activity log. Counted every 15 minutes, for closed hours.">
+                  <SortButton label={`Usage · ${usageDays === 1 ? '24 h' : `${usageDays} d`}`} column="usage" sort={sort} onToggle={toggle} /></th>}
                 <th className="w-28 px-3 py-2.5 text-right font-medium">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
               {groups.map(group => <React.Fragment key={group}>
-                <tr className="bg-zinc-900/80"><td colSpan={7} className="px-3 py-2">
+                <tr className="bg-zinc-900/80"><td colSpan={showUsage ? 8 : 7} className="px-3 py-2">
                   <div className="flex items-center gap-3">
                     <Folder className="h-3.5 w-3.5 text-blue-300" />
                     <span className="font-medium text-zinc-200">{group}</span>
@@ -543,6 +562,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
                     {proxy.latency_ms !== null ? `${proxy.latency_ms} ms` : '—'}
                   </td>
                   <td className="px-3 py-2.5"><ProxyQualityCell proxy={proxy} checking={checkingIds.has(proxy.id)} /></td>
+                  {showUsage && <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px]"><UsageCell usage={usageOf(proxy)} /></td>}
                   <td className="px-3 py-2.5">
                     <div className="flex justify-end gap-1">
                       <button onClick={() => void checkProxies([proxy.id])} disabled={busy}
@@ -571,7 +591,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
               ); })}
               </React.Fragment>)}
               {visibleProxies.length === 0 && (
-                <tr><td colSpan={7} className="py-16 text-center">
+                <tr><td colSpan={showUsage ? 8 : 7} className="py-16 text-center">
                   <p className="text-xs text-zinc-400">{proxies.length === 0 ? 'Your proxy pool is empty.' : sourceProxies.length === 0 ? `${source?.name ?? 'This source'} has no proxies yet.` : folder !== ALL_FOLDERS ? 'No proxies in this folder match your filters.' : 'No proxies match your search.'}</p>
                   {sourceProxies.length === 0 ? (
                     source?.provider === 'central'
@@ -674,6 +694,16 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
     </div>
   );
 };
+
+/** Bandwidth through one proxy IP over the chosen period. */
+function UsageCell({ usage }: { usage: ProxyUsage | null | undefined }) {
+  if (usage === undefined) return <span className="text-zinc-600" title="Only Webshare sources with an API key report usage">—</span>;
+  if (usage === null) return <span className="text-zinc-600" title="Not counted yet. Usage is read from Webshare every 15 minutes.">…</span>;
+  const u = usage;
+  return <span className={u.bytes ? 'text-zinc-200' : 'text-zinc-500'}
+    title={`${u.requests.toLocaleString()} requests${u.failed ? `, ${u.failed.toLocaleString()} failed` : ''}${u.partial ? '. Some hours had too many requests to count them all, so this is at least the amount shown.' : ''}`}>
+    {u.partial ? '≥ ' : ''}{formatUsageBytes(u.bytes)}</span>;
+}
 
 /** "12 more are in Uploaded list and 3 in Other": where proxies listed by a Webshare source sit now. */
 function countBySource(items: ProxyElsewhere[]): string {

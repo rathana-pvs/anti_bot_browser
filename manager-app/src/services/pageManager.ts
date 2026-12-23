@@ -49,10 +49,15 @@ export interface AdminRestore {
 
 export interface RestoreOptions {
   backups: { source: 'phone_manager' | 'hybrid'; backup_id: string; filename: string; size: number; created: number | null; kind: string; from: string }[];
-  users: { phone: string; phone_label: string; user_id: number; user_serial: number; user_name: string | null; holds_uid: string | null }[];
+  /** Every verified user but the owner; `account` is the account on it, which a restore there replaces. */
+  users: { phone: string; phone_label: string; user_id: number; user_serial: number; user_name: string | null; holds_uid: string | null;
+    holds_owner: { profile_id: string; name: string } | null;
+    account: { profile_id: string; name: string } | null }[];
 }
 export interface RestoreAdminRequest {
   source: string; backup_id: string; phone: string; user_id: number; user_serial: number; account_name: string;
+  /** The person confirmed that restoring into a user with an account replaces that account. */
+  replace_account?: boolean;
 }
 
 export interface FacebookPage {
@@ -223,3 +228,9 @@ export const fetchCreateOnPhone = (profileId: string) =>
 /** Queues the run: the phone account creates the Page and switches into it; Page Manager gets the Page when it is made. */
 export const createOnPhone = (request: { profile_id: string; name: string; category: string; confirm_retry?: boolean; rehearse?: boolean }) =>
   send<{ profile_id: string; execution_id: string; name: string; category: string; rehearse: boolean }>('/create-on-phone', 'POST', request, 'Could not queue the Page');
+
+/** Queues Switch to Page for each account: one on the person's profile switches into its first Page, one already
+ *  on a Page is marked done without a tap. `refused` holds why an account was not queued. */
+export const switchOnPhone = (profileIds: string[]) =>
+  send<{ queued: { profile_id: string; execution_id: string }[]; refused: Record<string, string> }>(
+    '/switch-on-phone', 'POST', { profile_ids: profileIds }, 'Could not queue Switch to Page');

@@ -120,7 +120,8 @@ _BUTTON_MIN = 60  # px across at 1080 wide; the round Next is about 125
 _BUTTON_LABEL_BELOW = 80  # px at 1080 wide: how far under a round button its label can sit
 FORWARD_LABELS = ("Next", "Continue", "Done")
 PUBLISH_LABELS = ("Share", "Share now", "Post", "Post now", "Publish")  # a tap posts: never a step forward
-EDITOR_TOOLS = ("Audio", "Edit", "Effects", "Text", "Stickers")
+EDITOR_TOOLS = ("Audio", "Edit", "Effects", "Text", "Stickers", "Captions")
+_TOOL_KEYS = {squash(tool) for tool in EDITOR_TOOLS}
 
 
 @dataclass(frozen=True)
@@ -198,7 +199,11 @@ def _label_in(lines: list[Line], box: tuple[float, float, float, float], width: 
     left, top, right, bottom = box
     near = [line for line in lines if len(squash(line.text)) > 2
             and left - pad <= line.point[0] <= right + pad and top - pad <= line.point[1] <= bottom + _BUTTON_LABEL_BELOW * scale]
-    return " ".join(line.text for line in sorted(near, key=lambda line: line.point[1])).strip()
+    # A tool's own label beside the button ("Captions") is not the button's, even when OCR joins the two
+    # into one line ("Captions Next").
+    words = [word for line in sorted(near, key=lambda line: line.point[1])
+             for word in line.text.split() if squash(word) not in _TOOL_KEYS]
+    return " ".join(words).strip()
 
 
 def action_button(lines: list[Line], image: np.ndarray | None) -> ActionButton | None:
@@ -307,10 +312,10 @@ def logged_out(lines: list[Line]) -> bool:
 
 
 def checkpoint(lines: list[Line]) -> bool:
-    """Facebook stopped the account: a checkpoint, a confirm-identity or a suspension screen."""
+    """Facebook stopped the account: a checkpoint, a confirm-identity, a confirm-you're-human or a suspension screen."""
     return any(match(lines, text) for text in (
         "Confirm your identity", "We suspended your account", "Your account has been locked",
-        "We need to confirm", "account is restricted"))
+        "We need to confirm", "account is restricted", "confirm you're human", "confirm that you're human"))
 
 
 # A location prompt: Android's own permission dialog or Facebook's request to turn location on.
@@ -415,6 +420,11 @@ def _not_a_name(text: str) -> bool:
 NAME_ABOVE_MAX = 170  # 1080-wide px: the name's centre sits this close above its count line's centre
 SAME_ROW = 22  # 1080-wide px: OCR pieces of one line ("The" + "Express Desk") are this close in height
 MAX_PAGE_NAME = 80
+
+
+def personal_header(lines: list[Line]) -> bool:
+    """A personal profile's header is on screen: its count line names friends ("500 friends")."""
+    return any(_FRIENDS_LINE.search(line.text) for line in lines)
 
 
 def page_header(lines: list[Line], width: float) -> dict | None:

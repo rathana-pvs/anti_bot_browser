@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { Profile } from '../types/profile';
+import type { AndroidDevice } from '../types/device';
 import { BatchPostCreator, CampaignKind } from './BatchPostCreator';
 import type { CreatedReelMedia } from '../types/reelCreator';
 import { PostingQueuePanel } from './PostingQueuePanel';
@@ -15,6 +16,8 @@ interface CampaignsPanelProps {
   section: PostingSection;
   onSectionChange: (section: PostingSection) => void;
   profiles: Profile[];
+  /** The phones, so queue rows can say which phone an account is on. */
+  devices?: AndroidDevice[];
   onSelectProfile: (profileId: string) => void;
   onEditProfile: (profileId: string) => void;
   onOpenAccount?: (profileId: string) => void;
@@ -36,6 +39,7 @@ export const CampaignsPanel: React.FC<CampaignsPanelProps> = ({
   active = true,
   onSectionChange,
   profiles,
+  devices = [],
   onSelectProfile,
   onEditProfile,
   onOpenAccount,
@@ -65,7 +69,7 @@ export const CampaignsPanel: React.FC<CampaignsPanelProps> = ({
     <div className="flex-1 flex flex-col h-full bg-background overflow-hidden">
       <div className={`min-h-0 flex-1 overflow-hidden p-6 ${section === 'queue' ? '' : 'hidden'}`}>
         <RetainedPage active={active && section === 'queue'} eager>
-          <PostingQueuePanel active={active && section === 'queue'} profiles={profiles} onAttentionChange={setAttention}
+          <PostingQueuePanel active={active && section === 'queue'} profiles={profiles} devices={devices} onAttentionChange={setAttention}
             onWatchProfile={onSelectProfile} onOpenAccount={onOpenAccount} onCreate={() => onSectionChange('post')}
             focusAccount={queueRequest?.profileId ? { profileId: queueRequest.profileId, executionId: queueRequest.executionId, key: queueRequest.key } : null} />
         </RetainedPage>

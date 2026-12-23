@@ -52,7 +52,7 @@ def env(tmp_path, monkeypatch):
         return (config.get("account") or {}).get("facebook_uid")
 
     jobs = SimpleNamespace(AdmissionRefused=Refused, start_restore=start_restore, resolve_source=resolve_source,
-                           linked_account=lambda phone, user_id, serial: state["links"].get((phone, user_id, serial)))
+                           linked_account=lambda phone, user_id, serial, links=None: state["links"].get((phone, user_id, serial)))
     identities = SimpleNamespace(uid_on_user=lambda phone, user_id, serial: state["holds"].get((phone, user_id, serial)),
                                  account_uid=account_uid)
     monkeypatch.setattr(restore, "_phone_manager", lambda: (jobs, identities))
@@ -60,7 +60,10 @@ def env(tmp_path, monkeypatch):
     # No background settling in tests: it would outlive the test's folders.
     monkeypatch.setattr(restore, "watch", lambda: state.setdefault("watched", True))
 
-    def import_user(phone, user_id, name, group="", proxy_id=None):
+    def import_user(phone, user_id, name, group="", proxy_id=None, require_proxy=False):
+        state["require_proxy"] = require_proxy
+        if state.get("no_proxy_room"):
+            raise android_devices.PhoneProxyUnavailable("No eligible phone proxy has room.")
         profile_id = f"acc_new{user_id}"
         folder = profiles / profile_id
         folder.mkdir()
@@ -94,9 +97,18 @@ def start(**changes):
     return restore.start(PAGE, ANN, **values)
 
 
-def test_only_free_verified_users_can_be_restored_into(env):
+def test_every_verified_user_but_the_owner_is_offered_with_its_account(env):
     users = restore.options(PAGE, ANN)["users"]
-    assert [(user["user_id"], user["user_name"]) for user in users] == [(10, "Spare")]
+    assert [(user["user_id"], user["user_name"], user["account"]) for user in users] == [
+        (10, "Spare", None), (11, "Taken", {"profile_id": "acc_bob", "name": "Bob"})]
+
+
+def test_a_user_with_an_account_is_restored_into_only_once_the_person_confirms(env):
+    with pytest.raises(PageError, match="Confirm"):
+        start(user_id=11, user_serial=111)
+    assert env["started"] == []
+    start(user_id=11, user_serial=111, replace_account=True)
+    assert env["started"] == [("PHONE1", 11, "phone_manager", "b1", True, 111)]
 
 
 def test_a_restore_runs_phone_managers_job_without_replacing_any_account(env):
@@ -111,9 +123,9 @@ def test_a_restore_runs_phone_managers_job_without_replacing_any_account(env):
 def test_a_restore_is_refused_for_the_wrong_backup_a_taken_user_or_no_name(env):
     with pytest.raises(PageError, match="not this admin's identity"):
         start(backup_id="b2")
-    with pytest.raises(PageError, match="not free"):
+    with pytest.raises(PageError, match="Confirm"):
         start(user_id=11, user_serial=111)
-    with pytest.raises(PageError, match="not free"):
+    with pytest.raises(PageError, match="can't be used"):
         start(user_serial=999)
     with pytest.raises(PageError, match="name"):
         start(account_name="  ")
@@ -140,6 +152,16 @@ def test_a_successful_restore_creates_the_account_and_links_it_to_the_page(env):
     assert entry["state"] == "live" and entry["account"]["profile_id"] == "acc_new10"
     config = json.loads((android_devices.PROFILES_DIR / "acc_new10" / "config.json").read_text())
     assert config["name"] == "Ann (restored)" and config["account"]["page_id"] == PAGE
+    assert env["require_proxy"] is True  # a restored admin gets a pool proxy, never the phone's own internet
+
+
+def test_a_restore_with_no_proxy_room_creates_no_account_and_says_why(env):
+    env["no_proxy_room"] = True
+    start()
+    finish(env)
+    record = admin()["restore"]
+    assert record["state"] == "needs_attention" and "No eligible phone proxy" in record["message"]
+    assert not (android_devices.PROFILES_DIR / "acc_new10").exists()
 
 
 def test_a_failed_restore_creates_nothing_and_says_why(env):
@@ -163,3 +185,15 @@ def test_settling_is_done_once(env):
     finish(env)
     assert len(restore.settle()) == 1
     assert restore.settle() == []
+
+
+def test_a_user_holding_another_accounts_identity_is_offered_naming_that_account(env):
+    folder = android_devices.PROFILES_DIR / "acc_other"
+    folder.mkdir()
+    (folder / "config.json").write_text(json.dumps({"id": "acc_other", "name": "Other", "runtime": {"kind": "docker"},
+                                                    "account": {"facebook_uid": OTHER}}))
+    env["holds"][("PHONE1", 10, 110)] = OTHER
+    users = {user["user_id"]: user for user in restore.options(PAGE, ANN)["users"]}
+    assert sorted(users) == [10, 11]
+    assert users[10]["holds_owner"] == {"profile_id": "acc_other", "name": "Other"}
+    assert users[11]["holds_owner"] is None

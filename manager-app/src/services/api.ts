@@ -1,5 +1,5 @@
-import { fetchPolledJson } from './polledJson';
-export { fetchPolledJson };
+import { fetchPolledJson, lastPolledJson } from './polledJson';
+export { fetchPolledJson, lastPolledJson };
 import {
   AccountHealth, NetworkIntent, Profile, ProfileCreateRequest, ProfileDefaults, ProfileUpdateRequest, SystemStats,
 } from '../types/profile';
@@ -22,7 +22,8 @@ interface ApiSessionInfo {
 export async function initializeBackendSession(): Promise<void> {
   if (!isDesktopApp()) return;
 
-  const session = await invoke<ApiSessionInfo>('get_api_session');
+  const session = await withRequestTimeout(() => invoke<ApiSessionInfo>('get_api_session'), undefined, 15000,
+    'The local service session did not respond within 15 seconds. Try again.');
   BACKEND_BASE = session.baseUrl;
   API_BASE = `${BACKEND_BASE}/api`;
   backendToken = session.token;
@@ -75,7 +76,10 @@ export function getSharedMediaUrl(filename?: string | null): string {
 }
 
 export function fetchProfiles(): Promise<Profile[]> {
-  return fetchPolledJson<Profile[]>(`${API_BASE}/profiles`, () => new Error('Failed to fetch profiles'));
+  return fetchPolledJson<Profile[]>(`${API_BASE}/profiles`, async res => {
+    const error = await apiError(res, 'Failed to load accounts');
+    return new Error(`${error.message} (HTTP ${res.status})`);
+  }, 15000);
 }
 
 export async function apiError(res: Response, fallback: string): Promise<Error> {
@@ -504,6 +508,47 @@ export async function updateProxySource(id: string, input: ProxySourceInput): Pr
 export async function deleteProxySource(id: string): Promise<void> {
   const res = await fetch(`${API_BASE}/proxies/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!res.ok) throw await apiError(res, 'Could not delete the proxy source');
+}
+
+/** This billing period's bandwidth for a Webshare source (bytes; limits in decimal GB). */
+export interface SourceUsage {
+  source_id: string;
+  used_bytes: number;
+  /** null: the plan has no bandwidth limit. */
+  limit_bytes: number | null;
+  /** At this period's pace so far; null in its first hours. */
+  projected_bytes: number | null;
+  requests: number;
+  failed: number;
+  period_start: string;
+  period_end: string;
+  throttled: boolean;
+  hourly: { t: string; bytes: number; requests: number; failed: number }[];
+  updated_at: string;
+  /** How far per-proxy usage has been counted; null before its first run. */
+  proxy_sync: { synced_until: string; last_error: string | null } | null;
+}
+
+export async function fetchSourceUsage(id: string, refresh = false): Promise<SourceUsage> {
+  const res = await fetch(`${API_BASE}/proxies/sources/${encodeURIComponent(id)}/usage${refresh ? '?refresh=true' : ''}`);
+  if (!res.ok) throw await apiError(res, 'Could not read usage from Webshare');
+  return res.json();
+}
+
+export interface ProxyUsage { bytes: number; requests: number; failed: number; /** Some hour had too many requests to count them all. */ partial: boolean }
+
+export interface ProxiesUsage {
+  days: number;
+  since: string;
+  /** Keyed by proxy IP. */
+  by_address: Record<string, ProxyUsage>;
+  synced: Record<string, { synced_until: string; last_error: string | null }>;
+}
+
+export async function fetchProxiesUsage(days: number): Promise<ProxiesUsage> {
+  const res = await fetch(`${API_BASE}/proxies/usage?days=${days}`);
+  if (!res.ok) throw await apiError(res, 'Could not read proxy usage');
+  return res.json();
 }
 
 export interface WebshareReplaceResult {

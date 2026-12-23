@@ -60,6 +60,10 @@ class CreateOnPhone(BaseModel):
     rehearse: bool = False
 
 
+class SwitchOnPhone(BaseModel):
+    profile_ids: list[str]
+
+
 def _refused(error: PageError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(error))
 
@@ -172,11 +176,13 @@ class RestoreAdmin(BaseModel):
     user_id: int
     user_serial: int
     account_name: str
+    # A user with an account: the person confirmed that the restore replaces it.
+    replace_account: bool = False
 
 
 @router.get("/pages/{page_id}/admins/{uid}/restore-options")
 def restore_options(page_id: str, uid: str) -> dict:
-    """The admin's backups and the free Android users a restore could write into."""
+    """The admin's backups and the Android users a restore could write into."""
     try:
         return restore.options(page_id, uid)
     except PageError as error:
@@ -185,7 +191,7 @@ def restore_options(page_id: str, uid: str) -> dict:
 
 @router.post("/pages/{page_id}/admins/{uid}/restore")
 def restore_admin(page_id: str, uid: str, body: RestoreAdmin) -> dict:
-    """Restores the admin's backup into a free Android user; the account is created when it succeeds."""
+    """Restores the admin's backup into an Android user; the account is created when it succeeds."""
     try:
         job = restore.start(page_id, uid, **body.model_dump())
     except PageError as error:
@@ -289,3 +295,46 @@ async def create_on_phone(body: CreateOnPhone) -> dict:
     asyncio.create_task(dispatch_pending_queue())
     return {"profile_id": body.profile_id, "execution_id": execution["execution_id"], "name": name, "category": category,
             "rehearse": body.rehearse}
+
+
+@router.post("/switch-on-phone")
+async def switch_on_phone(body: SwitchOnPhone) -> dict:
+    """Queues one Switch to Page run per account: an account acting as the person switches into its first
+    Page; one already on a Page is marked done without a tap. Accounts that cannot run now are listed with why."""
+    import asyncio
+    from datetime import datetime, timezone
+
+    from backend.services import page_switch
+    from backend.services.automation_service import dispatch_pending_queue
+    from backend.services.queue_service import load_posting_queue, save_posting_queue, with_queue_claim_lock
+
+    wanted = list(dict.fromkeys(profile_id for profile_id in body.profile_ids if profile_id))
+    if not wanted:
+        raise HTTPException(status_code=400, detail="Choose at least one account.")
+
+    def enqueue() -> tuple[list[dict], dict[str, str]]:
+        queue = load_posting_queue()
+        now = datetime.now(timezone.utc)
+        queued, refused = [], {}
+        for profile_id in wanted:
+            reason = page_switch.ready_reason(profile_id, queue)
+            if reason:
+                refused[profile_id] = reason
+                continue
+            execution = page_switch.add_run(queue, profile_id, now)
+            queued.append({"profile_id": profile_id, "execution_id": execution["execution_id"]})
+        if queued and not save_posting_queue(queue):
+            raise HTTPException(status_code=500, detail="Could not save the queue")
+        return queued, refused
+
+    for attempt in range(10):
+        try:
+            queued, refused = await asyncio.to_thread(with_queue_claim_lock, enqueue)
+            break
+        except RuntimeError as error:
+            if str(error) != "queue_claim_in_progress" or attempt == 9:
+                raise HTTPException(status_code=503, detail="The queue is busy; try again in a moment.") from error
+            await asyncio.sleep(0.3)
+    if queued:
+        asyncio.create_task(dispatch_pending_queue())
+    return {"queued": queued, "refused": refused}

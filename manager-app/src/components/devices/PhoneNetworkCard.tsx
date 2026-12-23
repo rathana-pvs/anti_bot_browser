@@ -92,10 +92,12 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
       // A "new proxy from the server" choice is leased now, then used.
       const proxyId = isCentralAuto(replacement) ? await central.resolve(replacement) : replacement;
       if (proxyId !== replacement) setReplacement(proxyId);
-      await replaceAccountProxy(profile.id, proxyId);
+      const switched = await replaceAccountProxy(profile.id, proxyId);
       setReplacement('');
       await onChanged();
-      readLive();
+      // The phone is on the new proxy now; the full check runs after, without holding the button.
+      if (switched.status === 'tunnel_on') void verify();
+      else readLive();
     } catch (error) {
       setReplaceError(error instanceof Error ? error.message : 'Could not change the proxy');
     } finally {
@@ -110,6 +112,7 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
       : live.reason || 'Not set up';
   const result = check?.status === 'verified' ? { text: 'Verified', tone: 'text-emerald-300' }
     : check?.status === 'blocked' ? { text: 'Blocked', tone: 'text-red-300' }
+      : check?.status === 'tunnel_on' ? { text: verifying ? 'Switched · checking…' : 'Switched · not checked yet', tone: 'text-amber-300' }
       : check?.checked_at ? { text: 'Not set up', tone: 'text-zinc-400' } : { text: 'Never checked', tone: 'text-zinc-500' };
 
   return <section className={card} aria-labelledby="overview-phone-network">

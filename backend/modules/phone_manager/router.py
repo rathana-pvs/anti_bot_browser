@@ -622,6 +622,10 @@ class BackupFolderRequest(BaseModel):
     name: str = Field(max_length=200)
 
 
+# Once added to a held account's attention reason, and so kept with identities removed while held.
+STALE_HOLD_SENTENCE = " The account is on hold: nothing automatic runs until you release it."
+
+
 @router.get("/identities/library")
 def identity_library() -> dict:
     """The Library: one row per Facebook identity, and the Unidentified backups.
@@ -645,6 +649,10 @@ def identity_library() -> dict:
         in_use, pages = use.get(uid), admin_of.get(uid, [])
         manual = {"at": row["attention_at"], "note": row["attention_note"]} if row["attention_at"] else None
         last = None
+        if row["attention_last"] and row["attention_last"].endswith(STALE_HOLD_SENTENCE):
+            # Kept for a while after a held account was removed; the hold went with the account.
+            row = {**row, "attention_last": row["attention_last"][:-len(STALE_HOLD_SENTENCE)].rstrip()}
+            library.remember_attention(uid, row["attention_last"], row["attention_last_at"])
         if not in_use or not (in_use.get("account")):
             if row["attention_last"] and uid not in passed:
                 last = {"reason": row["attention_last"], "at": row["attention_last_at"]}

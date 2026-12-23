@@ -40,6 +40,7 @@ MENU_SCROLLS = 8
 # "Create Facebook Page" sits under the name at the menu's top; the others can be pushed below the screen.
 MENU_SCREEN = ["Settings and privacy", "Settings & privacy", "Help and support", "Your shortcuts", "Create Facebook Page"]
 CREATE_IN_MENU = "Create Facebook Page"
+FRIENDS_IN_MENU = re.compile(r"friends\s*\(", re.IGNORECASE)   # a person's menu: "Friends (0 online)"
 # 1080-wide px: the ∨ beside the person's name that opens the profile switcher, and how far the name row
 # sits above "Create Facebook Page" in the menu's top card.
 SWITCHER_ARROW_X = 842
@@ -150,12 +151,20 @@ def pages_screen_as_page(lines: list[Line]) -> bool:
             and not any(match(lines, text, exact=True) for text in CREATE))
 
 
-def menu_profile_name(lines: list[Line], top: float, bottom: float, left: float, right: float) -> str:
-    """The profile in use, as the menu's top card names it, or "" when no line there reads as a name."""
+def menu_name_line(lines: list[Line], top: float, bottom: float, left: float, right: float) -> Line | None:
+    """The line naming the profile in use in the menu's top card, or None when no line there reads as a name.
+    The leftmost: the name starts right after the picture, and the card can show a Page's round icon to its
+    right whose logo OCR reads as words ("NEWS"), a little higher than the name (December 2026)."""
     row = sorted((line for line in lines if top < line.point[1] < bottom and left < line.point[0] < right
                   and len(re.findall(r"[^\W\d_]", line.text)) >= 2 and not match([line], CREATE_IN_MENU)),
-                 key=lambda line: line.point[1])
-    return row[0].text.strip() if row else ""
+                 key=lambda line: (line.point[0], line.point[1]))
+    return row[0] if row else None
+
+
+def menu_profile_name(lines: list[Line], top: float, bottom: float, left: float, right: float) -> str:
+    """The profile in use, as the menu's top card names it, or "" when no line there reads as a name."""
+    line = menu_name_line(lines, top, bottom, left, right)
+    return line.text.strip() if line else ""
 
 
 def category_suggestion(lines: list[Line], wanted: str, field_y: float | None, top: float, gap: float,
@@ -327,6 +336,21 @@ class PageCreator:
                 if attempt == MENU_TRIES:
                     raise
         raise StepFailed("menu did not open")
+
+    def switcher_arrow(self, lines: list[Line]) -> tuple[float, float] | None:
+        """Where the ∨ that opens the profile switcher is: beside the person's name in the menu's top card.
+        Found above "Create Facebook Page" when the menu shows it; a person who already has a Page sees no
+        such row (December 2026: the card shows the Page's round icon and the ∨), so the name line places it.
+        None when neither is on screen."""
+        dev = self.dev
+        create = match(lines, CREATE_IN_MENU)
+        if create is not None:
+            return dev.pt(SWITCHER_ARROW_X, 0)[0], create[1] - dev.pt(0, NAME_ROW_ABOVE_CREATE)[1]
+        name = menu_name_line(lines, dev.pt(0, MENU_NAME_ROW_PX[0])[1], dev.pt(0, MENU_NAME_ROW_PX[1])[1],
+                              dev.pt(MENU_NAME_LEFT_PX, 0)[0], dev.pt(SWITCHER_ARROW_X - 60, 0)[0])
+        if name is None or not any(FRIENDS_IN_MENU.match(line.text.strip()) for line in lines):
+            return None   # only a person's menu (its Friends row) has the switcher to open here
+        return dev.pt(SWITCHER_ARROW_X, 0)[0], name.point[1]
 
     def note_menu_name(self, lines: list[Line]) -> None:
         """Keeps the name the menu's top card shows: the Page's own name when the account acts as one."""
@@ -730,13 +754,13 @@ class PageCreator:
         row = next((line for line in lines if same_name(line.text, self.name)), None)
         if row is None:
             more = next((text for text in SEE_ALL_PROFILES if match(lines, text)), None)
-            create = match(lines, CREATE_IN_MENU)
+            arrow = self.switcher_arrow(lines)
             if more is not None:
                 await dev.tap(match(lines, more))
-            elif create is not None:
-                # The profile switcher sits behind the ∨ beside the person's name, above "Create Facebook Page".
+            elif arrow is not None:
+                # The profile switcher sits behind the ∨ beside the person's name.
                 self.log(event="page_create", step="switch", note="profile switcher arrow")
-                await dev.tap((dev.pt(SWITCHER_ARROW_X, 0)[0], create[1] - dev.pt(0, NAME_ROW_ABOVE_CREATE)[1]))
+                await dev.tap(arrow)
             else:
                 self.log(event="page_create", step="switch", note="no profile list in the menu", screen=texts(lines, 6))
                 return False

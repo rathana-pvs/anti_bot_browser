@@ -1019,7 +1019,8 @@ def delete_executions(payload: dict = Body(...)):
                     else:
                         removed.append(eid)
                 post["executions"] = kept
-        if removed and not save_posting_queue(queue):
+        confirmed = frozenset(removed) if include_unconfirmed else frozenset()
+        if removed and not save_posting_queue(queue, confirmed_removals=confirmed):
             raise HTTPException(status_code=500, detail="Could not save the queue")
         found = set(removed) | set(locked)
         return {

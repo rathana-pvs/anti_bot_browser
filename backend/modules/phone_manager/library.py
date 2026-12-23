@@ -816,12 +816,14 @@ def observe(phone: str, user_id: int, user_serial: int | None, uid: str | None, 
             db.close()
 
 
-def current_holders(phone: str | None = None) -> list[dict[str, Any]]:
+def current_holders(phone: str | None = None, *, include_identity_name: bool = False) -> list[dict[str, Any]]:
     """The newest observation of each Android user (phone, user ID and user serial): who it holds."""
     with _lock:
         db = _connect()
         try:
-            query = """SELECT o.* FROM observations o
+            columns = "o.*, i.name AS identity_name" if include_identity_name else "o.*"
+            identity_join = "LEFT JOIN identities i ON i.uid = o.uid" if include_identity_name else ""
+            query = f"""SELECT {columns} FROM observations o {identity_join}
                        WHERE o.id = (SELECT o2.id FROM observations o2 WHERE o2.phone = o.phone AND o2.user_id = o.user_id
                                      AND o2.user_serial IS o.user_serial ORDER BY o2.at DESC, o2.id DESC LIMIT 1)"""
             rows = db.execute(query + (" AND o.phone = ?" if phone else ""), (phone,) if phone else ()).fetchall()

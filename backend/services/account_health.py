@@ -134,6 +134,8 @@ def history_kind(post: dict) -> str | None:
         return "email_update"
     if post.get("type") == "warming" and (post.get("warming_options") or {}).get("create_page"):
         return "page_create"
+    if post.get("type") == "warming" and (post.get("warming_options") or {}).get("switch_page"):
+        return "page_switch"
     return post.get("type")
 
 
@@ -250,10 +252,14 @@ def compute(config: dict, entries: list[dict], now: datetime | None = None) -> d
     }
 
     hold = account_hold.on_hold(config)
-    if hold:
-        note = hold.get("note") or ""
-        result.update(stage="on_hold", held_since=hold["since"], hold_note=note,
-                      reason=f"On hold{': ' + note if note else ''}. Nothing automatic runs on it.")
+    note = (hold or {}).get("note") or ""
+
+    def attention(reason: str, entry: dict) -> dict:
+        # A Facebook checkpoint outranks the hold in the stage; the hold still stops all automatic work.
+        # The reason stays about Facebook: it is kept with the identity after the account is gone.
+        if hold:
+            result.update(held_since=hold["since"], hold_note=note)
+        result.update(stage="attention", reason=reason, evidence=_evidence(entry))
         return result
 
     restriction = next((entry for entry in reversed(entries)
@@ -266,17 +272,18 @@ def compute(config: dict, entries: list[dict], now: datetime | None = None) -> d
     if restriction and restriction["at"] > cleared_at:
         reason = (ACCOUNT_BLOCK_ERRORS['account_locked'] if restriction['attention_reason'] == 'account_locked'
                   else "Facebook requires identity verification before this Page can publish. Complete the verification requested by Facebook.")
-        result.update(stage="attention", reason=reason,
-                      evidence=_evidence(restriction))
-        return result
+        return attention(reason, restriction)
 
     last_success = successes[-1]["at"] if successes else ""
     checkpoint = next((entry for entry in reversed(entries) if entry["status"] == "skipped_auth_required"), None)
     if checkpoint and checkpoint["at"] > last_success:
         reason = (ACCOUNT_BLOCK_ERRORS['account_locked'] if checkpoint.get('error') == ACCOUNT_BLOCK_ERRORS['account_locked']
                   else "Facebook asked to log in or verify this account.")
-        result.update(stage="attention", reason=reason,
-                      evidence=_evidence(checkpoint))
+        return attention(reason, checkpoint)
+
+    if hold:
+        result.update(stage="on_hold", held_since=hold["since"], hold_note=note,
+                      reason=f"On hold{': ' + note if note else ''}. Nothing automatic runs on it.")
         return result
     # Showing the personal profile instead of the Page is fine and needs no attention.
     window = account_hold.restart(config, now)

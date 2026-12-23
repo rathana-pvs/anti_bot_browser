@@ -39,9 +39,17 @@ test('a wrong Page or profile keeps the identity warning', () => {
   assert.equal(stageView(profile, identity).reason, identity.reason);
 });
 
-test('a deliberate account hold takes priority', () => {
+test('an account hold takes priority over other stages', () => {
   const result = stageView({ ...profile, account: { on_hold: { note: 'Changing proxy' } } },
-    { stage: 'attention', reason: 'Login required' });
+    { stage: 'ready', reason: 'Fine' });
   assert.equal(result.stage, 'on_hold');
   assert.match(result.reason, /Changing proxy/);
+});
+
+test('a Facebook checkpoint shows as attention while the account stays held', () => {
+  const reason = 'Facebook asked to log in or verify this account.';
+  const result = stageView({ ...profile, account: { on_hold: { note: 'Facebook stopped it' } } }, { stage: 'attention', reason });
+  assert.equal(result.stage, 'attention');
+  assert.equal(result.reason, `${reason} The account is on hold: nothing automatic runs until you release it.`);
+  assert.equal(stageView(profile, { stage: 'attention', reason }).reason, reason);
 });

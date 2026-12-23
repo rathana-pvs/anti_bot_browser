@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
-import { BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, Mail, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldAlert, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
+import { ArrowLeftRight, BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, Mail, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldAlert, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
 import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/device';
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
@@ -24,12 +24,14 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { openEmailUpdate } from '../../services/emailUpdate';
 import { CreatePageOnPhoneDialog } from '../../modules/page-manager/CreatePageOnPhoneDialog';
+import { switchOnPhone } from '../../services/pageManager';
 import { EmptyState } from '../ui/EmptyState';
 import { IconButton } from '../ui/IconButton';
 import { useAppDialog } from '../ui/AppDialogProvider';
 import { cn } from '../ui/cn';
 import { SortButton, SortState, sortRows, useSort } from '../ui/sort';
 import { STATUS_LABEL, STATUS_TONE, isAndroid } from '../accounts/accountModel';
+import { useAccountHealth } from '../accounts/accountHealth';
 import { setVisibleInterval } from '../../services/visibleInterval';
 import { isDesktopApp } from '../../services/desktopEnvironment';
 import { liveTargetOf, openLiveWindow } from '../live/liveWindows';
@@ -839,6 +841,8 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
   onAccountsRemoved: () => Promise<void>;
 }) {
   const { showAlert, showConfirm, showToast } = useAppDialog();
+  // Account stages, so an account that needs attention shows a red dot by its Facebook identity.
+  const { health } = useAccountHealth();
   const scan = device.last_scan;
   // Linked accounts selected for cleaning and removal, by account id.
   const [ticked, setTicked] = useState<Set<string>>(new Set());
@@ -886,6 +890,24 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
     if (!users.length) return;
     setSetupTicked(new Set());
     onSetUpMany(users);
+  };
+
+  const [switchingPages, setSwitchingPages] = useState(false);
+  const switchTickedToPage = async () => {
+    const targets = linked.filter(user => ticked.has(user.profile_id!));
+    if (!targets.length) return;
+    setSwitchingPages(true);
+    try {
+      const { queued, refused } = await switchOnPhone(targets.map(user => user.profile_id!));
+      const nameOf = (id: string) => targets.find(user => user.profile_id === id)?.profile_name || id;
+      const skipped = Object.entries(refused).map(([id, reason]) => `${nameOf(id)}: ${reason}`);
+      if (queued.length) showToast(`Queued Switch to Page for ${queued.length === 1 ? nameOf(queued[0].profile_id) : `${queued.length} accounts`}. An account already on a Page is marked done.`, 'success');
+      if (skipped.length) await showAlert(skipped.join(' · '), { title: queued.length ? 'Some accounts were not queued' : 'Nothing was queued', variant: 'warning' });
+    } catch (error) {
+      await showAlert(error instanceof Error ? error.message : 'Could not queue Switch to Page', { title: 'Switch to Page', variant: 'danger' });
+    } finally {
+      setSwitchingPages(false);
+    }
   };
 
   const removeTicked = async () => {
@@ -974,6 +996,11 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
         onClick={() => setCreatingPages(linked.filter(user => ticked.has(user.profile_id!))
           .map(user => ({ profile_id: user.profile_id!, name: user.profile_name || user.profile_id! })))}>
         <Flag className="h-3.5 w-3.5" aria-hidden="true" />Create Page{ticked.size ? ` (${ticked.size})` : ''}</Button>}
+      {linked.length > 0 && <Button size="sm" variant="outline" loading={switchingPages}
+        disabled={removing || batchRunning || switchingPages || ticked.size === 0}
+        title={ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Each ticked account on the person’s profile switches into its first Page. An account already on a Page is marked done.'}
+        onClick={() => void switchTickedToPage()}>
+        {!switchingPages && <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />}Switch to Page{ticked.size ? ` (${ticked.size})` : ''}</Button>}
       {linked.length > 0 && <Button size="sm" variant="outline" className="text-red-300 hover:text-red-200" loading={removing}
         disabled={removing || ticked.size === 0 || device.state !== 'device' || !!device.health?.adb_root}
         title={device.state !== 'device' ? 'Connect the phone to clean its users first.' : device.health?.adb_root ? 'Turn off rooted ADB before cleaning accounts.' : ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Clear every app’s data and media in the selected users, then remove their PC accounts and free their proxies.'}
@@ -1015,6 +1042,7 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
                 : user.facebook_installed == null ? <span className="text-zinc-500">Unknown</span>
                   : user.facebook_installed ? user.facebook_identity?.uid
                     ? <FacebookIdentity identity={user.facebook_identity}
+                      attention={user.profile_id && health[user.profile_id]?.stage === 'attention' ? health[user.profile_id].reason : null}
                       email={(user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined)?.account?.email} />
                     : <>
                       <FacebookCell profile={user.profile_id ? profiles.find(p => p.id === user.profile_id) : undefined} />
@@ -1099,10 +1127,16 @@ function PagesCell({ pages, onOpen }: { pages: PageOfUser[]; onOpen?: (pageId: s
 }
 
 /** Who is logged in to Facebook on this user, as Phone Manager last read it. */
-function FacebookIdentity({ identity, email }: { identity: { uid: string | null; name: string | null; at: number }; email?: string }) {
-  return <span className="block min-w-0" title={`Read by Manager on ${new Date(identity.at * 1000).toLocaleString()}`}>
-    <span className="inline-flex max-w-56 items-center gap-1.5 text-zinc-100">
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
+function FacebookIdentity({ identity, email, attention }: {
+  identity: { uid: string | null; name: string | null; at: number }; email?: string;
+  /** Why the account needs attention (a checkpoint, a lock); null when it does not. */
+  attention?: string | null;
+}) {
+  const read = `Read by Manager on ${new Date(identity.at * 1000).toLocaleString()}`;
+  return <span className="block min-w-0" title={attention ? `Needs attention: ${attention}\n${read}` : read}>
+    <span className={cn('inline-flex max-w-56 items-center gap-1.5', attention ? 'text-red-300' : 'text-zinc-100')}>
+      <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', attention ? 'bg-red-500' : 'bg-emerald-400')}
+        role={attention ? 'img' : undefined} aria-label={attention ? 'Needs attention' : undefined} aria-hidden={attention ? undefined : true} />
       <span className="truncate">{identity.name ?? 'Logged in'}</span></span>
     {identity.uid && <CopyUid uid={identity.uid} className="flex" />}
     {email && <span className="flex max-w-64 items-center gap-1 text-[11px] text-zinc-400" title={email}>

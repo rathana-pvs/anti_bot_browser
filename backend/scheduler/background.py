@@ -17,6 +17,7 @@ from backend.services.queue_network_recovery import check_network_recovery
 from backend.services.auto_warming import tick as auto_warming_tick
 from backend.services.storage_housekeeping import tick as storage_housekeeping_tick
 from backend.services.central_server import report_tick as central_report_tick
+from backend.services import proxy_usage
 
 scheduler = AsyncIOScheduler()
 
@@ -45,6 +46,9 @@ def setup_background_tasks():
     # The first report goes 20 seconds after start, so the server never keeps an older app's report for 5 minutes.
     scheduler.add_job(central_report_tick, "interval", minutes=5, id="central_inventory_report", replace_existing=True,
                       max_instances=1, coalesce=True, next_run_time=datetime.now() + timedelta(seconds=20))
+    # Reads new Webshare activity for per-proxy usage; the first run waits for the app to settle.
+    scheduler.add_job(proxy_usage.sync_tick, "interval", minutes=proxy_usage.SYNC_INTERVAL_MINUTES, id="proxy_usage_sync",
+                      replace_existing=True, max_instances=1, coalesce=True, next_run_time=datetime.now() + timedelta(minutes=1))
 
     scheduler.start()
     asyncio.create_task(cleanup_orphaned_automation_containers())

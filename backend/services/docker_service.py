@@ -57,6 +57,35 @@ except Exception:
 
 _prev_gpu_rc6 = None
 _prev_gpu_time = None
+_prev_gpu_freq = None
+
+
+def intel_gpu_load_percent(
+    elapsed_ms: float,
+    rc6_ms: float,
+    freq_mhz: float | None,
+    max_freq_mhz: float | None,
+) -> float:
+    """Estimate Intel iGPU load from RC6 residency and clock speed.
+
+    Time outside RC6 only says the GPU was awake: a browser that wakes it for
+    every frame keeps it out of RC6 while it idles at its lowest clock. Scale
+    the awake share by the clock against its maximum so light, frequent work
+    reads as light.
+    """
+    if elapsed_ms <= 0:
+        return 0.0
+    awake = min(1.0, max(0.0, (elapsed_ms - rc6_ms) / elapsed_ms))
+    if freq_mhz and max_freq_mhz and max_freq_mhz > 0:
+        awake *= min(1.0, max(0.0, freq_mhz / max_freq_mhz))
+    return float(round(awake * 100))
+
+
+def _read_int(path: Path) -> int | None:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
 
 def sample_cpu():
     global current_cpu_percent, recent_cpu_samples
@@ -88,7 +117,7 @@ def sustained_cpu_percent() -> float:
     return sum(recent_cpu_samples) / len(recent_cpu_samples)
 
 def sample_gpu():
-    global current_gpu_percent, current_gpu_memory_percent, gpu_model, _prev_gpu_rc6, _prev_gpu_time
+    global current_gpu_percent, current_gpu_memory_percent, gpu_model, _prev_gpu_rc6, _prev_gpu_time, _prev_gpu_freq
     # 1. Check NVIDIA
     try:
         nv = subprocess.check_output(
@@ -115,16 +144,21 @@ def sample_gpu():
         ]
         rc6_path = next((p for p in rc6_paths if p.exists()), None)
         if rc6_path:
+            card = rc6_path.parents[2]
             now = time.time() * 1000
             rc6 = int(rc6_path.read_text(encoding="utf-8").strip())
+            freq = _read_int(card / "gt_cur_freq_mhz")
+            max_freq = _read_int(card / "gt_RP0_freq_mhz") or _read_int(card / "gt_max_freq_mhz")
             if _prev_gpu_time and _prev_gpu_rc6 is not None:
-                elapsed = now - _prev_gpu_time
-                rc6_diff = rc6 - _prev_gpu_rc6
-                active = max(0, elapsed - rc6_diff)
-                if elapsed > 0:
-                    current_gpu_percent = min(100.0, max(0.0, round((active / elapsed) * 100)))
+                # Average the clock at both ends of the interval.
+                freqs = [f for f in (_prev_gpu_freq, freq) if f]
+                avg_freq = sum(freqs) / len(freqs) if freqs else None
+                current_gpu_percent = intel_gpu_load_percent(
+                    now - _prev_gpu_time, rc6 - _prev_gpu_rc6, avg_freq, max_freq
+                )
             _prev_gpu_rc6 = rc6
             _prev_gpu_time = now
+            _prev_gpu_freq = freq
     except Exception:
         pass
 

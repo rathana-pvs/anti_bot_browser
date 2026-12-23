@@ -279,7 +279,9 @@ def _encode_update(value, previous):
     return encoded
 
 
-def save(database, queue, *, importing=False):
+def save(database, queue, *, importing=False, confirmed_removals=frozenset()):
+    """`confirmed_removals`: unresolved executions the person chose to remove after being warned they may
+    already be on Facebook; only these may go while unresolved, and only unchanged since they were read."""
     from backend.services.queue_safety import is_execution_deletion_locked
 
     if not importing and not isinstance(queue, Snapshot):
@@ -300,7 +302,8 @@ def save(database, queue, *, importing=False):
                 continue
             for key in baseline[table].keys() - rows[table].keys():
                 current = _assert_current(db, table, key, baseline[table][key])
-                if table == "queue_executions" and is_execution_deletion_locked(_execution(current)):
+                if (table == "queue_executions" and key not in confirmed_removals
+                        and is_execution_deletion_locked(_execution(current))):
                     raise QueueConflict("An active or unresolved execution cannot be removed")
                 db.execute(f"DELETE FROM {table} WHERE {COLUMNS[table][0]}=?", (key,))
                 database.changed("queue", str(key))

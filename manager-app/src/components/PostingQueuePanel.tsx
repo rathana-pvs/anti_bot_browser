@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { QueueListBatch, QueueDataResponse, QueueExecutionItem } from '../types/automation';
 import { Profile } from '../types/profile';
+import type { AndroidDevice } from '../types/device';
 import { AppendBatchPostsDialog } from './AppendBatchPostsDialog';
 import { EditBatchDialog } from './EditBatchDialog';
 import { EditJobDialog } from './queue/EditJobDialog';
@@ -22,7 +23,7 @@ import { Input } from './ui/Input';
 import { Select } from './ui/Select';
 import { cn } from './ui/cn';
 import { QueueRow, QueueRowActions } from './queue/QueueRow';
-import { isAndroid } from './accounts/accountModel';
+import { isAndroid, phoneOf } from './accounts/accountModel';
 import { QueueDetailDrawer, DrawerActions } from './queue/QueueDetailDrawer';
 import { SupportReportDialog } from './queue/SupportReportDialog';
 import {
@@ -30,7 +31,7 @@ import {
   isInterruptedRetry, isWarmingInProgress, itemKind, kindLabel, matchesSearch, sectionOf,
 } from './queue/queueModel';
 import {
-  backfillExecutionPermalink, cancelAllQueuePosts, cancelNetworkRecovery, deleteBatch, deleteExecution, deleteExecutions, fetchQueue,
+  backfillExecutionPermalink, cancelAllQueuePosts, cancelNetworkRecovery, deleteBatch, deleteExecutions, fetchQueue,
   getSharedMediaUrl, rerunBatch, resolveUncertainExecution, retryExecutionComment, runExecutionNow, setBatchPaused, stopExecutionWarming,
 } from '../services/api';
 import { setVisibleInterval } from '../services/visibleInterval';
@@ -39,6 +40,8 @@ import { watchDatabase } from '../services/databaseEvents';
 interface PostingQueuePanelProps {
   active?: boolean;
   profiles: Profile[];
+  /** The phones, so a phone account's rows name its phone. */
+  devices?: AndroidDevice[];
   /** Reports how many items need the user, so the parent can badge its tab. */
   onAttentionChange?: (count: number) => void;
   /** Opens the profile's browser so the user can watch a running job. */
@@ -82,7 +85,9 @@ const FINISHED_PAGE = 25;
 const sortTime = (item: QueueExecutionItem) => new Date(item.published_at || item.stage_updated_at || item.scheduled_at).getTime() || 0;
 const scheduledTime = (item: QueueExecutionItem) => new Date(item.scheduled_at).getTime() || 0;
 
-export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = true, profiles, onAttentionChange, onWatchProfile, onOpenAccount, onCreate, focusAccount }) => {
+const NO_DEVICES: AndroidDevice[] = [];
+
+export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = true, profiles, devices = NO_DEVICES, onAttentionChange, onWatchProfile, onOpenAccount, onCreate, focusAccount }) => {
   const { showConfirm, showPrompt, showToast } = useAppDialog();
   const [queueData, setQueueData] = useState<QueueDataResponse | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -157,6 +162,13 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
     const profile = profileById.get(id);
     return profile ? (isAndroid(profile) ? 'phone' as const : 'pc' as const) : undefined;
   }, [profileById]);
+  // Which phone: its name, else its serial; the Android user goes in the tooltip.
+  const phoneOfAccount = useCallback((id: string) => {
+    const profile = profileById.get(id);
+    if (!profile?.runtime) return undefined;
+    const name = phoneOf(profile, devices)?.label || profile.runtime.device_serial;
+    return { name, detail: `${name} · User ${profile.runtime.android_user_id}` };
+  }, [profileById, devices]);
   const executions = queueData?.executions || [];
 
   const filtered = useMemo(() => {
@@ -180,10 +192,11 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
     return result;
   }, [filtered]);
 
-  // Only "Needs you" items that aren't running or awaiting an outcome can be removed together.
-  const removableAttention = useMemo(() => sections.attention.filter(item => !removeBlockedReason(item)), [sections.attention]);
-  const pickedAttention = removableAttention.filter(item => picked.has(item.execution_id));
-  const allPicked = removableAttention.length > 0 && pickedAttention.length === removableAttention.length;
+  // Any shown item that isn't running can be picked and removed, in every section.
+  const removable = useMemo(() => filtered.filter(item => !removeBlockedReason(item)), [filtered]);
+  const pickedItems = removable.filter(item => picked.has(item.execution_id));
+  const allPicked = removable.length > 0 && pickedItems.length === removable.length;
+  const runningShown = filtered.length - removable.length;
 
   // The tab badge and warning toast always count the whole queue, not the current filter.
   const attentionTotal = useMemo(() => executions.filter(item => sectionOf(item) === 'attention').length, [executions]);
@@ -292,25 +305,54 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
   };
 
   const remove = async (item: QueueExecutionItem) => {
-    if (!await showConfirm('Remove this item from the queue?', { title: 'Remove item', confirmLabel: 'Remove', variant: 'danger' })) return;
+    const warning = UNCERTAIN_STATUSES.has(item.status)
+      ? ' It may already be on Facebook: removing the record doesn’t delete the post there, and you won’t be asked about it again.' : '';
+    if (!await showConfirm(`Remove this item from the queue?${warning}`, { title: 'Remove item', confirmLabel: 'Remove', variant: 'danger' })) return;
     try {
-      await deleteExecution(item.execution_id);
-      setSelectedId(null);
+      const result = await deleteExecutions([item.execution_id], true);
+      if (result.locked.length > 0) showToast('Kept: it started running. Remove it once it finishes.', 'warning');
+      else setSelectedId(null);
     } catch (err) { fail(err, 'Couldn’t remove this item.'); }
     await loadQueue();
   };
 
+  // What a row's own Retry button would retry; an item that may already be on Facebook never is.
+  const canRetry = (item: QueueExecutionItem) => !UNCERTAIN_STATUSES.has(item.status)
+    && (['failed', 'failed_before_publish'].includes(item.status) || isInterruptedRetry(item));
+  const retryablePicked = pickedItems.filter(canRetry).length;
+  const retryPicked = async () => {
+    const items = pickedItems.filter(canRetry);
+    if (items.length === 0) return;
+    setBulkBusy(true);
+    const queued = new Set<string>();
+    const failed: string[] = [];
+    try {
+      // One at a time, like pressing each row's Retry: the backend admits each on its own.
+      for (const item of items) {
+        try { await runExecutionNow(item.execution_id); queued.add(item.execution_id); } catch (err) {
+          failed.push(`${profileName(item.profile_id)}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      setPicked(current => new Set([...current].filter(id => !queued.has(id))));
+      const skipped = pickedItems.length - items.length;
+      const note = skipped > 0 ? ` ${skipped} skipped: only failed items can be retried here.` : '';
+      if (failed.length) showToast(`Retried ${queued.size} of ${items.length}.${note} ${failed[0]}${failed.length > 1 ? ` (and ${failed.length - 1} more)` : ''}`, 'warning');
+      else showToast(`Retry queued for ${queued.size} item${queued.size === 1 ? '' : 's'}.${note}`, skipped > 0 ? 'warning' : 'success');
+    } finally { setBulkBusy(false); await loadQueue(); }
+  };
+
   const removePicked = async () => {
-    const ids = pickedAttention.map(item => item.execution_id);
+    const ids = pickedItems.map(item => item.execution_id);
     if (ids.length === 0) return;
-    const unconfirmed = pickedAttention.filter(item => UNCERTAIN_STATUSES.has(item.status)).length;
+    const unconfirmed = pickedItems.filter(item => UNCERTAIN_STATUSES.has(item.status)).length;
     const warning = unconfirmed === 0 ? '' : ` ${unconfirmed === ids.length ? (unconfirmed === 1 ? 'It' : 'They') : `${unconfirmed} of them`} may already be on Facebook: `
       + 'removing the record doesn’t delete the post there, and you won’t be asked about it again. Check the page first if you’re not sure.';
     if (!await showConfirm(`Remove ${ids.length} item${ids.length === 1 ? '' : 's'} from the queue? This can’t be undone.${warning}`,
       { title: 'Remove selected items', confirmLabel: `Remove ${ids.length}`, variant: 'danger' })) return;
     setBulkBusy(true);
     try {
-      const result = await deleteExecutions(ids, unconfirmed > 0);
+      // Unconfirmed posts were warned about above; running work is always kept by the backend.
+      const result = await deleteExecutions(ids, true);
       setPicked(new Set());
       if (selectedId && result.removed.includes(selectedId)) setSelectedId(null);
       const kept = result.locked.length;
@@ -446,12 +488,12 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
     }
     if (ACTIVE_STATUSES.has(item.status) && onWatchProfile) items.push({ label: 'Watch browser', icon: <Eye className={icon} />, divider: !item.post_url, onSelect: () => onWatchProfile(item.profile_id) });
     if (onOpenAccount) items.push({ label: 'Open account', icon: <User className={icon} />, divider: !item.post_url && !ACTIVE_STATUSES.has(item.status), onSelect: () => onOpenAccount(item.profile_id) });
-    if (!['running', 'uncertain', 'needs_review'].includes(item.status)) items.push({ label: 'Remove from queue', icon: <Trash2 className={icon} />, danger: true, divider: true, onSelect: () => remove(item) });
+    if (!removeBlockedReason(item)) items.push({ label: 'Remove from queue', icon: <Trash2 className={icon} />, danger: true, divider: true, onSelect: () => remove(item) });
     return items;
   };
 
   // Shift+click picks every removable item between this one and the last one clicked.
-  const pickRange = useRangeSelect(removableAttention.map(item => item.execution_id),
+  const pickRange = useRangeSelect(removable.map(item => item.execution_id),
     (ids, on) => setPicked(current => setIds(current, ids, on)));
   const pickFor = (item: QueueExecutionItem) => ({
     checked: picked.has(item.execution_id),
@@ -460,7 +502,7 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
   });
   const renderRows = (items: QueueExecutionItem[], pickable = false) => <div className="divide-y divide-zinc-800/70">
     {items.map(item => <QueueRow key={item.execution_id} item={item} profileName={profileName(item.profile_id)}
-      device={deviceOf(item.profile_id)}
+      device={deviceOf(item.profile_id)} phone={phoneOfAccount(item.profile_id)}
       selected={item.execution_id === selectedId} actions={rowActions} busy={busyId === item.execution_id}
       pick={pickable ? pickFor(item) : undefined}
       onContextMenu={(e) => menu.open(e, itemMenu(item), `${profileName(item.profile_id)} · ${kindLabel(item)}`)}
@@ -523,37 +565,42 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
             </div>}
             {filtered.length === 0 && <EmptyState title="Nothing matches these filters" description="Try another type, batch, date, or search." />}
 
+            {filtered.length > 0 && <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/40 px-3 py-2">
+              <Checkbox checked={allPicked ? true : pickedItems.length > 0 ? 'indeterminate' : false}
+                disabled={removable.length === 0 || bulkBusy} ariaLabel="Select all shown items"
+                onCheckedChange={() => setPicked(allPicked ? new Set() : new Set(removable.map(item => item.execution_id)))} />
+              <span className="text-xs text-zinc-400">
+                {pickedItems.length > 0 ? `${pickedItems.length} selected` : `Select all ${removable.length}`}
+                {runningShown > 0 && <span className="text-zinc-600"> · {runningShown} running can’t be removed</span>}
+              </span>
+              {retryablePicked > 0 && <Button size="sm" variant="outline" className="ml-auto" loading={bulkBusy} onClick={retryPicked}
+                title={retryablePicked < pickedItems.length ? `${pickedItems.length - retryablePicked} selected can't be retried: they may already be posted or aren't failed.` : undefined}>
+                <RotateCcw className="h-3.5 w-3.5" />Retry {retryablePicked}
+              </Button>}
+              <Button size="sm" variant="outline" className={cn(retryablePicked > 0 ? '' : 'ml-auto', 'border-red-900 text-red-300 hover:bg-red-950/40')}
+                disabled={pickedItems.length === 0} loading={bulkBusy} onClick={removePicked}>
+                <Trash2 className="h-3.5 w-3.5" />Delete{pickedItems.length > 0 ? ` ${pickedItems.length}` : ''}
+              </Button>
+            </div>}
+
             {sections.attention.length > 0 && <Section title="Needs you" count={sections.attention.length} tone="warning" icon={<AlertTriangle className="h-3.5 w-3.5" />}
               collapsible open={attentionOpen} onToggle={() => setAttentionOpen(!attentionOpen)}>
-              <div className="flex items-center gap-3 border-b border-zinc-800/70 bg-zinc-900/40 px-3 py-2">
-                <Checkbox checked={allPicked ? true : pickedAttention.length > 0 ? 'indeterminate' : false}
-                  disabled={removableAttention.length === 0 || bulkBusy} ariaLabel="Select all items that need you"
-                  onCheckedChange={() => setPicked(allPicked ? new Set() : new Set(removableAttention.map(item => item.execution_id)))} />
-                <span className="text-xs text-zinc-400">
-                  {pickedAttention.length > 0 ? `${pickedAttention.length} selected` : 'Select all'}
-                  {removableAttention.length < sections.attention.length && <span className="text-zinc-600"> · {sections.attention.length - removableAttention.length} running can’t be removed</span>}
-                </span>
-                <Button size="sm" variant="outline" className="ml-auto border-red-900 text-red-300 hover:bg-red-950/40"
-                  disabled={pickedAttention.length === 0} loading={bulkBusy} onClick={removePicked}>
-                  <Trash2 className="h-3.5 w-3.5" />Delete{pickedAttention.length > 0 ? ` ${pickedAttention.length}` : ''}
-                </Button>
-              </div>
               {renderRows(sections.attention, true)}
             </Section>}
 
             {sections.now.length > 0 && <Section title="Now" count={sections.now.length} tone="accent" icon={<Loader2 className="h-3.5 w-3.5 animate-spin" />}>
-              {renderRows(sections.now)}
+              {renderRows(sections.now, true)}
             </Section>}
 
             {sections.next.length > 0 && <Section title="Up next" count={sections.next.length} icon={<Clock className="h-3.5 w-3.5" />}
               collapsible open={nextOpen} onToggle={() => setNextOpen(!nextOpen)}>
-              {renderRows(sections.next.slice(0, nextLimit))}
+              {renderRows(sections.next.slice(0, nextLimit), true)}
               {sections.next.length > nextLimit && <ShowMore remaining={sections.next.length - nextLimit} onClick={() => setNextLimit(nextLimit + NEXT_PAGE * 2)} />}
             </Section>}
 
             {(sections.finished.length > 0 || olderFinished > 0) && <Section title="Finished" count={sections.finished.length} icon={<CheckCircle2 className="h-3.5 w-3.5" />}
               collapsible open={finishedOpen} onToggle={() => setFinishedOpen(!finishedOpen)}>
-              {renderRows(sections.finished.slice(0, finishedLimit))}
+              {renderRows(sections.finished.slice(0, finishedLimit), true)}
               {sections.finished.length > finishedLimit && <ShowMore remaining={sections.finished.length - finishedLimit} onClick={() => setFinishedLimit(finishedLimit + FINISHED_PAGE * 2)} />}
               {olderFinished > 0 && <button type="button" onClick={() => setFullHistory(true)}
                 className="w-full border-t border-zinc-800/70 py-2 text-xs text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-200">

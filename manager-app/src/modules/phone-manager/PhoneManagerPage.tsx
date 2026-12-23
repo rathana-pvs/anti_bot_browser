@@ -3,13 +3,13 @@ import { setVisibleInterval } from '../../services/visibleInterval';
 import { phoneOptions } from '../../utils/phoneOptions';
 import { watchDatabase } from '../../services/databaseEvents';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
-import { AlertTriangle, Archive, ArchiveRestore, Flag, Monitor, StickyNote, ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Clock, Copy, Download, Eraser, Loader2, Eye, FolderOpen, Lock, MoreHorizontal, RefreshCw, ScanSearch, Smartphone, Square, Trash2, Upload, Usb, UserRound, Wifi, X } from 'lucide-react';
+import { AlertTriangle, Archive, ArchiveRestore, Flag, Monitor, StickyNote, ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Clock, Copy, Download, Eraser, Loader2, Eye, Lock, MoreHorizontal, RefreshCw, ScanSearch, Smartphone, Square, Trash2, Upload, Usb, UserRound, Wifi, X } from 'lucide-react';
 import { AndroidDevice, DeviceListResponse } from '../../types/device';
 import { RunningUsers, fetchDevices, fetchRunningUsers, scanDevice, stopAllUsers } from '../../services/devices';
 import {
-  AccountChange, BackupSource, CaptureResult, LibraryListing, ReadResult, LibraryStatus, MaintenanceJob, OwnBackup, PhoneIdentities, PhoneIdentityRow,
-  PhoneReservation, RecordedIdentity, RestorePreview, RestoreResult, clearInterruptedReservation, deleteOwnBackups, fetchJobs, fetchLibrary,
-  fetchLibraryStatus, fetchOwnBackups, fetchPhoneIdentities, fetchReservations, fetchRestorePreview, setLibraryLocation,
+  AccountChange, BackupSource, CaptureResult, ReadResult, LibraryStatus, MaintenanceJob, OwnBackup, PhoneIdentities, PhoneIdentityRow,
+  PhoneReservation, RecordedIdentity, RestorePreview, RestoreResult, clearInterruptedReservation, deleteOwnBackups, fetchJobs,
+  fetchLibraryStatus, fetchOwnBackups, fetchPhoneIdentities, fetchReservations, fetchRestorePreview,
   BackupFolder, createBackupFolder, renameBackupFolder, deleteBackupFolder,
   fetchLeftovers, fetchIdentityLibrary, LibraryIdentity, LibraryListingResult, setIdentityAttention, moveIdentities,
   useOriginalBackup, deleteIdentities, deleteHiddenCopies, ExportColumn, fetchExportColumns, exportIdentitiesText,
@@ -40,6 +40,7 @@ import { ScrollParentContext, useWindowedRows } from './useWindowedRows';
 import { pickFolder } from '../../services/pageInfo';
 import { isDesktopApp } from '../../services/desktopEnvironment';
 import { writeHostClipboardText } from '../../services/clipboard';
+import { nextSort, sortRows, type Sort } from './tableSort';
 
 type Section = 'devices' | 'users' | 'library' | 'pixel_images';
 
@@ -151,14 +152,12 @@ export function PhoneManagerPage({ active }: { active: boolean }) {
         {phones && section === 'devices' && <DevicesSection phones={phones} reservations={reservations} onChanged={load}
           onOpenUsers={serial => { setUsersPhone(serial); setSection('users'); }} />}
         {phones && section === 'users' && <UsersSection phones={phones.devices} library={library} serial={usersPhone}
-          onSerial={setUsersPhone} onOpenBackups={() => setSection('library')} onPhoneChanged={load} />}
+          onSerial={setUsersPhone} onPhoneChanged={load} />}
         {section === 'pixel_images' && phones && <PixelImagesSection phones={phones.devices} refreshKey={imageRefresh} />}
       </SectionPane>
       {opened.has('library') && <SectionPane shown={section === 'library'}>
         <div className="space-y-6">
           <LibrarySection phones={phones?.devices ?? []} onRestore={setRestoring} visible={active && section === 'library'} />
-          {library && <HybridLibrarySection status={library} onStatus={setLibrary} onRestore={setRestoring}
-            visible={active && section === 'library'} />}
         </div>
       </SectionPane>}
     </div>
@@ -291,11 +290,14 @@ function ReservationBadge({ reservation }: { reservation: PhoneReservation }) {
   return <Badge variant="info" title={`Held since ${since}`}><Lock className="mr-1 h-3 w-3" />{activity}</Badge>;
 }
 
-interface Sort<C extends string> { column: C; descending: boolean }
 
 type UserSortColumn = 'user' | 'identity' | 'from' | 'activity';
 const USER_SORT_COLUMNS: UserSortColumn[] = ['user', 'identity', 'from', 'activity'];
 const USER_SORT_KEY = 'phoneManager.usersSort';
+
+type LibrarySortColumn = 'account' | 'where' | 'attention' | 'backup';
+const LIBRARY_SORT_COLUMNS: LibrarySortColumn[] = ['account', 'where', 'attention', 'backup'];
+const LIBRARY_SORT_KEY = 'phoneManager.librarySort';
 
 function readSort<C extends string>(key: string, columns: C[], fallback: Sort<C>): Sort<C> {
   try {
@@ -308,12 +310,12 @@ function readSort<C extends string>(key: string, columns: C[], fallback: Sort<C>
 }
 
 /** A column heading that sorts the table: click to sort by it, click again to reverse. */
-function SortHeader<C extends string>({ column, sort, onSort, children }: {
-  column: C; sort: Sort<C>; onSort: (column: C) => void; children: ReactNode;
+function SortHeader<C extends string>({ column, sort, onSort, className = 'px-3 py-2', children }: {
+  column: C; sort: Sort<C> | null; onSort: (column: C) => void; className?: string; children: ReactNode;
 }) {
-  const active = sort.column === column;
+  const active = sort?.column === column;
   const Icon = !active ? ArrowUpDown : sort.descending ? ArrowDown : ArrowUp;
-  return <th className="px-3 py-2 font-medium" aria-sort={active ? (sort.descending ? 'descending' : 'ascending') : 'none'}>
+  return <th className={`${className} font-medium`} aria-sort={active ? (sort.descending ? 'descending' : 'ascending') : 'none'}>
     <button type="button" onClick={() => onSort(column)}
       className={`inline-flex items-center gap-1 hover:text-zinc-200 ${active ? 'text-zinc-200' : ''}`}>
       {children}<Icon className={`h-3 w-3 ${active ? '' : 'opacity-40'}`} aria-hidden="true" />
@@ -321,9 +323,9 @@ function SortHeader<C extends string>({ column, sort, onSort, children }: {
   </th>;
 }
 
-function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhoneChanged }: {
+function UsersSection({ phones, library, serial, onSerial, onPhoneChanged }: {
   phones: AndroidDevice[]; library: LibraryStatus | null; serial: string; onSerial: (serial: string) => void;
-  onOpenBackups: () => void; onPhoneChanged: () => Promise<void>;
+  onPhoneChanged: () => Promise<void>;
 }) {
   const { showConfirm, showAlert, showToast } = useAppDialog();
   const setSerial = onSerial;
@@ -673,10 +675,6 @@ function UsersSection({ phones, library, serial, onSerial, onOpenBackups, onPhon
       {identities && refreshingUsers && <span className="pb-2" title="Refreshing users">
         <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-400" aria-label="Refreshing users" /></span>}
     </div>
-    {library && !library.available && <Alert variant="info">
-      Recorded identities come from Hybrid’s backup library, which wasn’t found.{' '}
-      <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={onOpenBackups}>Choose its folder</button>.
-    </Alert>}
     {error && <Alert variant="warning">{error}</Alert>}
     {!identities && !error && <Spinner label="Loading users" />}
     {identities && identities.users.length === 0 && <EmptyState icon={<UserRound className="h-6 w-6" />}
@@ -832,7 +830,6 @@ function AllUsersDialog({ phone, operation, userIds, onClose, onStarted }: {
         A user is cleaned only when nothing is lost: it holds no Facebook login, or every login on it already has a backup.
         Users nobody has read yet are left alone; read or back them up first. Each user is checked again just before it is wiped.
       </Alert>}
-      {plan && !plan.library_available && <Alert variant="info">Hybrid’s backup library wasn’t found, so only Manager’s own backups count.</Alert>}
       {error && <Alert variant="warning">{error}</Alert>}
       {!plan && !error && <Spinner label="Checking the users" />}
       {plan && plan.users.length === 0 && <p className="text-zinc-400">None of the ticked users is on the phone any more: scan it again.</p>}
@@ -890,15 +887,6 @@ const ago = (iso: string | null) => {
   const minutes = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
   return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : minutes < 1440 ? `${Math.round(minutes / 60)} h ago` : new Date(iso).toLocaleDateString();
 };
-
-/** A backup's restore, with the phone and user it goes into. */
-function RestoreActivity({ activity }: { activity: Activity | null }) {
-  const into = activity && activity.kind !== 'waiting' ? activity.job.target : null;
-  return <>
-    <ActivityCell activity={activity} />
-    {into?.user_id != null && <p className="text-[11px] text-zinc-500">Into {into.phone_label ?? into.phone} · {into.user_name ?? `user ${into.user_id}`}</p>}
-  </>;
-}
 
 /** One user's (or backup's) read, backup or restore: running with its current step, waiting its turn, or how the last one ended. */
 function ActivityCell({ activity }: { activity: Activity | null }) {
@@ -1044,138 +1032,6 @@ function JobOutcome({ job }: { job: MaintenanceJob }) {
   </div>;
 }
 
-/** Hybrid's library is read again when the tab is shown and the listing is older than this. */
-const HYBRID_STALE_MS = 5 * 60 * 1000;
-
-/** Hybrid's backup library, read-only, below the Library. */
-function HybridLibrarySection({ status, onStatus, onRestore, visible }: {
-  status: LibraryStatus; onStatus: (status: LibraryStatus) => void; onRestore: (choice: RestoreChoice) => void; visible: boolean;
-}) {
-  const { showAlert } = useAppDialog();
-  const [listing, setListing] = useState<LibraryListing | null>(null);
-  const [error, setError] = useState('');
-  const [folder, setFolder] = useState(status.data_dir);
-  const [saving, setSaving] = useState(false);
-  const [search, setSearch] = useState('');
-  // Without a library the section is one line; "Set folder" opens it to choose where Hybrid's data is.
-  const [settingUp, setSettingUp] = useState(false);
-
-  useEffect(() => setFolder(status.data_dir), [status.data_dir]);
-
-  const listedAt = useRef(0);
-  useEffect(() => {
-    setListing(null);
-    setError('');
-    listedAt.current = 0;
-  }, [status.available, status.data_dir]);
-  // Read when first shown, and again when shown after a while; the old listing stays meanwhile.
-  useEffect(() => {
-    if (!visible || !status.available || Date.now() - listedAt.current < HYBRID_STALE_MS) return;
-    let current = true;
-    fetchLibrary()
-      .then(result => { if (current) { setListing(result); setError(''); listedAt.current = Date.now(); } })
-      .catch(reason => { if (current) setError(errorText(reason, "Could not load Hybrid's backup library")); });
-    return () => { current = false; };
-  }, [visible, status.available, status.data_dir]);
-
-  const chooseFolder = async (dataDir: string | null) => {
-    setSaving(true);
-    try {
-      onStatus(await setLibraryLocation(dataDir));
-    } catch (reason) {
-      await showAlert(errorText(reason, 'Could not use that folder'), { title: 'Folder not used', variant: 'warning' });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const accounts = useMemo(() => new Map((listing?.accounts ?? []).map(account => [account.uid, account])), [listing]);
-  const backups = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return (listing?.backups ?? []).filter(backup => !needle || [backup.filename, backup.collection, backup.account_uid,
-      accounts.get(backup.account_uid ?? '')?.name].some(value => value?.toLowerCase().includes(needle)));
-  }, [listing, accounts, search]);
-
-  return <div className="space-y-4">
-    {!status.available && !settingUp ? <p className="pt-2 text-[11px] text-zinc-500">
-      <span className="font-semibold uppercase tracking-wide">Hybrid’s library</span>: not found{' · '}
-      <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={() => setSettingUp(true)}
-        title={status.reason ?? undefined}>Set folder</button></p> : <>
-    <div className="flex items-center justify-between pt-2">
-      <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Hybrid’s library</h2>
-      {!status.available && <button type="button" className="text-[11px] text-zinc-500 hover:text-zinc-300"
-        onClick={() => setSettingUp(false)}>Hide</button>}
-    </div>
-    <div className="rounded-panel border border-border bg-surface p-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="min-w-[18rem] flex-1">
-          <Field label="Hybrid data folder" htmlFor="hybrid-data-dir"
-            description={status.custom ? 'Chosen here.' : 'Where an installed Hybrid keeps its data.'}>
-            <Input id="hybrid-data-dir" value={folder} onChange={event => setFolder(event.target.value)} spellCheck={false} />
-          </Field>
-        </div>
-        <Button size="sm" onClick={() => void chooseFolder(folder.trim() || null)} loading={saving}
-          disabled={!folder.trim() || folder.trim() === status.data_dir}><FolderOpen className="mr-1.5 h-3.5 w-3.5" />Use folder</Button>
-        {status.custom && <Button size="sm" variant="ghost" onClick={() => void chooseFolder(null)} disabled={saving}>Use default</Button>}
-      </div>
-      {status.available && status.counts && <p className="mt-3 text-[11px] text-zinc-500">
-        {status.counts.backups} backups · {status.counts.accounts} accounts · {status.counts.history} restores.
-        Read-only: nothing here changes Hybrid’s library, and passwords and 2FA secrets stay in Hybrid.
-      </p>}
-      {!status.available && <Alert variant="info" className="mt-3">{status.reason}</Alert>}
-    </div>
-    </>}
-    {error && <Alert variant="warning">{error}</Alert>}
-    {status.available && !listing && !error && <Spinner label="Loading backups" />}
-    {listing && listing.backups.length === 0 && <EmptyState icon={<Archive className="h-6 w-6" />} title="No backups yet"
-      description="Backups captured or imported in Hybrid appear here." />}
-    {listing && listing.backups.length > 0 && <>
-      <div className="max-w-xs"><Input value={search} onChange={event => setSearch(event.target.value)}
-        placeholder="Search by file, collection, name or UID" aria-label="Search backups" /></div>
-      <div className="overflow-x-auto rounded-panel border border-border">
-        <table className="w-full min-w-[48rem] text-left text-xs">
-          <thead className="bg-zinc-900 text-[11px] text-zinc-500">
-            <tr><th className="px-3 py-2 font-medium">Backup</th><th className="px-3 py-2 font-medium">Account</th>
-              <th className="px-3 py-2 font-medium">Captured from</th><th className="px-3 py-2 font-medium">Restores</th><th className="px-3 py-2" /></tr>
-          </thead>
-          <tbody>
-            {backups.map(backup => {
-              const account = backup.account_uid ? accounts.get(backup.account_uid) : undefined;
-              const last = backup.history[0];
-              return <tr key={backup.id} className="border-t border-zinc-800/70 align-top">
-                <td className="px-3 py-2.5">
-                  <p className="break-all font-medium text-zinc-100">{backup.filename}</p>
-                  <p className="text-[11px] text-zinc-500">{formatSize(backup.size)} · {backup.collection} · {fromUnix(backup.uploaded)}</p>
-                </td>
-                <td className="px-3 py-2.5">
-                  {account ? <><p className="text-zinc-100">{account.name}</p>
-                    <CopyUid uid={account.uid} className="flex" />
-                    <p className="text-[11px] text-zinc-500">{[account.has_password && 'Password saved', account.has_2fa && '2FA saved'].filter(Boolean).join(' · ') || 'No login saved'}</p></>
-                    : <span className="text-zinc-500">Not assigned</span>}
-                </td>
-                <td className="px-3 py-2.5 text-zinc-400">
-                  {backup.capture ? <><p>{backup.capture.device_name}</p><p className="text-[11px] text-zinc-500">User {backup.capture.user_id}</p></>
-                    : <span className="text-zinc-500">Imported</span>}
-                </td>
-                <td className="px-3 py-2.5 text-zinc-400">
-                  {backup.history.length === 0 ? <span className="text-zinc-500">Never</span> : <>
-                    <p>{backup.restores} succeeded{backup.history.length > backup.restores ? `, ${backup.history.length - backup.restores} failed` : ''}</p>
-                    {last && <p className="text-[11px] text-zinc-500">Last: {last.device_name}, user {last.user_id} · {fromUnix(last.restored)}</p>}
-                  </>}
-                </td>
-                <td className="px-3 py-2.5 text-right">
-                  <RestoreButton onClick={() => onRestore({ source: 'hybrid', id: backup.id, filename: backup.filename, account: account?.name ?? null })} />
-                </td>
-              </tr>;
-            })}
-          </tbody>
-        </table>
-      </div>
-      {backups.length === 0 && <p className="text-xs text-zinc-500">No backups match “{search}”.</p>}
-    </>}
-  </div>;
-}
-
 /** Opens the restore dialog for one backup. */
 function RestoreButton({ onClick, compact = false }: { onClick: () => void; compact?: boolean }) {
   return <Button size="sm" variant="outline" onClick={onClick} title="Write this backup into an Android user"
@@ -1286,18 +1142,27 @@ function RestoreManyDialog({ backups: initial, phones, onClose, onStarted }: {
         + (noFacebook.has(String(user.user_id)) ? ' · no Facebook yet' : ''),
     }));
   }, [users, noFacebookKey]);
+  // Every row lists every user; one already picked for another backup says which, and picking it swaps the two rows.
   const rowOptions = useMemo(() => {
-    const count = new Map<string, number>();
+    const holder = new Map<string, OwnBackup>();
     for (const backup of backups) {
       const target = targets[backup.id];
-      if (target) count.set(target, (count.get(target) ?? 0) + 1);
+      if (target && !holder.has(target)) holder.set(target, backup);
     }
-    return Object.fromEntries(backups.map(backup => {
-      const own = targets[backup.id];
-      return [backup.id, userOptions.filter(option => !count.get(option.value) || (option.value === own && count.get(own) === 1))];
-    }));
+    return Object.fromEntries(backups.map(backup => [backup.id, userOptions.map(option => {
+      const other = holder.get(option.value);
+      return other && other.id !== backup.id
+        ? { ...option, label: `${option.label} · picked for ${other.profile_name ?? other.identity_name ?? other.filename}` }
+        : option;
+    })]));
   }, [backups, targets, userOptions]);
-  const pick = useCallback((backupId: string, value: string) => setTargets(current => ({ ...current, [backupId]: value })), []);
+  const pick = useCallback((backupId: string, value: string) => setTargets(current => {
+    const next = { ...current, [backupId]: value };
+    for (const [otherId, target] of Object.entries(current)) {
+      if (otherId !== backupId && target === value) next[otherId] = current[backupId] ?? '';
+    }
+    return next;
+  }), []);
   const leaveOut = useCallback((backupId: string) => setRemoved(current => new Set([...current, backupId])), []);
 
   const ready = !blocked && !!users && chosen.length === backups.length && !duplicate && (withAccount.length === 0 || confirmed);
@@ -2032,9 +1897,10 @@ function LibrarySection({ phones, onRestore, visible }: {
     return () => window.clearInterval(timer);
   }, [visible]);
   const isOld = useCallback((row: LibraryIdentity) => hasOldBackup(row, STALE_DAYS, now), [now]);
-  /** The account matches the ticked account statuses (any of them); every account when none is ticked. */
-  const matchesStatus = useCallback((row: LibraryIdentity) => !accountStatus
-    || (needsAttention && row.flagged) || (hasPages && row.pages.length > 0), [accountStatus, needsAttention, hasPages]);
+  /** The account matches the ticked account statuses (any of them). With none ticked, only plain accounts:
+   * those needing attention or admin of a Page wait for their own box. */
+  const matchesStatus = useCallback((row: LibraryIdentity) => !accountStatus ? !row.flagged && row.pages.length === 0
+    : (needsAttention && row.flagged) || (hasPages && row.pages.length > 0), [accountStatus, needsAttention, hasPages]);
   useEffect(() => {
     const active = Object.entries(statuses).filter(([, checked]) => checked).map(([key]) => key);
     store(LIBRARY_STATUS_KEY, active.join(',') || 'none');
@@ -2199,7 +2065,7 @@ function LibrarySection({ phones, onRestore, visible }: {
   const query = useDeferredValue(search);
   const searchTerm = query.trim().toLowerCase();
   const [showAll, setShowAll] = useState(false);
-  useEffect(() => setShowAll(false), [place, list, showAccounts, needsAttention, hasPages]);
+  useEffect(() => setShowAll(false), [place, list, showAccounts, showUnidentified, needsAttention, hasPages]);
   const matching = useMemo(() => {
     if (!showAccounts) return [];
     return scopedAccounts.filter(row => (list === 'all' || folderKey(row.folder_id) === list)
@@ -2213,13 +2079,34 @@ function LibrarySection({ phones, onRestore, visible }: {
       && (!searchTerm || [backup.filename, backup.phone_label, backup.phone, backup.user_name, backup.collection]
         .some(value => value?.toLowerCase().includes(searchTerm))));
   }, [data, list, showUnidentified, searchTerm]);
-  const shown = useMemo(() => limitRows(matching, showAll ? 'all' : '100'), [matching, showAll]);
-  const shownIds = useMemo(() => shown.map(row => row.uid), [shown]);
+  // The table's order: none (the Library's own) or a column and direction, remembered between visits.
+  const [librarySort, setLibrarySort] = useState<Sort<LibrarySortColumn> | null>(() => {
+    const saved = readSort<LibrarySortColumn | 'none'>(LIBRARY_SORT_KEY, [...LIBRARY_SORT_COLUMNS, 'none'], { column: 'none', descending: false });
+    return saved.column === 'none' ? null : saved as Sort<LibrarySortColumn>;
+  });
+  // A click sorts by the column, the next reverses it, the third goes back to the Library's own order.
+  const sortLibraryBy = (column: LibrarySortColumn) => setLibrarySort(previous => {
+    const next = nextSort(previous, column, ['backup']);
+    window.localStorage.setItem(LIBRARY_SORT_KEY, JSON.stringify(next ?? { column: 'none', descending: false }));
+    return next;
+  });
+  // One list: the accounts, then (when ticked) the unidentified backups; a sorted column orders both together.
+  type LibraryItem = { key: string; account?: LibraryIdentity; backup?: UnidentifiedBackup };
+  const items = useMemo(() => sortRows<LibraryItem, LibrarySortColumn>([
+    ...matching.map(row => ({ key: row.uid, account: row })),
+    ...matchingBackups.map(backup => ({ key: backupRowKey(backup.id), backup })),
+  ], librarySort, (item, column) => item.account ? libraryKey(item.account, column) : unidentifiedKey(item.backup!, column)),
+  [matching, matchingBackups, librarySort]);
+  const shown = useMemo(() => limitRows(items, showAll ? 'all' : '100'), [items, showAll]);
+  const shownIds = useMemo(() => shown.map(item => item.key), [shown]);
   const toggle = useRangeSelect(shownIds, (ids, on) => setSelected(previous => setIds(previous, ids, on)));
   const windowRows = useWindowedRows(shownIds, 33);
   const chosen = useMemo(() => matching.filter(row => selected.has(row.uid)), [matching, selected]);
-  const allShownChecked = shown.length > 0 && shown.every(row => selected.has(row.uid));
-  const allChecked: boolean | 'indeterminate' = chosen.length === 0 ? false : allShownChecked ? true : 'indeterminate';
+  const chosenBackups = useMemo(() => matchingBackups.filter(backup => selected.has(backupRowKey(backup.id))), [matchingBackups, selected]);
+  const chosenCount = chosen.length + chosenBackups.length;
+  const allShownChecked = shown.length > 0 && shown.every(item => selected.has(item.key));
+  const allChecked: boolean | 'indeterminate' = chosenCount === 0 ? false : allShownChecked ? true : 'indeterminate';
+  const itemNoun = showAccounts ? showUnidentified ? 'item' : 'account' : 'backup';
   const folderName = (id: string | null) => id ? folders.find(folder => folder.id === id)?.name ?? 'the folder' : 'Other';
 
   async function act(label: string, work: () => Promise<void>, failTitle: string) {
@@ -2256,7 +2143,8 @@ function LibrarySection({ phones, onRestore, visible }: {
     }, on ? 'Not marked' : 'Mark not cleared');
   };
   const restoreChosen = async () => {
-    const ids = new Set(chosen.map(row => row.backup?.id).filter((id): id is string => !!id));
+    const ids = new Set([...chosen.map(row => row.backup?.id), ...chosenBackups.map(backup => backup.id)]
+      .filter((id): id is string => !!id));
     if (!ids.size) return;
     try {
       const all = await fetchOwnBackups();
@@ -2300,22 +2188,35 @@ function LibrarySection({ phones, onRestore, visible }: {
   };
   const removeChosen = async () => {
     const targets = chosen;
-    if (!targets.length) return;
+    const backups = chosenBackups;
+    if (!targets.length && !backups.length) return;
     if (targets.some(row => row.location !== 'unused')) {
       await showAlert('Only Unused accounts can be deleted. An account on a device keeps its saved login and backup.',
         { title: 'Not deleted', variant: 'warning' });
       return;
     }
+    const parts = [
+      targets.length ? `${targets.length} account${targets.length === 1 ? '' : 's'}` : '',
+      backups.length ? `${backups.length} unidentified backup${backups.length === 1 ? '' : 's'} (${formatSize(backups.reduce((sum, backup) => sum + backup.size, 0))})` : '',
+    ].filter(Boolean).join(' and ');
     const ok = await showConfirm(
-      `Delete ${targets.length} account${targets.length === 1 ? '' : 's'} for good? Each saved login (password, 2FA) and every ` +
-      'backup of each, including older copies kept out of sight, are removed from this computer and cannot be recovered.',
-      { title: 'Delete accounts?', confirmLabel: 'Delete', variant: 'danger' });
+      `Delete ${parts} for good? ` + (targets.length ? 'Each account’s saved login (password, 2FA) and every backup of it, including older copies ' +
+      'kept out of sight, are removed. ' : '') + 'The files are removed from this computer and cannot be recovered.',
+      { title: targets.length ? 'Delete accounts?' : 'Delete backups?', confirmLabel: 'Delete', variant: 'danger' });
     if (!ok) return;
     await act('delete', async () => {
-      const result = await deleteIdentities(targets.map(row => row.uid));
-      showToast(`Deleted ${result.deleted.length} account${result.deleted.length === 1 ? '' : 's'} and ${result.backups} backup${result.backups === 1 ? '' : 's'}`, 'success');
+      const done: string[] = [];
+      if (targets.length) {
+        const result = await deleteIdentities(targets.map(row => row.uid));
+        done.push(`${result.deleted.length} account${result.deleted.length === 1 ? '' : 's'} with ${result.backups} backup${result.backups === 1 ? '' : 's'}`);
+      }
+      if (backups.length) {
+        const result = await deleteOwnBackups(backups.map(backup => backup.id));
+        done.push(`${result.deleted.length} unidentified backup${result.deleted.length === 1 ? '' : 's'}`);
+      }
+      showToast(`Deleted ${done.join(' and ')}`, 'success');
       setSelected(new Set());
-    }, 'Accounts not deleted');
+    }, 'Not deleted');
   };
   const useOriginal = useCallback(async (row: LibraryIdentity) => {
     const ok = await showConfirm(
@@ -2447,70 +2348,76 @@ function LibrarySection({ phones, onRestore, visible }: {
             {search && <button type="button" onClick={() => setSearch('')} title="Clear the search" aria-label="Clear the search"
               className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100">
               <X className="h-3.5 w-3.5" /></button>}</div>
-          {showAccounts && <span className="text-[11px] text-zinc-500">
-            {shown.length < matching.length ? `${shown.length} of ${matching.length}` : matching.length} account{matching.length === 1 ? '' : 's'}
-            {matching.length > 100 && <>{' · '}<button type="button" className="text-blue-300 underline-offset-2 hover:underline"
-              onClick={() => setShowAll(!showAll)}>{showAll ? 'Show first 100' : 'Show all'}</button></>}</span>}
+          <span className="text-[11px] text-zinc-500">
+            {shown.length < items.length ? `${shown.length} of ${items.length}` : items.length} {itemNoun}{items.length === 1 ? '' : 's'}
+            {items.length > 100 && <>{' · '}<button type="button" className="text-blue-300 underline-offset-2 hover:underline"
+              onClick={() => setShowAll(!showAll)}>{showAll ? 'Show first 100' : 'Show all'}</button></>}</span>
         </div>
-        {showAccounts && <>
-        {chosen.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-panel border border-border bg-zinc-900/60 px-2 py-1.5">
-          <span className="px-1 text-[11px] text-zinc-400">{chosen.length} selected</span>
-          <Button size="sm" variant="outline" disabled={!!run?.status.running || !chosen.some(row => row.backup)}
-            onClick={() => void restoreChosen()} title="Restore the selected accounts' backups into users of one phone, one after another">
+        {chosenCount > 0 && <div className="flex flex-wrap items-center gap-2 rounded-panel border border-border bg-zinc-900/60 px-2 py-1.5">
+          <span className="px-1 text-[11px] text-zinc-400">{chosenCount} selected
+            {chosen.length > 0 && chosenBackups.length > 0 && ` (${chosen.length} account${chosen.length === 1 ? '' : 's'}, ${chosenBackups.length} backup${chosenBackups.length === 1 ? '' : 's'})`}</span>
+          <Button size="sm" variant="outline" disabled={!!run?.status.running || (!chosen.some(row => row.backup) && !chosenBackups.length)}
+            onClick={() => void restoreChosen()} title="Restore the selected backups into users of one phone, one after another">
             <ArchiveRestore className="mr-1.5 h-3.5 w-3.5" />Restore</Button>
           <Button size="sm" variant="outline" disabled={!!busy || !chosen.some(phoneUserOf)} loading={busy === 'backup'}
             onClick={() => void backUpChosen()}
             title={chosen.some(phoneUserOf) ? 'Back up the selected accounts’ phone users now' : 'Only accounts on a phone user can be backed up from here'}>
             {busy !== 'backup' && <Archive className="mr-1.5 h-3.5 w-3.5" />}Back up</Button>
-          <Select className="w-44" value="" placeholder={busy === 'move' ? 'Moving…' : 'Move to folder'} disabled={!!busy}
-            ariaLabel="Move the selected accounts to a folder" onValueChange={value => moveTo(chosen.map(row => row.uid), value === 'other' ? null : value)}
-            options={[...folders.map(folder => ({ value: folder.id, label: folder.name })), { value: 'other', label: 'Other (no folder)' }]} />
-          <Button size="sm" variant="outline" disabled={!!busy} loading={busy === 'mark'} onClick={() => void mark(chosen, true)}>
+          <span title={chosenBackups.length ? 'Unidentified backups stay where they are; only accounts move to folders' : undefined}>
+            <Select className="w-44" value="" placeholder={busy === 'move' ? 'Moving…' : 'Move to folder'} disabled={!!busy || !chosen.length}
+              ariaLabel="Move the selected accounts to a folder" onValueChange={value => moveTo(chosen.map(row => row.uid), value === 'other' ? null : value)}
+              options={[...folders.map(folder => ({ value: folder.id, label: folder.name })), { value: 'other', label: 'Other (no folder)' }]} /></span>
+          <Button size="sm" variant="outline" disabled={!!busy || !chosen.length} loading={busy === 'mark'} onClick={() => void mark(chosen, true)}>
             <AlertTriangle className="mr-1.5 h-3.5 w-3.5" />Mark attention</Button>
           {chosen.some(row => row.attention.manual) && <Button size="sm" variant="ghost" disabled={!!busy}
             onClick={() => void mark(chosen.filter(row => row.attention.manual), false)}>Clear mark</Button>}
           <div className="flex-1" />
           <Button size="sm" variant="danger" disabled={!!busy || chosen.some(row => row.location !== 'unused')} loading={busy === 'delete'}
-            title={chosen.some(row => row.location !== 'unused') ? 'Only Unused accounts can be deleted' : 'Delete the selected accounts, their logins and backups'}
+            title={chosen.some(row => row.location !== 'unused') ? 'Only Unused accounts can be deleted'
+              : 'Delete the selected accounts (with their logins and backups) and unidentified backups'}
             onClick={() => void removeChosen()}><Trash2 className="mr-1.5 h-3.5 w-3.5" />Delete</Button>
           <button type="button" className="rounded p-1 text-zinc-500 hover:text-zinc-200" aria-label="Clear the selection"
             onClick={() => setSelected(new Set())}><X className="h-3.5 w-3.5" /></button>
         </div>}
-        {rows.length === 0 && <EmptyState icon={<UserRound className="h-6 w-6" />} title="No accounts yet"
+        {rows.length === 0 && !(data?.unidentified.length) && <EmptyState icon={<UserRound className="h-6 w-6" />} title="No accounts yet"
           description="Import an accounts ZIP, or back up or read a user from the Android users tab." />}
-        {rows.length > 0 && shown.length === 0 && <p className="text-xs text-zinc-500">
-          {searchTerm ? 'No accounts here match the search.' : accountStatus ? 'No accounts here match the ticked statuses.' : list !== 'all'
-            ? 'This folder is empty here. Select accounts and use “Move to folder”, or drag rows onto it.' : 'No accounts here.'}</p>}
+        {(rows.length > 0 || !!data?.unidentified.length) && shown.length === 0 && <p className="text-xs text-zinc-500">
+          {searchTerm ? 'Nothing here matches the search.' : !showAccounts ? 'No unidentified backups match this view.'
+            : accountStatus ? 'No accounts here match the ticked statuses.'
+            : scopedAccounts.some(row => (list === 'all' || folderKey(row.folder_id) === list) && !matchesStatus(row))
+              ? 'Every account here needs attention or has a Page. Tick Needs attention or Has page to see them.'
+              : list !== 'all' ? 'This folder is empty here. Select accounts and use “Move to folder”, or drag rows onto it.' : 'No accounts here.'}</p>}
         {/* overflow-x-clip, not auto: a scrolling wrapper would stop the header sticking to the pane. */}
         {shown.length > 0 && <div className="overflow-x-clip rounded-panel border border-border bg-zinc-950/40">
           <table className="w-full table-fixed text-left text-xs">
             <thead className="sticky -top-5 z-10 bg-zinc-900 text-[10px] uppercase tracking-wide text-zinc-500 shadow-[inset_0_-1px_0_rgb(var(--color-border))]">
-              <tr><th className="w-9 px-3 py-2"><Checkbox checked={allChecked} ariaLabel="Select every account shown"
-                  onCheckedChange={on => setSelected(on ? new Set(shown.map(row => row.uid)) : new Set())} /></th>
+              <tr><th className="w-9 px-3 py-2"><Checkbox checked={allChecked} ariaLabel="Select every row shown"
+                  onCheckedChange={on => setSelected(on ? new Set(shownIds) : new Set())} /></th>
                 <th className="w-10 px-1 py-2 text-right font-medium">#</th>
-                <th className="w-[24%] px-2 py-2 font-medium">Account</th>
-                <th className="w-[20%] px-2 py-2 font-medium">Where</th>
-                <th className="px-2 py-2 font-medium">Attention</th>
-                <th className="w-28 px-2 py-2 font-medium">Backup</th>
+                <SortHeader column="account" sort={librarySort} onSort={sortLibraryBy} className="w-[24%] px-2 py-2">Account</SortHeader>
+                <SortHeader column="where" sort={librarySort} onSort={sortLibraryBy} className="w-[20%] px-2 py-2">Where</SortHeader>
+                <SortHeader column="attention" sort={librarySort} onSort={sortLibraryBy} className="px-2 py-2">Attention</SortHeader>
+                <SortHeader column="backup" sort={librarySort} onSort={sortLibraryBy} className="w-28 px-2 py-2">Backup</SortHeader>
                 <th className="w-44 px-3 py-2 text-right font-medium"><span className="sr-only">Actions</span></th></tr>
             </thead>
             <tbody ref={windowRows.bodyRef}>
               {windowRows.padTop > 0 && <tr aria-hidden="true"><td colSpan={7} style={{ height: windowRows.padTop, padding: 0 }} /></tr>}
-              {shown.slice(windowRows.start, windowRows.end).map((row, index) => <LibraryRow key={row.uid} row={row}
-                number={windowRows.start + index + 1}
-                checked={selected.has(row.uid)} folder={list === 'all' && row.folder_id ? folderName(row.folder_id) : null}
-                activity={row.backup ? activities.get(row.backup.id) ?? null : null} onToggle={toggle} onRestore={onRestore}
-                onDragStart={onDragRow} onEditNote={setNoting} onReveal={setRevealing} onMark={onMark} onUseOriginal={useOriginal}
-                old={isOld(row)} rowRef={windowRows.measure(row.uid)} />)}
+              {shown.slice(windowRows.start, windowRows.end).map((item, index) => {
+                const number = windowRows.start + index + 1;
+                if (item.backup) return <UnidentifiedRow key={item.key} backup={item.backup} number={number}
+                  checked={selected.has(item.key)} activity={activities.get(item.backup.id) ?? null} onToggle={toggle}
+                  onRestore={onRestore} rowRef={windowRows.measure(item.key)} />;
+                const row = item.account!;
+                return <LibraryRow key={item.key} row={row} number={number}
+                  checked={selected.has(row.uid)} folder={list === 'all' && row.folder_id ? folderName(row.folder_id) : null}
+                  activity={row.backup ? activities.get(row.backup.id) ?? null : null} onToggle={toggle} onRestore={onRestore}
+                  onDragStart={onDragRow} onEditNote={setNoting} onReveal={setRevealing} onMark={onMark} onUseOriginal={useOriginal}
+                  old={isOld(row)} rowRef={windowRows.measure(row.uid)} />;
+              })}
               {windowRows.padBottom > 0 && <tr aria-hidden="true"><td colSpan={7} style={{ height: windowRows.padBottom, padding: 0 }} /></tr>}
             </tbody>
           </table>
         </div>}
-        </>}
-        {showUnidentified && <section className="space-y-2 pt-1" aria-label="Unidentified backups">
-          <h3 className="text-xs font-semibold text-zinc-200">Unidentified backups</h3>
-          <UnidentifiedBackups key={list} backups={matchingBackups} activities={activities} onRestore={onRestore} onChanged={load} />
-        </section>}
       </div>
     </div>}
     {revealing && <CredentialsDialog identity={revealing} onClose={() => setRevealing(null)} />}
@@ -2526,6 +2433,16 @@ function LibrarySection({ phones, onRestore, visible }: {
 }
 
 /** A short tag for an attention line; the full message opens on click. */
+/** A Library row's value in a sortable column; null when it has none (no device, nothing to attend to, no backup). */
+function libraryKey(row: LibraryIdentity, column: LibrarySortColumn): string | number | null {
+  if (column === 'account') return row.name || row.uid;
+  if (column === 'where') return row.in_use?.where || row.in_use?.account?.name || adminOf(row)?.replace(/^Admin of /, '') || null;
+  if (column === 'backup') return row.backup?.created ?? null;
+  const lines = attentionLines(row);
+  // Warnings (the account's own trouble) before notes and marks, then by what they say.
+  return lines.length ? `${lines.some(line => line.tone === 'warning') ? 0 : 1} ${lines.map(attentionCode).join(' ')}` : null;
+}
+
 function attentionCode(line: { label: string; text: string }) {
   if (line.label === 'Marked') return 'Marked';
   const text = line.text.toLowerCase();
@@ -2704,7 +2621,7 @@ const LibraryRow = memo(function LibraryRow({ row, number, checked, folder, acti
       {menu.element}
     </td>
   </tr>;
-}, (previous, next) => previous.row === next.row && previous.checked === next.checked && previous.old === next.old
+}, (previous, next) => previous.row === next.row && previous.number === next.number && previous.checked === next.checked && previous.old === next.old
   && previous.folder === next.folder && sameActivity(previous.activity, next.activity) && previous.onToggle === next.onToggle
   && previous.onRestore === next.onRestore && previous.onMark === next.onMark && previous.onUseOriginal === next.onUseOriginal);
 
@@ -2724,66 +2641,69 @@ function LibraryRestoreStatus({ activity }: { activity: Activity }) {
   return <Badge className="shrink-0 whitespace-nowrap px-1.5 py-0" variant={state.variant} title={details}>{label}</Badge>;
 }
 
-/** Backups whose Facebook identity is not known: restore one (its identity is then read), or delete it. */
-function UnidentifiedBackups({ backups, activities, onRestore, onChanged }: {
-  backups: LibraryListingResult['unidentified']; activities: Map<string, Activity>; onRestore: (choice: RestoreChoice) => void;
-  onChanged: () => Promise<unknown>;
-}) {
-  const { showConfirm, showAlert, showToast } = useAppDialog();
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [deleting, setDeleting] = useState(false);
-  const chosen = backups.filter(backup => selected.has(backup.id));
-  const remove = async () => {
-    const ok = await showConfirm(`Delete ${chosen.length} unidentified backup${chosen.length === 1 ? '' : 's'} ` +
-      `(${formatSize(chosen.reduce((sum, backup) => sum + backup.size, 0))})? The files are removed from this computer and cannot be recovered.`,
-      { title: 'Delete backups?', confirmLabel: 'Delete', variant: 'danger' });
-    if (!ok) return;
-    setDeleting(true);
-    try {
-      const result = await deleteOwnBackups(chosen.map(backup => backup.id));
-      showToast(`Deleted ${result.deleted.length} backup${result.deleted.length === 1 ? '' : 's'}`, 'success');
-      setSelected(new Set());
-    } catch (reason) {
-      await showAlert(errorText(reason, 'Could not delete the backups'), { title: 'Backups not deleted', variant: 'warning' });
-    } finally {
-      setDeleting(false);
-      await onChanged();
-    }
-  };
-  if (backups.length === 0) return <p className="text-xs text-zinc-500">No unidentified backups match this view.</p>;
-  return <div className="space-y-2">
-    <div className="flex items-center gap-2">
-      <p className="flex-1 text-[11px] text-zinc-500">The account in these backups is not known. Restoring one reads who it is and files it under that account.</p>
-      <Button size="sm" variant="danger" disabled={!chosen.length} loading={deleting} onClick={() => void remove()}>
-        <Trash2 className="mr-1.5 h-3.5 w-3.5" />Delete{chosen.length ? ` (${chosen.length})` : ''}</Button>
-    </div>
-    <div className="overflow-x-auto rounded-panel border border-border">
-      <table className="w-full min-w-[40rem] text-left text-xs">
-        <thead className="bg-zinc-900 text-[11px] text-zinc-500">
-          <tr><th className="w-8 px-3 py-2"><Checkbox checked={chosen.length === 0 ? false : chosen.length === backups.length ? true : 'indeterminate'}
-              ariaLabel="Select every unidentified backup" onCheckedChange={on => setSelected(on ? new Set(backups.map(backup => backup.id)) : new Set())} /></th>
-            <th className="px-3 py-2 font-medium">Backup</th><th className="px-3 py-2 font-medium">From</th>
-            <th className="px-3 py-2 font-medium">Restore</th><th className="px-3 py-2" /></tr>
-        </thead>
-        <tbody>
-          {backups.map(backup => <tr key={backup.id} className="border-t border-zinc-800/70 align-top">
-            <td className="px-3 py-2"><Checkbox checked={selected.has(backup.id)} ariaLabel={`Select ${backup.filename}`}
-              onCheckedChange={on => setSelected(previous => setIds(previous, [backup.id], on))} /></td>
-            <td className="px-3 py-2"><p className="break-all font-medium text-zinc-100">{backup.filename}</p>
-              <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">{formatSize(backup.size)} · {fromUnix(backup.created)}
-                {backup.broken != null && <Badge variant="danger">Broken</Badge>}</p></td>
-            <td className="px-3 py-2 text-zinc-400">{backup.kind === 'imported'
-              ? <><p>Imported{backup.collection ? ` · ${backup.collection}` : ''}</p>{backup.source_filename && <p className="break-all text-[11px] text-zinc-500">{backup.source_filename}</p>}</>
-              : <p>{backup.phone_label || backup.phone} · user {backup.user_id}</p>}</td>
-            <td className="w-48 px-3 py-2"><RestoreActivity activity={activities.get(backup.id) ?? null} /></td>
-            <td className="px-3 py-2 text-right"><RestoreButton onClick={() => onRestore({ source: 'phone_manager', id: backup.id,
-              filename: backup.filename, account: null })} /></td>
-          </tr>)}
-        </tbody>
-      </table>
-    </div>
-  </div>;
+type UnidentifiedBackup = LibraryListingResult['unidentified'][number];
+/** A Library row's selection key: an account by its UID, an unidentified backup by its id. */
+const backupRowKey = (id: string) => `b:${id}`;
+
+/** An unidentified backup's value in a sortable column; it has no account name or attention. */
+function unidentifiedKey(backup: UnidentifiedBackup, column: LibrarySortColumn): string | number | null {
+  if (column === 'where') return backup.kind === 'imported' ? `Imported ${backup.collection ?? ''}` : backup.phone_label || backup.phone;
+  if (column === 'backup') return backup.created;
+  return null;
 }
+
+/** A backup whose Facebook identity is not known, as a row of the Library: restoring it reads who it is. */
+const UnidentifiedRow = memo(function UnidentifiedRow({ backup, number, checked, activity, onToggle, onRestore, rowRef }: {
+  backup: UnidentifiedBackup; number: number; checked: boolean; activity: Activity | null;
+  onToggle: (key: string, on: boolean, shiftKey: boolean) => void; onRestore: (choice: RestoreChoice) => void;
+  rowRef: (element: HTMLElement | null) => void;
+}) {
+  const imported = backup.kind === 'imported';
+  const from = imported ? `Imported${backup.collection ? ` · ${backup.collection}` : ''}`
+    : `${backup.phone_label || backup.phone || 'Phone'} · ${backup.user_name || `user ${backup.user_id}`}`;
+  const date = new Date(backup.created * 1000);
+  return <tr ref={rowRef}
+    className={`group border-t border-zinc-800/60 align-middle transition-colors first:border-t-0 ${checked ? 'bg-blue-500/[0.07]' : 'hover:bg-zinc-900/60'}`}>
+    <td className={`relative px-3 py-2 ${checked ? 'before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-blue-400' : ''}`}>
+      <Checkbox checked={checked} ariaLabel={`Select ${backup.filename}`}
+        onCheckedChange={(on, { shiftKey }) => onToggle(backupRowKey(backup.id), on, shiftKey)} /></td>
+    <td className="px-1 py-2 text-right text-[11px] tabular-nums text-zinc-500">{number}</td>
+    <td className="px-2 py-2">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-zinc-700 text-[11px] text-zinc-500">?</span>
+        <div className="min-w-0">
+          <div className="truncate font-medium text-zinc-400" title="The account in this backup is not known. Restoring it reads who it is and files it under that account.">
+            Unidentified backup</div>
+          <div className="truncate text-[10px] text-zinc-500" title={backup.filename}>{backup.filename}</div>
+        </div>
+      </div>
+    </td>
+    <td className="px-2 py-2" title={backup.source_filename ? `${from}\n${backup.source_filename}` : from}>
+      <div className="flex min-w-0 items-center gap-2">
+        {imported ? <Upload className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
+          : <Smartphone className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />}
+        <div className="min-w-0">
+          <div className="truncate text-zinc-300">{from}</div>
+          {imported && backup.source_filename && <div className="truncate text-[10px] text-zinc-500">{backup.source_filename}</div>}
+        </div>
+      </div>
+    </td>
+    <td className="px-2 py-2" />
+    <td className="px-2 py-2" title={`${fromUnix(backup.created)}\n${formatSize(backup.size)}`}>
+      {backup.broken != null ? <Badge variant="danger" className="py-0">Broken</Badge>
+        : <><time dateTime={date.toISOString()} className="block truncate text-zinc-300">
+          {date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</time>
+          <span className="block truncate text-[10px] text-zinc-500">{formatSize(backup.size)}</span></>}
+    </td>
+    <td className="px-3 py-2">
+      <div className="flex items-center justify-end gap-1.5">
+        {activity && <LibraryRestoreStatus activity={activity} />}
+        <RestoreButton compact onClick={() => onRestore({ source: 'phone_manager', id: backup.id, filename: backup.filename, account: null })} />
+      </div>
+    </td>
+  </tr>;
+}, (previous, next) => previous.backup === next.backup && previous.number === next.number && previous.checked === next.checked
+  && sameActivity(previous.activity, next.activity) && previous.onToggle === next.onToggle && previous.onRestore === next.onRestore);
 
 /** Exports accounts as `|`-separated text (columns picked and ordered here) or as a ZIP in the import
  * format. Both hold passwords and 2FA secrets in plain text. */

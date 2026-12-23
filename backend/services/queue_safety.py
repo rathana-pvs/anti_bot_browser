@@ -37,6 +37,40 @@ def repair_identity_verification_skip(execution: dict) -> bool:
     return True
 
 
+# The phone runner's checkpoint screens (automation/phone/screen.py `checkpoint`), compared as letters and digits.
+PHONE_CHECKPOINT_TEXTS = ("Confirm your identity", "We suspended your account", "Your account has been locked",
+                          "We need to confirm", "account is restricted", "confirm you're human",
+                          "confirm that you're human")
+PHONE_CHECKPOINT_ERROR = "Facebook asked to log in or verify this account on the phone"
+
+
+def _letters(value: str) -> str:
+    return "".join(ch for ch in value.casefold() if ch.isalnum())
+
+
+def repair_phone_checkpoint_skip(execution: dict) -> bool:
+    """A finished phone run that failed before publishing while the phone showed a Facebook checkpoint
+    (recorded before the runner recognised that screen) is reclassified as auth-required.
+
+    Only `failed_before_publish` with no publish tap, lease or cloud attempt: nothing was published, so
+    nothing becomes safe or unsafe to publish again."""
+    error = execution.get("error") or ""
+    if (execution.get("status") != "failed_before_publish" or not execution.get("ended_at")
+            or execution.get("scheduler_lease") or execution.get("cloud_attempt_id")
+            or execution.get("publish_tapped_at") or "screen shows [" not in error):
+        return False
+    shown = _letters(error.split("screen shows [", 1)[1])
+    if not any(_letters(text) in shown for text in PHONE_CHECKPOINT_TEXTS):
+        return False
+    now = datetime.now(timezone.utc).isoformat()
+    execution.update(status="skipped_auth_required", stage="skipped_auth_required",
+                     error=f"{PHONE_CHECKPOINT_ERROR}: {error}"[:400], stage_updated_at=now)
+    execution.setdefault("stage_history", []).append({
+        "stage": "skipped_auth_required", "timestamp": now, "reason": "phone_checkpoint_recognised_later",
+    })
+    return True
+
+
 def is_preparation_attempt(execution: dict) -> bool:
     return bool((execution.get('scheduler_lease') or {}).get('kind') == 'preparer'
                 and execution.get('preparation_mode') in {'brief', 'extended'})

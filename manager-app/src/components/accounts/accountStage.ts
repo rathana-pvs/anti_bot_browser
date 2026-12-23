@@ -14,7 +14,8 @@ const HISTORY_STATUS: Record<string, string> = {
 /** Account/session health comes from history; job, browser and proxy errors have their own indicators. */
 export function stageView(profile: Profile, health?: AccountHealth): StageView {
   const hold = profile.account?.on_hold;
-  if (hold || health?.stage === 'on_hold') {
+  // A Facebook checkpoint shows as Attention even while the account is held; the hold still applies.
+  if ((hold || health?.stage === 'on_hold') && health?.stage !== 'attention') {
     const note = hold?.note || health?.hold_note;
     return { stage: 'on_hold', reason: `On hold${note ? `: ${note}` : ''}.`, health };
   }
@@ -23,5 +24,8 @@ export function stageView(profile: Profile, health?: AccountHealth): StageView {
     label: `${HISTORY_KIND[item.kind] || 'Post'} · ${HISTORY_STATUS[item.status] || item.status.replace(/_/g, ' ')}`,
     detail: item.error || undefined, at: item.at, executionId: item.execution_id,
   }));
-  return { stage: health.stage, reason: health.reason, health, evidence };
+  // A held account that needs attention says so: the hold still stops all automatic work.
+  const reason = health.stage === 'attention' && (hold || health.held_since)
+    ? `${health.reason} The account is on hold: nothing automatic runs until you release it.` : health.reason;
+  return { stage: health.stage, reason, health, evidence };
 }

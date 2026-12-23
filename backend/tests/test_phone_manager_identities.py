@@ -19,6 +19,9 @@ from backend.tests.test_phone_manager_restore import (  # noqa: F401 (fixture)
     restore_worker,
 )
 
+# Facebook data with nobody logged in: the restore tests' previous data without its login file.
+OLD = {name: data for name, data in OLD.items() if not name.endswith("authentication.xml")}
+
 ANN, BOB = "61500000001", "61500000002"
 
 

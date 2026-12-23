@@ -454,11 +454,10 @@ def replace_proxy(profile_id: str, proxy_id: str) -> dict:
     if android_network.is_direct(config):
         return _direct_to_proxy(profile_id, proxy_id)
     if database := database_for("accounts", PROFILES_DIR):
-        _replace_phone_proxy(database, profile_id, proxy_id, previous, client, serial, user_id)
+        tried = _replace_phone_proxy(database, profile_id, proxy_id, previous, client, serial, user_id)
         if previous and previous.get("held_by_phone") and not previous.get("password") and previous["id"] != proxy_id:
             proxy_service.delete_proxy(previous["id"])
-        try_sync_details(profile_id)
-        return android_network.verify(profile_id)
+        return _switched(profile_id, tried)
     with android_devices.phone_lock(serial):
         tried = _with_user(client, serial, user_id, lambda: _try_proxy(client, serial, user_id, entry))
     if not tried.get("applied"):
@@ -468,8 +467,20 @@ def replace_proxy(profile_id: str, proxy_id: str) -> dict:
     # A placeholder only kept the old proxy from being given away; it can't be used without its password.
     if previous and previous.get("held_by_phone") and not previous.get("password") and previous["id"] != proxy_id:
         proxy_service.delete_proxy(previous["id"])
+    return _switched(profile_id, tried)
+
+
+def _switched(profile_id: str, tried: dict) -> dict:
+    """Saves what the switch itself proved: traffic reached the internet through the new proxy, from
+    this exit IP. The full check (DNS, exit country and time zone, IPv6) is the Verify button's, and
+    opening the account runs it before anything uses the account. Running it here kept the person
+    waiting on a slow proxy for up to a minute after the phone had already switched."""
+    exit_info = tried.get("exit") or {}
+    result = {"checked_at": utc_now(), "mode": "proxy", "status": "tunnel_on", "exit_ip": exit_info.get("ip"),
+              "exit_timezone": None, "reason": "Switched to the new proxy; not fully checked yet."}
+    android_network._save(profile_id, result)
     try_sync_details(profile_id)
-    return android_network.verify(profile_id)
+    return result
 
 
 def _replace_phone_proxy(database, profile_id, proxy_id, previous, client, serial, user_id):
@@ -510,6 +521,7 @@ def _replace_phone_proxy(database, profile_id, proxy_id, previous, client, seria
         with database.transaction():
             proxy_operations.record(database, kind, operation, "settled", intent, {"applied": True})
             android_devices.release_job(serial, holder)
+    return tried
 
 
 def reconcile_proxy_moves():

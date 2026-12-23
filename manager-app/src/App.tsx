@@ -21,6 +21,7 @@ import {
   fetchSystemStats,
   fetchProxies,
 } from './services/api';
+import { fetchIdentityLibrary, setIdentityAttention } from './services/phoneManager';
 import { writeHostClipboardText } from './services/clipboard';
 import { waitForBackend } from './services/backendStartup';
 import { BackendConnectionScreen } from './components/BackendConnectionScreen';
@@ -465,6 +466,33 @@ export const App: React.FC = () => {
     }
   };
 
+  // The same mark as the Library's "Mark attention", kept on the account's Facebook identity.
+  const markAttention = async (profile: Profile) => {
+    const uid = profile.account?.facebook_uid;
+    if (!uid) return;
+    try {
+      const library = await fetchIdentityLibrary();
+      const mark = library.identities.find(row => row.uid === uid)?.attention.manual;
+      if (mark) {
+        const clear = await showConfirm(
+          `${profile.name} is marked as needing attention${mark.note ? `: “${mark.note}”` : ''}. Clear the mark?`,
+          { title: 'Clear attention mark', confirmLabel: 'Clear mark' },
+        );
+        if (!clear) return;
+        await setIdentityAttention(uid, false);
+        showToast(`Cleared the mark on ${profile.name}.`, 'success');
+      } else {
+        const note = await showPrompt(`Why does ${profile.name} need attention? (optional)`,
+          { title: 'Mark as needing attention', confirmLabel: 'Mark', placeholder: 'e.g. check the email', defaultValue: '' });
+        if (note === null) return;
+        await setIdentityAttention(uid, true, note);
+        showToast(`Marked ${profile.name} as needing attention.`, 'success');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Couldn’t change the attention mark.', 'error');
+    }
+  };
+
   const renameAccount = async (profile: Profile) => {
     const name = (await showPrompt('Choose a new name for this account.', { title: `Rename ${profile.name}`, confirmLabel: 'Rename', defaultValue: profile.name, placeholder: 'Account name' }))?.trim();
     if (!name || name === profile.name) return;
@@ -481,6 +509,7 @@ export const App: React.FC = () => {
   const handlers: AccountHandlers = {
     rename: (profile) => { void renameAccount(profile); },
     toggleHold: (profile) => { void toggleHold(profile); },
+    markAttention: (profile) => { void markAttention(profile); },
     cleanPhone,
     changeProxy: setChangeProxyFor,
     fillPageInfo: (profiles) => openForResult(() => setPageInfoFor(profiles)),
@@ -654,6 +683,7 @@ export const App: React.FC = () => {
               section={page === 'queue' ? 'queue' : 'post'}
               onSectionChange={setPage}
               profiles={profiles}
+              devices={devices}
               queueRequest={queueRequest}
               reelRequest={reelRequest}
               onAttentionChange={setCampaignAttention}

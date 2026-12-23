@@ -108,6 +108,18 @@ def test_clean_clears_every_app_and_the_gallery_then_forgets_the_account(account
     assert android_clean.progress("profile_020")["state"] == "done"
 
 
+def test_a_cleaned_account_keeps_its_attention_and_leaves_no_stored_account(account, monkeypatch):
+    from backend.modules.phone_manager import identities
+    from backend.stores import accounts as account_store
+    kept, removed = [], []
+    monkeypatch.setattr(identities, "keep_attention", kept.append)
+    real_remove = account_store.remove
+    monkeypatch.setattr(account_store, "remove", lambda path: (removed.append(path.name), real_remove(path)))
+    clean(FakePhone())
+    assert kept == ["profile_020"] and removed == ["profile_020"]
+    assert not (account.root / "profile_020").exists()
+
+
 def test_a_user_on_screen_stays_running(account):
     phone = FakePhone(running=True, on_screen=True)
     progress = clean(phone)

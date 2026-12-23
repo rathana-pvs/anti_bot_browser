@@ -13,6 +13,7 @@ the account and phone locks and has checked the account's network before startin
   phone_runner.py --serial S --user 11 --task page_info --plan FILE   (fill the Page's empty About fields)
   phone_runner.py --serial S --user 11 --task add_email --plan FILE   (add and confirm a new email)
   phone_runner.py --serial S --user 11 --task create_page --plan FILE (create a Page, switch into it)
+  phone_runner.py --serial S --user 11 --task switch_page        (switch from the profile into its first Page)
 """
 
 import argparse
@@ -35,6 +36,7 @@ from phone.job import run_comment, run_get_ready, run_home_icon, run_post, run_w
 from phone.email_update import run_email_update  # noqa: E402
 from phone.page_create import run_page_create  # noqa: E402
 from phone.page_info import run_page_info  # noqa: E402
+from phone.page_switch import run_page_switch  # noqa: E402
 from warming_options import normalize_warming_options  # noqa: E402
 
 
@@ -61,6 +63,8 @@ async def main(args) -> dict:
         if args.task == "create_page":
             return await run_page_create(device, json.loads(Path(args.plan).read_text(encoding="utf-8")), emit,
                                          dry_run=args.dry_run)
+        if args.task == "switch_page":
+            return await run_page_switch(device, emit)
         if args.task == "warming":
             started = time.time()
             return await run_warming(device, normalize_warming_options(json.loads(args.warming_options)), emit,
@@ -78,7 +82,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Phone job runner")
     parser.add_argument("--serial", required=True)
     parser.add_argument("--user", type=int, required=True, help="Android user of the account")
-    parser.add_argument("--task", required=True, choices=["photo", "reel", "comment", "get_ready", "home_icon", "warming", "page_info", "add_email", "create_page"])
+    parser.add_argument("--task", required=True, choices=["photo", "reel", "comment", "get_ready", "home_icon", "warming", "page_info", "add_email", "create_page", "switch_page"])
     parser.add_argument("--kind", choices=["photo", "reel"], default="photo", help="comment task: the post's kind")
     parser.add_argument("--media")
     parser.add_argument("--caption", default="")

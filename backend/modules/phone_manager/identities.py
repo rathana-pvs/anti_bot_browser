@@ -98,6 +98,17 @@ def identity_from(read: Reader) -> dict[str, Any]:
     return {"uid": uid, "name": name}
 
 
+def archive_has_login(path: Path) -> bool:
+    """Whether a backup holds Facebook's login file at all (readable or not). True when the archive
+    can't be read, so a caller never takes an unreadable backup for an empty one."""
+    names = {f"data/data/{PACKAGE}/{name}" for name in AUTH_FILES}
+    try:
+        with gzip.open(path, "rb") as raw, tarfile.open(fileobj=raw, mode="r|") as tar:
+            return any(member.name in names for member in tar)
+    except (OSError, EOFError, tarfile.TarError):
+        return True
+
+
 def identity_in_archive(path: Path) -> dict[str, Any]:
     """The identity a Hybrid-format backup holds, read offline. {uid: None} when it holds none or
     the archive can't be read."""

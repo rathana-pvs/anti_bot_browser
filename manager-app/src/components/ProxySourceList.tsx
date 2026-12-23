@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Folder, KeyRound, Layers, Plus, Settings2 } 
 import { PROXY_FOLDERS, ProxyItem, ProxySource } from '../types/proxy';
 import { ALL_FOLDERS } from './accounts/FolderList';
 import { cn } from './ui/cn';
+import { SourceUsageBar, UsageEntry } from './ProxyUsage';
 
 export const ALL_SOURCES = '__all_sources__';
 
@@ -15,10 +16,12 @@ export const ProxySourceList: React.FC<{
   onSelect: (sourceId: string, folder: string) => void;
   onAdd: () => void;
   onEdit: (source: ProxySource) => void;
-}> = ({ sources, proxies, sourceId, folder, onSelect, onAdd, onEdit }) => {
+  /** This billing period's usage of each Webshare source with a key. */
+  usage?: Record<string, UsageEntry>;
+}> = ({ sources, proxies, sourceId, folder, onSelect, onAdd, onEdit, usage = {} }) => {
   const inSource = (id: string) => (proxy: ProxyItem) => id === ALL_SOURCES || (proxy.source_id || 'default') === id;
 
-  const row = (id: string, label: string, icon: ReactNode, count: number, extra?: ReactNode, title?: string) => {
+  const row = (id: string, label: string, icon: ReactNode, count: number, extra?: ReactNode, title?: string, below?: ReactNode) => {
     const open = sourceId === id;
     const current = open && folder === ALL_FOLDERS;
     const Chevron = open ? ChevronDown : ChevronRight;
@@ -33,6 +36,7 @@ export const ProxySourceList: React.FC<{
         </button>
         {extra}
       </div>
+      {below}
       {open && <div className="space-y-0.5 py-0.5">
         {PROXY_FOLDERS.map(name => {
           const active = folder === name;
@@ -65,7 +69,8 @@ export const ProxySourceList: React.FC<{
           className="mr-1 rounded p-1 text-zinc-500 opacity-0 outline-none hover:bg-zinc-700 hover:text-zinc-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-blue-500 group-hover:opacity-100">
           <Settings2 className="h-3 w-3" />
         </button>,
-        `${source.provider_label} · ${source.protocol.toUpperCase()}${source.provider === 'webshare' ? (source.key_set ? ' · API key saved' : ' · no API key yet') : ''}`))}
+        `${source.provider_label} · ${source.protocol.toUpperCase()}${source.provider === 'webshare' ? (source.key_set ? ' · API key saved' : ' · no API key yet') : ''}`,
+        source.provider === 'webshare' && source.key_set ? <SourceUsageBar entry={usage[source.id]} /> : undefined))}
       <p className="px-2.5 pt-3 text-[11px] leading-relaxed text-zinc-500">Folders update automatically from assignments and speed checks.</p>
     </nav>
   </aside>;

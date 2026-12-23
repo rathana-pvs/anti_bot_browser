@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Check, Copy, Monitor, PanelRightClose, Pin, PinOff, Smartphone } from 'lucide-react';
-import { executeProfileAction, fetchProfiles } from './services/api';
+import { BACKEND_BASE, executeProfileAction, fetchProfiles, initializeBackendSession } from './services/api';
 import { openAccountOnPhone } from './services/devices';
 import { writeHostClipboardText } from './services/clipboard';
 import { setVisibleInterval } from './services/visibleInterval';
@@ -13,6 +13,7 @@ import { PhoneDrop, PhoneFilesDialog } from './components/accounts/PhoneFilesDia
 import { STATUS_LABEL, STATUS_TONE, isAndroid, isOnScreen, phoneOf, phoneStatus } from './components/accounts/accountModel';
 import { IconButton } from './components/ui/IconButton';
 import { Spinner } from './components/ui/Spinner';
+import { Button } from './components/ui/Button';
 import { Select } from './components/ui/Select';
 import { cn } from './components/ui/cn';
 import { useAppDialog } from './components/ui/AppDialogProvider';
@@ -25,6 +26,7 @@ const PROFILE_POLL_MS = 5000;
  */
 export function LiveWindowApp({ profileId }: { profileId: string }) {
   const [profile, setProfile] = useState<Profile | null | undefined>(undefined);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   // The account the phone is switching to, while Open on phone runs for it.
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
@@ -42,13 +44,25 @@ export function LiveWindowApp({ profileId }: { profileId: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    const load = () => fetchProfiles()
-      .then(list => {
+    let loading = false;
+    setLoadError(null);
+    const load = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        // Startup may have failed to obtain the private service session. Retrying must recover it too.
+        if (!BACKEND_BASE) await initializeBackendSession();
+        const list = await fetchProfiles();
         if (cancelled) return;
         setProfiles(list);
         setProfile(list.find(item => item.id === profileId) ?? null);
-      })
-      .catch(() => undefined);
+        setLoadError(null);
+      } catch (error) {
+        if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error));
+      } finally {
+        loading = false;
+      }
+    };
     load();
     const stop = setVisibleInterval(load, PROFILE_POLL_MS);
     return () => { cancelled = true; stop(); };
@@ -98,7 +112,14 @@ export function LiveWindowApp({ profileId }: { profileId: string }) {
   };
   const dock = () => void invoke('dock_live_window').catch(() => undefined);
 
-  if (profile === undefined) return <div className="flex h-screen items-center justify-center bg-background"><Spinner /></div>;
+  if (profile === undefined) return <div className="flex h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center text-sm text-muted">
+    {loadError ? <>
+      <p className="font-semibold text-foreground">Could not load this account</p>
+      <p role="alert" className="max-w-full whitespace-pre-wrap break-words">{loadError}</p>
+      <p>Checking again every few seconds while this window is visible.</p>
+      <Button variant="outline" onClick={() => setReloadKey(key => key + 1)}>Retry</Button>
+    </> : <><Spinner /><p>Loading account…</p></>}
+  </div>;
   if (profile === null) return <div className="flex h-screen flex-col items-center justify-center gap-2 bg-background p-6 text-center text-sm text-muted">
     <p className="font-semibold text-foreground">This account no longer exists</p>
     <p>It was deleted or moved. Close this window.</p>
@@ -118,6 +139,10 @@ export function LiveWindowApp({ profileId }: { profileId: string }) {
     : job.profile_id === profile.id || !job.account_name ? cap(job.activity) : `${cap(job.activity)} for ${job.account_name}`;
 
   return <div onContextMenu={event => event.preventDefault()} className="flex h-screen flex-col overflow-hidden bg-background font-sans text-zinc-100">
+    {loadError && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-amber-800 bg-amber-950 p-2 text-xs text-amber-200">
+      <span className="min-w-0 flex-1 break-words">Could not refresh this account: {loadError}</span>
+      <Button variant="outline" size="sm" onClick={() => setReloadKey(key => key + 1)}>Retry</Button>
+    </div>}
     <header className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-surface pl-3 pr-1 text-xs">
       {android ? <Smartphone aria-hidden="true" className="h-4 w-4 text-muted" /> : <Monitor aria-hidden="true" className="h-4 w-4 text-muted" />}
       {android && siblings.length > 1

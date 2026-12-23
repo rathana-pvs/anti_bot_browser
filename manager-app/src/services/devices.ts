@@ -1,8 +1,13 @@
 import { AndroidNetwork, Profile } from '../types/profile';
 import { AndroidDevice, AndroidUserRow, DeviceListResponse, SetupProgress, SetupStepStatus, SwitchReadiness, TakeOverResult } from '../types/device';
-import { API_BASE, apiError, backendWebSocketUrl, fetchPolledJson } from './api';
+import { API_BASE, apiError, backendWebSocketUrl, fetchPolledJson, lastPolledJson } from './api';
 
 const devicePath = (serial: string) => `${API_BASE}/devices/${encodeURIComponent(serial)}`;
+
+/** The phones as last listed in this window, at once: a fresh list asks every phone and can be slow. */
+export function cachedDevices(): DeviceListResponse | undefined {
+  return lastPolledJson<DeviceListResponse>(`${API_BASE}/devices`);
+}
 
 export function fetchDevices(): Promise<DeviceListResponse> {
   return fetchPolledJson<DeviceListResponse>(`${API_BASE}/devices`, res => apiError(res, 'Failed to load phones'));

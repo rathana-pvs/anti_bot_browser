@@ -1,4 +1,4 @@
-import { Copy, Download, Eye, Eraser, Shuffle, FolderInput, FolderMinus, FolderPlus, Hand, ImagePlus, Mail, Pause, PencilLine, Play, Square, Trash2, ExternalLink, Wand2 } from 'lucide-react';
+import { AlertTriangle, Copy, Download, Eye, Eraser, Shuffle, FolderInput, FolderMinus, FolderPlus, Hand, ImagePlus, Mail, Pause, PencilLine, Play, Square, Trash2, ExternalLink, Wand2 } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import type { ActionMenuItem } from '../ui/ActionMenu';
 import { isAndroid, type AccountTab } from './accountModel';
@@ -34,6 +34,8 @@ export interface AccountHandlers {
   updateEmail: (profiles: Profile[]) => Promise<boolean> | void;
   /** Phone accounts: wipe the Android user back to empty and delete the account. */
   cleanPhone: (profile: Profile) => Promise<boolean>;
+  /** Phone accounts: set or clear the person's own attention mark on its Facebook identity, as in the Library. */
+  markAttention: (profile: Profile) => void;
 }
 
 const browserOpen = (profile: Profile) => profile.status === 'running' || profile.status === 'paused';
@@ -79,6 +81,10 @@ export function accountMenu(profile: Profile, handlers: AccountHandlers, { inclu
       changeProxyItem(profile, handlers),
       renameItem(profile, handlers),
       { label: 'Move to folder…', icon: <FolderInput className={icon} />, onSelect: () => handlers.moveToGroup([profile]) },
+      { label: 'Mark attention…', icon: <AlertTriangle className={icon} />, disabled: !profile.account?.facebook_uid,
+        hint: profile.account?.facebook_uid ? 'Flag this Facebook account for a later look, with an optional note; also shown in the Library. Asks to clear an existing mark.'
+          : 'Its Facebook ID isn’t known yet.',
+        onSelect: () => handlers.markAttention(profile) },
       { label: 'Copy account ID', icon: <Copy className={icon} />, onSelect: () => handlers.copyId(profile) },
       { label: 'Clean phone user…', icon: <Eraser className={icon} />, danger: true, divider: true,
         hint: 'Clears Facebook, the companion app and the gallery in this Android user, then deletes the account. The user stays, empty.',

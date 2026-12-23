@@ -37,6 +37,11 @@ def database_for(domain: str, path: Path) -> Database | None:
     return database if path.resolve().is_relative_to(database.path.parent.parent) else None
 
 
+def bound() -> Database | None:
+    """The app database while the backend owns its data root, for data no legacy file ever held."""
+    return _database
+
+
 def active_domains() -> frozenset[str]:
     return _domains
 

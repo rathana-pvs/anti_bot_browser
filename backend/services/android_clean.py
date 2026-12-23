@@ -104,9 +104,18 @@ def _record_cleaned(serial: str, user_id: int, user_serial: int | None) -> None:
 
 
 def _forget_account(profile_id: str) -> None:
-    """The same as deleting the account on this PC: its proxy is freed and its folder removed."""
+    """The same as deleting the account on this PC: an attention reason it had stays with its identity
+    in the Library, its proxy is freed, and its stored account and folder are removed."""
+    from backend.modules.phone_manager.identities import keep_attention
+    from backend.stores import accounts as account_store
+    path = PROFILES_DIR / profile_id
+    keep_attention(profile_id)
     proxy_service.release_proxy(profile_id)
-    shutil.rmtree(PROFILES_DIR / profile_id, ignore_errors=True)
+    try:
+        account_store.remove(path)
+    except OSError as exc:
+        print(f"[Android] Could not remove the stored account {profile_id}: {exc}")
+    shutil.rmtree(path, ignore_errors=True)
 
 
 STEPS = (

@@ -260,6 +260,9 @@ def test_the_library_endpoint_reads_attention_from_account_health(tmp_path, monk
         "stage": stages[profile_id], "reason": f"{profile_id} reason"})
     # The account "gone" is removed: its identity keeps the reason and becomes Unused.
     identities.keep_attention("gone")
+    # A reason kept while the account was held once carried the hold; it is dropped on read, and saved.
+    from backend.modules.phone_manager import router as phone_router
+    library.remember_attention("33333", "gone reason" + phone_router.STALE_HOLD_SENTENCE, 5.0)
     import shutil
     shutil.rmtree(tmp_path / "profiles" / "gone")
     library.set_attention("22222", True, "check")
@@ -273,7 +276,9 @@ def test_the_library_endpoint_reads_attention_from_account_health(tmp_path, monk
     assert rows["11111"]["location"] == "on_device" and rows["11111"]["flagged"]
     assert rows["11111"]["attention"]["system"] == {"profile_id": "locked", "reason": "locked reason"}
     assert rows["22222"]["attention"]["manual"]["note"] == "check" and rows["22222"]["attention"]["system"] is None
-    assert rows["33333"]["location"] == "unused" and rows["33333"]["attention"]["last"]["reason"] == "gone reason"
+    assert rows["33333"]["location"] == "unused" and rows["33333"]["attention"]["last"] == {"reason": "gone reason", "at": 5.0}
+    stored = next(row for row in library.library_rows()["identities"] if row["uid"] == "33333")
+    assert (stored["attention_last"], stored["attention_last_at"]) == ("gone reason", 5.0)
     assert "password" not in rows["11111"] and rows["11111"]["backup"]["filename"]
 
     assert api.put("/api/phone-manager/identities/22222/attention", json={"on": False}).status_code == 200

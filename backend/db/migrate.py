@@ -65,7 +65,22 @@ def application_migrations():
         .replace("queue_execution_id   TEXT,", "queue_execution_id   TEXT REFERENCES queue_executions(execution_id) ON DELETE SET NULL,"),
         "INSERT INTO container_owners SELECT * FROM container_owners_v1",
         "DROP TABLE container_owners_v1",
-    )), **library_migrations()}
+    )), "proxy_usage": (PROXY_USAGE_V1,), **library_migrations()}
+
+
+# Bandwidth Webshare reports for each proxy IP, summed per hour from its activity log (proxy_usage).
+PROXY_USAGE_V1 = (
+    """CREATE TABLE proxy_usage_hourly (
+        source_id TEXT NOT NULL, address TEXT NOT NULL, hour TEXT NOT NULL,
+        bytes INTEGER NOT NULL, requests INTEGER NOT NULL, failed INTEGER NOT NULL,
+        partial INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (source_id, address, hour)
+    )""",
+    "CREATE INDEX proxy_usage_hourly_hour ON proxy_usage_hourly(hour)",
+    """CREATE TABLE proxy_usage_cursor (
+        source_id TEXT PRIMARY KEY, synced_until TEXT NOT NULL, last_error TEXT, updated_at REAL NOT NULL
+    )""",
+)
 
 
 def apply_step(db, module, version, statements):

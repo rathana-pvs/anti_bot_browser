@@ -67,6 +67,11 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
   const pointerDown = useRef(false);
   const videoWaitRef = useRef<number | null>(null);
   const busyRetryRef = useRef<number | null>(null);
+  const reconnectRef = useRef<number | null>(null);
+  const stableRef = useRef<number | null>(null);
+  const reconnectAttempts = useRef(0);
+  const onScreenRef = useRef(onScreen);
+  onScreenRef.current = onScreen;
   // Set while a queued job drives the phone: the screen is shown but taps and keys are off.
   const [viewOnly, setViewOnly] = useState<string | null>(null);
   const userName = runtime.android_user_name || `User ${runtime.android_user_id}`;
@@ -125,6 +130,10 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
     videoWaitRef.current = null;
     if (busyRetryRef.current !== null) window.clearTimeout(busyRetryRef.current);
     busyRetryRef.current = null;
+    if (reconnectRef.current !== null) window.clearTimeout(reconnectRef.current);
+    reconnectRef.current = null;
+    if (stableRef.current !== null) window.clearTimeout(stableRef.current);
+    stableRef.current = null;
     socketRef.current?.close();
     socketRef.current = null;
     if (decoderRef.current && decoderRef.current.state !== 'closed') decoderRef.current.close();
@@ -137,8 +146,9 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
     if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify(message));
   };
 
-  const start = () => {
+  const start = (retrying = false) => {
     stop();
+    if (!retrying) reconnectAttempts.current = 0;
     if (typeof VideoDecoder === 'undefined') {
       setState({ kind: 'error', message: 'This app’s web view can’t decode video (WebCodecs is unavailable), so the phone screen can’t be shown.' });
       return;
@@ -153,6 +163,19 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
     // The web view may pick a hardware decoder that refuses the stream; the software ones decode it.
     let acceleration: HardwareAcceleration = 'no-preference';
     const fail = (message: string) => { setState({ kind: 'error', message }); stop(); };
+    const reconnect = (message: string) => {
+      fail(message);
+      // Only retry while this account is still reported on screen.
+      if (!onScreenRef.current || reconnectAttempts.current >= 3) return;
+      const attempt = ++reconnectAttempts.current;
+      const delay = 1000 * 2 ** (attempt - 1);
+      setState({ kind: 'error', message: `${message} Retrying in ${delay / 1000}s (${attempt}/3)…` });
+      reconnectRef.current = window.setTimeout(() => {
+        reconnectRef.current = null;
+        if (onScreenRef.current) startRef.current(true);
+        else setState({ kind: 'error', message: `${message} Automatic reconnect stopped because this account is no longer on screen.` });
+      }, delay);
+    };
 
     const draw = (frame: VideoFrame) => {
       if (socketRef.current !== socket) { frame.close(); return; }
@@ -187,6 +210,8 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
           if (videoWaitRef.current !== null) window.clearTimeout(videoWaitRef.current);
           videoWaitRef.current = null;
           setState({ kind: screenAwake ? 'live' : 'asleep' });
+          // A single frame does not prove a stable connection: avoid endless reconnect loops.
+          stableRef.current = window.setTimeout(() => { reconnectAttempts.current = 0; }, 10000);
         }
       }
       frame.close();
@@ -217,8 +242,16 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
     socket.binaryType = 'arraybuffer';
     socketRef.current = socket;
     videoWaitRef.current = window.setTimeout(() => {
-      if (socketRef.current === socket && !receivedFrame) fail('The phone did not finish connecting. Check the phone, then reconnect.');
-    }, 180000);
+      if (socketRef.current === socket && !receivedFrame) reconnect('The local screen connection did not open within 30 seconds.');
+    }, 30000);
+    socket.onopen = () => {
+      if (socketRef.current !== socket) return;
+      if (videoWaitRef.current !== null) window.clearTimeout(videoWaitRef.current);
+      // Switching Android users can take longer than opening the local WebSocket.
+      videoWaitRef.current = window.setTimeout(() => {
+        if (socketRef.current === socket && !receivedFrame) fail('The phone did not finish starting the screen within 180 seconds. Check the phone, then reconnect.');
+      }, 180000);
+    };
     // Handle messages strictly in order: configuring the decoder is async.
     let queue = Promise.resolve();
     const handle = async (event: MessageEvent) => {
@@ -294,10 +327,12 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
         if (socketRef.current === socket) fail(`The phone’s video couldn’t be decoded (${error instanceof Error ? error.message : String(error)}).`);
       });
     };
-    socket.onerror = () => { if (socketRef.current === socket) fail('Couldn’t connect to the phone screen. Check that the local service is running.'); };
-    socket.onclose = () => {
-      if (socketRef.current === socket) setState(current => current.kind === 'live' || current.kind === 'connecting' || current.kind === 'asleep'
-        ?{ kind: 'error', message: 'The phone screen disconnected.' } : current);
+    socket.onerror = () => { if (socketRef.current === socket) reconnect('Couldn’t connect to the phone screen. Check that the local service is running.'); };
+    socket.onclose = event => {
+      if (socketRef.current !== socket) return;
+      const message = `The phone screen disconnected (WebSocket ${event.code}${event.reason ? `: ${event.reason}` : ''}).`;
+      if ([1006, 1011, 1012, 1013].includes(event.code)) reconnect(message);
+      else fail(message);
     };
   };
 
@@ -453,7 +488,7 @@ export function PhoneLiveView({ runtime, autoStart = false, screenOnly = false, 
           </p>
           {state.kind === 'busy' && <p className="-mt-2 flex items-center gap-1.5 text-xs text-zinc-500"><Spinner className="h-3 w-3" />Checking every few seconds</p>}
           {state.kind === 'asleep' && !viewOnly && <Button size="sm" onClick={() => send({ type: 'key', keycode: KEY_WAKEUP })}>Wake phone</Button>}
-          {(state.kind === 'idle' || state.kind === 'error' || state.kind === 'busy') && <Button size="sm" variant={state.kind === 'busy' ? 'outline' : 'primary'} onClick={start}>{state.kind === 'error' ? 'Reconnect' : state.kind === 'busy' ? 'Try now' : 'View screen'}</Button>}
+          {(state.kind === 'idle' || state.kind === 'error' || state.kind === 'busy') && <Button size="sm" variant={state.kind === 'busy' ? 'outline' : 'primary'} onClick={() => start()}>{state.kind === 'error' ? 'Reconnect' : state.kind === 'busy' ? 'Try now' : 'View screen'}</Button>}
         </div>}
       </div>
     </div>

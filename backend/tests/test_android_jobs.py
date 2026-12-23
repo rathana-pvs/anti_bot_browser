@@ -148,9 +148,14 @@ def test_failure_before_the_tap_counts_a_retry(world, monkeypatch):
 def test_logged_out_puts_the_account_on_hold(world, monkeypatch, tmp_path):
     runner(monkeypatch, world, [], {"status": "blocked", "reason": "Facebook shows its login screen"})
     result = asyncio.run(android_jobs.execute_queue_phone(claim(world)))
-    assert result["status"] == "needs_review"
+    assert result["status"] == "skipped_auth_required"
+    assert execution(world)["error"].startswith(android_jobs.PHONE_BLOCKED_ERROR)
     config = json.loads((tmp_path / "profiles" / "phone_1" / "config.json").read_text())
     assert config["account"]["on_hold"]["since"]
+    first = config["account"]["on_hold"]
+    android_jobs.put_on_hold("phone_1", "another note")
+    config = json.loads((tmp_path / "profiles" / "phone_1" / "config.json").read_text())
+    assert config["account"]["on_hold"] == first  # an existing hold is kept as it is
 
 
 def test_phone_not_ready_fails_before_publish_without_running(world, monkeypatch):
@@ -318,9 +323,9 @@ def test_a_warming_visit_that_finds_the_account_stopped_holds_it(world, monkeypa
     async def fake(args, record, on_event, hold=None):
         return {"status": "blocked", "reason": "logged out", "account_blocked": True}
     monkeypatch.setattr(android_jobs, "_run_runner", fake)
-    monkeypatch.setattr(android_jobs, "_put_on_hold", lambda pid, note: held.append(pid))
+    monkeypatch.setattr(android_jobs, "put_on_hold", lambda pid, note: held.append(pid))
     asyncio.run(android_jobs.execute_queue_phone(warming_claim(world)))
-    assert execution(world)["status"] == "needs_review" and held == ["phone_1"]
+    assert execution(world)["status"] == "skipped_auth_required" and held == ["phone_1"]
 
 
 def test_a_warming_visit_waits_for_a_busy_phone(world, monkeypatch):
@@ -399,3 +404,40 @@ def test_create_page_on_an_account_already_acting_as_a_page_is_skipped_not_faile
     assert result["status"] == "skipped_unsupported" and ex["status"] == "skipped_unsupported"
     assert ex["error"] == reason
     assert recorded == [("skipped_unsupported", "already_page")]
+
+
+def test_switch_to_page_runs_its_own_task_and_keeps_the_page_it_ended_on(world, monkeypatch):
+    from backend.services import page_switch
+    seen = []
+
+    async def fake(args, record, on_event, hold=None):
+        seen.append(args)
+        return {"status": "completed", "page": "already_page", "page_name": "Lens News",
+                "account_snapshot": {"kind": "page", "name": "Lens News"}}
+    monkeypatch.setattr(android_jobs, "_run_runner", fake)
+    result = asyncio.run(android_jobs.execute_queue_phone(warming_claim(world, dict(page_switch.RUN_OPTIONS))))
+    ex = execution(world)
+    assert result["status"] == "completed" and ex["status"] == "completed"
+    assert seen[0][seen[0].index("--task") + 1] == "switch_page" and "--plan" not in seen[0]
+    assert ex["page_switch"] == "already_page" and ex["page_name"] == "Lens News"
+
+
+def test_switch_to_page_without_a_page_is_skipped_not_failed(world, monkeypatch):
+    from backend.services import page_switch
+
+    async def fake(args, record, on_event, hold=None):
+        return {"status": "skipped", "page": "no_page", "reason": "The profile switcher lists no Page for this account."}
+    monkeypatch.setattr(android_jobs, "_run_runner", fake)
+    result = asyncio.run(android_jobs.execute_queue_phone(warming_claim(world, dict(page_switch.RUN_OPTIONS))))
+    assert result["status"] == "skipped_unsupported" and "no Page" in execution(world)["error"]
+
+
+def test_switch_to_page_runs_are_queued_once_per_account():
+    from backend.services import page_switch
+    queue = {"daily_batches": []}
+    now = datetime.now(timezone.utc)
+    first = page_switch.add_run(queue, "acc1", now)
+    page_switch.add_run(queue, "acc2", now)
+    assert len(queue["daily_batches"]) == 1 and len(queue["daily_batches"][0]["posts"]) == 2
+    assert page_switch.open_run(queue, "acc1") is first
+    assert queue["daily_batches"][0]["posts"][0]["warming_options"]["switch_page"] is True

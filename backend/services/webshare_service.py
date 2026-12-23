@@ -53,8 +53,15 @@ def key_for(proxy: dict) -> str:
 def _request(method: str, path: str, key: str | None = None, **kwargs) -> dict:
     if not key:
         raise WebshareError("Add the source's Webshare API key on the Proxies page first.")
+    # A full URL is only ever a `next` page link Webshare gave, and the key goes nowhere else.
+    if path.startswith(("http://", "https://")):
+        if not path.startswith(f"{API_BASE}/"):
+            raise WebshareError("Webshare sent a page link outside its API.")
+        url = path
+    else:
+        url = f"{API_BASE}{path}"
     try:
-        response = httpx.request(method, f"{API_BASE}{path}", headers={"Authorization": f"Token {key}"},
+        response = httpx.request(method, url, headers={"Authorization": f"Token {key}"},
                                  timeout=REQUEST_TIMEOUT, **kwargs)
     except httpx.HTTPError as exc:
         raise WebshareError(f"Couldn't reach Webshare: {exc.__class__.__name__}") from exc

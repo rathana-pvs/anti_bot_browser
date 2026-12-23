@@ -32,6 +32,10 @@ from backend.db.runtime import database_for, transaction_for
 DEVICES_FILE = DATA_DIR / "android_devices.json"
 ANDROID_RUNTIME = "android_user"
 CONTROL_USER_ID = 0
+LINEAGE_SETUP_WIZARD = "org.lineageos.setupwizard"
+QUICKSTEP_LAUNCHER = "com.android.launcher3/.uioverrides.QuickstepLauncher"
+HOME_INTENT = ("-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+DIRECT_BOOT_MATCH_FLAGS = str(0x00040000 | 0x00080000)
 AUTOMATION_UNAVAILABLE = "android_automation_unavailable"
 SWITCH_READY_TIMEOUT_S = 15.0
 SWITCH_POLL_S = 0.5
@@ -65,8 +69,10 @@ def load_store() -> dict[str, Any]:
     return {"devices": {}}
 
 
-def canonical_serial(serial: str) -> str:
-    return next((key for key, value in load_store()["devices"].items()
+def canonical_serial(serial: str, *, devices: dict[str, Any] | None = None) -> str:
+    if devices is None:
+        devices = load_store()["devices"]
+    return next((key for key, value in devices.items()
                  if serial == key or serial in value.get("aliases", [])), serial)
 
 
@@ -311,12 +317,14 @@ def ensure_not_android(profile_id: str, action: str) -> None:
         raise ValueError(f"{action} is not available for Android phone profiles yet.")
 
 
-def linked_profiles(root: Path | None = None) -> list[dict]:
+def linked_profiles(root: Path | None = None, *, devices: dict[str, Any] | None = None) -> list[dict]:
     root = root or PROFILES_DIR
     linked = []
     if not root.exists():
         return linked
-    aliases = {alias: key for key, device in load_store()["devices"].items()
+    if devices is None:
+        devices = load_store()["devices"]
+    aliases = {alias: key for key, device in devices.items()
                for alias in (key, *device.get("aliases", []))}
     for entry, config in account_store.inventory(root):
         runtime = config.get("runtime") or {}
@@ -888,7 +896,7 @@ def set_timezone(serial: str, zone: str, client: AdbClient | None = None) -> dic
 phone_reservations.use_identity(canonical_serial)
 
 JOB_ACTIVITY = {"post": "posting", "warming": "warming up", "comment": "commenting", "setup": "getting ready",
-                "page_info": "filling Page info", "email": "updating email", "page_create": "creating a Page",
+                "page_info": "filling Page info", "email": "updating email", "page_create": "creating a Page", "page_switch": "switching to a Page",
                 "maintenance": "under maintenance"}
 
 
@@ -1348,17 +1356,45 @@ def set_reserved_proxy(profile_id: str, proxy: dict | None) -> bool:
     return _update_account(profile_id, change)
 
 
-def complete_android_user_setup(client: AdbClient, serial: str, user_id: int) -> None:
+def _prepare_lineage_home(client: AdbClient, serial: str, user_id: int, wizard_visible: bool) -> None:
+    user = ("--user", str(user_id))
+    # Include Direct Boot-aware and unaware activities so a stopped user exposes its launcher.
+    resolve_home = ("cmd", "package", "resolve-activity", "--components",
+                    "--query-flags", DIRECT_BOOT_MATCH_FLAGS, *user, *HOME_INTENT)
+    if client.shell(serial, *resolve_home).strip().split("/", 1)[0] != LINEAGE_SETUP_WIZARD:
+        return
+    if client.shell(serial, *resolve_home, "-n", QUICKSTEP_LAUNCHER).strip() != QUICKSTEP_LAUNCHER:
+        raise AdbError("The LineageOS setup wizard is still Home, and Quickstep is unavailable for this user.")
+
+    ensure_not_rooted(serial, client)
+    # The setup flag alone leaves LineageOS's wizard registered as Home. Shell can
+    # disable the package for this user, but cannot disable an individual component.
+    client.shell(serial, "pm", "disable-user", *user, LINEAGE_SETUP_WIZARD)
+    try:
+        if client.shell(serial, *resolve_home).strip() != QUICKSTEP_LAUNCHER:
+            raise AdbError("Android did not resolve Home to Quickstep after disabling the LineageOS wizard.")
+    except AdbError:
+        client.shell(serial, "pm", "enable", *user, LINEAGE_SETUP_WIZARD)
+        raise
+
+    if wizard_visible and client.current_user(serial) == user_id:
+        client.shell(serial, "am", "start", *user, *HOME_INTENT, "-n", QUICKSTEP_LAUNCHER)
+
+
+def complete_android_user_setup(client: AdbClient, serial: str, user_id: int, *,
+                                prepare_lineage_home: bool = False) -> None:
     """Skip a secondary user's welcome wizard, including one already on screen."""
     if user_id == CONTROL_USER_ID:
         raise AdbError("The phone owner's setup cannot be skipped by account setup.")
     client.put_setting(serial, "secure", "user_setup_complete", "1", user_id)
     if client.setting(serial, "secure", "user_setup_complete", user_id) != "1":
         raise AdbError("Android did not keep the setup-complete flag.")
-    if client.current_user(serial) != user_id:
-        return
-    focus = client.focused_window(serial) or ""
+    focus = (client.focused_window(serial) or "") if client.current_user(serial) == user_id else ""
     package = focus.split("/", 1)[0]
+    if package == LINEAGE_SETUP_WIZARD or (
+        prepare_lineage_home and client.package_installed(serial, user_id, LINEAGE_SETUP_WIZARD)
+    ):
+        _prepare_lineage_home(client, serial, user_id, wizard_visible=package == LINEAGE_SETUP_WIZARD)
     if package in ("com.google.android.setupwizard", "com.android.setupwizard"):
         # The flag prevents future welcome screens but does not close an existing activity.
         client.shell(serial, "am", "force-stop", "--user", str(user_id), package)
@@ -1375,23 +1411,22 @@ def create_android_user(serial: str, name: str) -> dict:
         raise ValueError("The Android user's name must be 1-40 characters")
     client = _client()
     android_ownership.ensure_primary(serial, client)
-    # No check against `pm get-max-users`: on many phones it is only how many users the switcher shows
-    # (often 4), while `pm create-user` makes far more. The phone says so itself when it can't make one.
-    user_id = client.create_user(serial, name)
-    scan = scan_device(serial)
-    user = next((row for row in scan["last_scan"]["users"] if row["user_id"] == user_id), None)
-    if not user:
-        raise AdbError("The new Android user did not appear on the phone.")
-    if user_id == CONTROL_USER_ID:
-        raise AdbError("The phone returned its control user instead of a new Android user.")
-    try:
-        # Only the newly created user: leave the owner's setup and device-wide provisioning alone.
-        complete_android_user_setup(client, serial, user_id)
-    except AdbError as exc:
-        # Creation already succeeded and the scan saved it. Do not encourage creating a duplicate.
-        raise AdbError(f"Android user {user_id} was created, but its welcome setup could not be skipped. "
-                       f"Use the existing user and finish its setup on the phone. {exc}") from exc
-    return user
+    with phone_lock(serial):
+        # The phone reports its own creation limit; the visible user switcher may allow fewer users.
+        user_id = client.create_user(serial, name)
+        scan = scan_device(serial)
+        user = next((row for row in scan["last_scan"]["users"] if row["user_id"] == user_id), None)
+        if not user:
+            raise AdbError("The new Android user did not appear on the phone.")
+        if user_id == CONTROL_USER_ID:
+            raise AdbError("The phone returned its control user instead of a new Android user.")
+        try:
+            complete_android_user_setup(client, serial, user_id, prepare_lineage_home=True)
+        except (AdbError, PhoneRooted) as exc:
+            # The scan already saved the new user. A retry should use it instead of making a duplicate.
+            raise AdbError(f"Android user {user_id} was created, but its welcome setup could not be skipped. "
+                           f"Use the existing user and finish its setup on the phone. {exc}") from exc
+        return user
 
 
 # Set in `account` while the account's name is only a stand-in: the Facebook name replaces it once

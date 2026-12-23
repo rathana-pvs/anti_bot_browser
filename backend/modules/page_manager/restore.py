@@ -1,10 +1,11 @@
-"""Bring a Page admin back from a backup: restore its identity into a free Android user.
+"""Bring a Page admin back from a backup: restore its identity into an Android user.
 
 An admin that exists only in a backup can't post or keep the Page safe. This restores that backup
-with Phone Manager's own restore job, into an Android user no account is linked to (a user linked
-to an account is that account's: restoring another identity there would unlink it). Everything the
-restore job does stays as it is: the phone's reservation, the ADB root rule, the "Before restore"
-snapshot, and its identity check.
+with Phone Manager's own restore job. A user linked to an account is that account's: restoring
+another identity there replaces it (the account is removed and lives on only as the "Before restore"
+backup), so the person must confirm that with `replace_account`. Everything the restore job does
+stays as it is: the phone's reservation, the ADB root rule, the "Before restore" snapshot, and its
+identity check.
 
 When the job has finished (`settle`), and only when the phone showed the admin's own UID on the
 user, an account is created for that user and set to work as the Page. Anything else is left for
@@ -64,24 +65,29 @@ def backups_for(uid: str) -> list[dict[str, Any]]:
     return sorted(found, key=lambda row: row["created"] or 0, reverse=True)
 
 
-def free_users() -> list[dict[str, Any]]:
+def restorable_users() -> list[dict[str, Any]]:
     """Android users a restore may write into: in the phone's last scan, verified (a user serial),
-    not the phone owner, and linked to no account. A user the phone showed holding an identity that
-    an active account already is, is left out."""
+    not the phone owner. `account` is the account linked to the user ({profile_id, name}), if any:
+    restoring there replaces it. `holds_owner` is the other active account ({profile_id, name}) that is
+    the identity the phone showed on this user, if any: a restore overwrites that login on this user only
+    (its data is saved first as a "Before restore" backup); the other account is not touched."""
     jobs, identities = _phone_manager()
+    links = android_devices.linked_profiles()
     rows = []
     for phone, record in sorted(android_devices.load_store().get("devices", {}).items()):
         for user in ((record.get("last_scan") or {}).get("users") or []):
             user_id, serial = user.get("user_id"), user.get("user_serial")
             if user_id in (None, android_devices.CONTROL_USER_ID) or serial is None:
                 continue
-            if jobs.linked_account(phone, user_id, serial):
-                continue
+            linked = jobs.linked_account(phone, user_id, serial, links)
             holds = identities.uid_on_user(phone, user_id, serial)
-            if holds and android_devices.identity_owner(holds):
-                continue
+            owner = android_devices.identity_owner(holds) if holds else None
+            if owner and linked and owner.get("profile_id") == linked["profile_id"]:
+                owner = None
             rows.append({"phone": phone, "phone_label": record.get("label") or phone, "user_id": user_id,
-                         "user_serial": serial, "user_name": user.get("name"), "holds_uid": holds})
+                         "user_serial": serial, "user_name": user.get("name"), "holds_uid": holds,
+                         "holds_owner": {"profile_id": owner["profile_id"], "name": owner["name"]} if owner else None,
+                         "account": {"profile_id": linked["profile_id"], "name": linked["name"]} if linked else None})
     return rows
 
 
@@ -101,30 +107,34 @@ def _admin_row(page_id: str, uid: str) -> dict[str, Any]:
 
 
 def options(page_id: str, uid: str) -> dict[str, Any]:
-    """What a restore of this admin can use: its backups (newest first) and the free Android users."""
+    """What a restore of this admin can use: its backups (newest first) and the Android users."""
     _admin_row(page_id, uid)
-    return {"backups": backups_for(uid), "users": free_users()}
+    return {"backups": backups_for(uid), "users": restorable_users()}
 
 
 def start(page_id: str, uid: str, *, source: str, backup_id: str, phone: str, user_id: int, user_serial: int,
-          account_name: str) -> dict[str, Any]:
-    """Starts Phone Manager's restore of this admin's backup into a free user; returns the job."""
+          account_name: str, replace_account: bool = False) -> dict[str, Any]:
+    """Starts Phone Manager's restore of this admin's backup into a user; returns the job. A user with
+    an account needs `replace_account`: that account is removed once the restore succeeds."""
     admin = _admin_row(page_id, uid)
     name = " ".join((account_name or "").split())
     if not name or len(name) > 120:
         raise PageError("Give the account that will be created a name (up to 120 characters).")
     jobs, _ = _phone_manager()
     phone = android_devices.canonical_serial(phone)
-    user = next((row for row in free_users() if row["phone"] == phone and row["user_id"] == user_id), None)
+    user = next((row for row in restorable_users() if row["phone"] == phone and row["user_id"] == user_id), None)
     if user is None or user["user_serial"] != user_serial:
-        raise PageError("That Android user is not free any more, or changed since the list was shown. Scan the phone and try again.")
+        raise PageError("That Android user can't be used any more, or changed since the list was shown. Scan the phone and try again.")
+    if user["account"] and not replace_account:
+        raise PageError(f"User {user.get('user_name') or user_id} holds the account \"{user['account']['name']}\". "
+                        "Confirm that restoring there replaces it.")
     try:
         backup = jobs.resolve_source(source, backup_id)
     except jobs.AdmissionRefused as error:
         raise PageError(str(error)) from error
     if backup.get("account_uid") != uid:
         raise PageError("That backup is not this admin's identity.")
-    kwargs: dict[str, Any] = {"replace_account": False}
+    kwargs: dict[str, Any] = {"replace_account": bool(user["account"])}
     if "expected_user_serial" in inspect.signature(jobs.start_restore).parameters:
         kwargs["expected_user_serial"] = user_serial
     try:
@@ -208,7 +218,12 @@ def _outcome(record, job, jobs, identities, maintenance_jobs, pages) -> tuple[st
     account = jobs.linked_account(record["phone"], record["user_id"], record["user_serial"])
     if account is None:
         try:
-            created = android_devices.import_user(record["phone"], record["user_id"], record["account_name"])
+            # Like Phone Manager's Set up account: a proxy from the pool, never the phone's own internet.
+            created = android_devices.import_user(record["phone"], record["user_id"], record["account_name"],
+                                                  require_proxy=True)
+        except android_devices.PhoneProxyUnavailable as error:
+            return ATTENTION, (f"Restored, but no account was created: {error} Then add the user from its phone "
+                               "with Set up account."), None
         except (ValueError, android_devices.DeviceNotFound) as error:
             return ATTENTION, f"Restored, but the account could not be created: {error}", None
         profile_id = created["id"]

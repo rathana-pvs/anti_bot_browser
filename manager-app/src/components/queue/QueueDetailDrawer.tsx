@@ -44,7 +44,7 @@ export function QueueDetailDrawer({ item, profile, profileName, actions, onClose
   const canResolve = uncertain || (recoveryCancellable(item) && (failed || uncertain));
   const canRerun = !(item.post_type === 'live' && uncertain)
     && (item.status === 'failed' || item.status === 'failed_before_publish' || isInterruptedRetry(item) || uncertain || item.status.startsWith('skipped'));
-  const canRemove = !['running', 'uncertain', 'needs_review'].includes(item.status);
+  const canRemove = !ACTIVE_STATUSES.has(item.status);
   const watch = profile?.status === 'running' ? (actions.watch ?? actions.openProfile) : undefined;
   const resolve = async (outcome: 'published' | 'not_published') => {
     setResolving(true);
@@ -123,7 +123,7 @@ export function QueueDetailDrawer({ item, profile, profileName, actions, onClose
       <Button size="sm" variant="ghost" onClick={() => actions.report(item)}><Bug className="h-3.5 w-3.5" />Report a problem</Button>
       {canRemove
         ? <Button size="sm" variant="ghost" className="hover:text-red-300" onClick={() => actions.remove(item)}><Trash2 className="h-3.5 w-3.5" />Remove</Button>
-        : <span className="flex items-center gap-1 text-[11px] text-zinc-600" title="Can’t remove while running or unresolved"><Lock className="h-3 w-3" />Locked</span>}
+        : <span className="flex items-center gap-1 text-[11px] text-zinc-600" title="Can’t remove while running"><Lock className="h-3 w-3" />Locked</span>}
     </footer>
   </aside>;
 }

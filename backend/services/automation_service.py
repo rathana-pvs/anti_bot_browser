@@ -53,6 +53,7 @@ from backend.services.queue_safety import (
     is_preparation_attempt,
     repair_interrupted_warming,
     repair_identity_verification_skip,
+    repair_phone_checkpoint_skip,
 )
 from backend.services.profile_pipeline import (
     ordered_due_executions,
@@ -1149,6 +1150,19 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
         asyncio.create_task(_delayed_dispatch(100))
         return {"success": False, "status": "skipped_unsupported", "error": reason}
 
+    if target_post.get("type") == "warming" and (target_post.get("warming_options") or {}).get("switch_page"):
+        # Switch to Page has only a phone flow; never let it fall through to a plain PC warm-up.
+        reason = "Switch to Page runs on phone accounts only."
+        queue = load_queue_for(execution_id)
+        match = find_queue_execution(queue, execution_id)
+        if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+            match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
+                                      ended_at=datetime.now(timezone.utc).isoformat())
+            release_execution_lease(match["execution"], lease_id)
+            save_posting_queue(queue)
+        asyncio.create_task(_delayed_dispatch(100))
+        return {"success": False, "status": "skipped_unsupported", "error": reason}
+
     if target_post.get("type") == "live":
         from backend.services.live_service import execute_queue_live
         return await execute_queue_live(claim_res)
@@ -1709,6 +1723,8 @@ def _recover_stale_queue_executions_locked(reason: str, container_statuses: dict
             r["queue_execution_id"] for r in list(active_automation_tasks.values())
             if is_task_process_active(r) and r.get("comment_retry") is True
         }
+        checkpointed: dict[str, str] = {}  # profile -> latest run reclassified as a phone checkpoint
+        succeeded: dict[str, str] = {}  # profile -> latest run that went fine
 
         for batch in queue.get("daily_batches", []):
             for post in batch.get("posts", []):
@@ -1725,6 +1741,12 @@ def _recover_stale_queue_executions_locked(reason: str, container_statuses: dict
                         modified = True
                     if repair_identity_verification_skip(execution):
                         modified = True
+                    profile_id, ended_at = execution.get("profile_id"), str(execution.get("ended_at") or "")
+                    if repair_phone_checkpoint_skip(execution):
+                        modified = True
+                        checkpointed[profile_id] = max(checkpointed.get(profile_id, ""), ended_at)
+                    elif execution.get("status") in ("completed", "published"):
+                        succeeded[profile_id] = max(succeeded.get(profile_id, ""), ended_at)
                     if post.get("type") == "warming" and repair_interrupted_warming(execution):
                         modified = True
                     if execution.get("comment_retry_status") == "running" and execution.get("execution_id") not in live_comment_retries:
@@ -1733,6 +1755,11 @@ def _recover_stale_queue_executions_locked(reason: str, container_statuses: dict
                         execution["first_comment_status"] = "submission_pending"
                         execution["first_comment_note"] = "Comment-only retry was interrupted; no automatic retry was attempted."
                         modified = True
+
+        for profile_id, at in checkpointed.items():
+            # Held as a new checkpoint would be, unless a later run shows the account works again.
+            if profile_id and at > succeeded.get(profile_id, ""):
+                android_jobs.put_on_hold(profile_id, android_jobs.PHONE_BLOCKED_NOTE)
 
         for exec_item in find_stale_running_executions(queue, live_lease_ids):
             # A delayed heartbeat is not evidence that the local attempt died.
