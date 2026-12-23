@@ -127,6 +127,38 @@ def test_the_menu_tells_a_person_from_a_page():
     assert menu_acting_as([Line("facebook", (300.0, 160.0)), Line("What's on your mind?", (500.0, 300.0))]) is None
 
 
+# Limandau Tanamal's menu, December 2026: acting as himself, with a Page in his shortcuts, but no Friends row
+# and no "Create Facebook Page". Two runs took him for the Page and tapped nothing.
+LIMANDAU_MENU = [Line("4:54", (64.0, 50.0)), Line("Limandau Tanamal", (380.0, 234.0)), Line("9+", (722.0, 205.0)),
+                 Line("Your shortcuts", (190.0, 380.0)), Line("Perfect ...", (100.0, 648.0)),
+                 Line("Meta AI", (210.0, 763.0)), Line("Marketplace", (240.0, 920.0)), Line("Groups", (200.0, 1077.0)),
+                 Line("Events", (190.0, 1235.0)), Line("Memories", (220.0, 1393.0)), Line("See more", (481.0, 1543.0)),
+                 Line("Help and support", (300.0, 1702.0))]
+
+
+def test_a_person_whose_menu_lists_marketplace_is_never_taken_for_a_page():
+    assert menu_acting_as(LIMANDAU_MENU) == "profile"
+    assert menu_acting_as(PAGE_MENU) == "page"
+
+
+def test_a_person_without_a_friends_row_still_opens_the_switcher(monkeypatch):
+    switcher = switcher_on(SwitchDevice([LIMANDAU_MENU]), monkeypatch)
+    assert switcher.switcher_arrow(LIMANDAU_MENU) == (842, 234.0)
+    assert switcher.switcher_arrow(PAGE_MENU) is None
+
+
+def test_a_page_verdict_is_read_again_and_a_late_person_row_wins(monkeypatch):
+    """The menu first read while loading looks like a Page's; read once more, it shows the Friends row."""
+    loading = [line for line in PERSON_MENU if line.text not in ("Create Facebook Page", "Friends (0 online)")]
+    dev = SwitchDevice([loading, PERSON_MENU])
+    dev.snapshot = lambda name: None
+    switcher = switcher_on(dev, monkeypatch)
+    switcher.person_name, switcher.open_menu_lines = "", None
+    kind, header = asyncio.run(switcher.acting_as("check", keep_open=True))
+    assert (kind, header) == ("profile", None)
+    assert switcher.open_menu_lines == PERSON_MENU
+
+
 def test_a_person_in_professional_mode_is_never_taken_for_a_page():
     """Their profile shows "N followers · N following" and no friends, like a Page; the menu does not."""
     menu = [line for line in PERSON_MENU if line.text != "Friends (0 online)"]
@@ -291,6 +323,28 @@ def test_without_the_sheets_own_row_nothing_is_tapped(monkeypatch):
     """The sheet's row for the person unread (cut off, or OCR missed it): its list can't be told from the menu."""
     blind = [line for line in CARYN_SHEET if line.point[1] < 1600 or line.text != "Caryn Theresa"]
     dev = SwitchDevice([CARYN_MENU, blind])
+    switcher = switcher_on(dev, monkeypatch)
+    with pytest.raises(StepFailed):
+        asyncio.run(switcher.switch_to_first_page())
+    assert len(dev.taps) == 1
+
+
+def test_a_switcher_still_loading_is_read_again_until_it_lists_the_pages(monkeypatch):
+    """Lindsay Mary, December 2026: the sheet showed only a spinner at the first read, over the dimmed menu."""
+    spinner = [line for line in PERSON_WITH_PAGE_MENU if line.point[1] < 1300]
+    dev = SwitchDevice([PERSON_WITH_PAGE_MENU, spinner, spinner, ANTIONETTE_SHEET])
+    switcher = switcher_on(dev, monkeypatch)
+
+    async def discard(*_, **__):
+        pass
+    switcher.flows = type("F", (), {"wait_for": discard})()
+    assert asyncio.run(switcher.switch_to_first_page()) == "JZX Gazette"
+    assert dev.taps[1] == (341.0, 1517.0)
+
+
+def test_a_switcher_that_never_loads_taps_nothing(monkeypatch):
+    spinner = [line for line in CARYN_MENU if line.point[1] < 1100]   # the sheet covers the lower third
+    dev = SwitchDevice([CARYN_MENU, spinner])
     switcher = switcher_on(dev, monkeypatch)
     with pytest.raises(StepFailed):
         asyncio.run(switcher.switch_to_first_page())

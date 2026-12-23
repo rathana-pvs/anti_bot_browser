@@ -112,6 +112,7 @@ PROFILE_BACK_UP_SCROLLS = 2  # swipes back up before an older post ends a look: 
 # Home taps that jump the feed to its top. A tap can stop short while the feed still coasts, so it gets one more.
 HOME_TAPS = 2
 LAUNCHES = 2  # reopenings of Facebook by its icon while returning to its feed
+LAUNCH_WAIT_S = 8  # seconds the launcher may stay in front after a tap on the icon before it is tapped again
 DRAWER_OPENS = 3  # swipes up that open the app drawer before the launch step fails
 ICON_ABOVE_LABEL = 110  # 1080-wide px: a launcher icon sits this far above its label
 # Where setup drops Facebook's icon on the home screen (1080-wide px), in order: the top rows, which a new
@@ -545,9 +546,18 @@ class Flows:
         """When the phone's launcher (home screen or app drawer) is in front instead of Facebook, Facebook
         is opened by its icon again; Back there does nothing. The drawer's own "Facebook" label must
         not pass for a Facebook screen either. False when Facebook is in front, or after LAUNCHES tries."""
-        focus = await asyncio.to_thread(self.device.focus) or ""
+        dev = self.device
+        focus = await asyncio.to_thread(dev.focus) or ""
         if launches >= LAUNCHES or "launcher" not in focus.casefold():
             return False
+        # The icon's own "Facebook" label passes the feed wait at once, so a cold start (the first open on a
+        # freshly started Android user) looked like Facebook had closed: both reopenings went within seconds
+        # and the run failed on the home screen (Charles Julian, December 2026). Give it time to come up first.
+        for _ in range(LAUNCH_WAIT_S):
+            await dev.sleep(1)
+            if "launcher" not in (await asyncio.to_thread(dev.focus) or "").casefold():
+                self.log(event="feed", note="Facebook came up after a slow start")
+                return True
         self.log(event="feed", action="reopen facebook", reason="the phone's home screen is in front", attempt=launches + 1)
         await self._launch_facebook()
         return True

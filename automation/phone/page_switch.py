@@ -24,8 +24,8 @@ from backend.services.adb_client import AdbError
 
 from phone.device import KEY_BACK, KEY_HOME, PhoneError
 from phone.flows import AccountBlocked, Flows, StepFailed
-from phone.page_create import (CREATE_IN_MENU, SEE_ALL_PROFILES, SWITCH_OFFER, SWITCHED, PageCreator, menu_closed,
-                               same_name)
+from phone.page_create import (CREATE_IN_MENU, MENU_NAME_LEFT_PX, MENU_NAME_ROW_PX, SEE_ALL_PROFILES, SWITCH_OFFER,
+                               SWITCHED, SWITCHER_ARROW_X, PageCreator, menu_closed, menu_name_line, same_name)
 from phone.screen import Line, feed_bar, match, page_header, personal_header, same_screen, squash, texts
 
 # Rows of the profile switcher that are never a Page to switch into.
@@ -62,7 +62,10 @@ SHEET_TITLES = ["Switch profile", "Switch profiles", "Your profiles", "Select pr
 PAGE_TAG = re.compile(r"^\s*page\s*([·•.\-].*)?$", re.IGNORECASE)
 PAGE_TAG_BELOW_PX = 160   # 1080-wide px: how far under a row's name its tag can sit
 PAGE_TAG_ACROSS_PX = 300  # and how far across from the name's centre
+# Menu rows only a person has: a Page can't use Marketplace.
+PERSON_ONLY_KEYS = {squash("Marketplace")}
 PROFILE_READS = 2
+SHEET_READS = 8   # reads of the profile switcher while it loads (about 20 s)
 SWITCH_WAIT_S = 40
 
 
@@ -129,6 +132,10 @@ def menu_acting_as(lines: list[Line]) -> str | None:
     professional mode shows followers and no friends, like a Page. None when the menu is not on screen."""
     if match(lines, CREATE_IN_MENU) or any(FRIENDS_ROW.match(line.text.strip()) for line in lines):
         return "profile"
+    if any(squash(line.text) in PERSON_ONLY_KEYS for line in lines):
+        # Limandau Tanamal, December 2026: a person with a Page whose menu had neither row above, taken for
+        # the Page twice. A Page can't use Marketplace; his menu lists it.
+        return "profile"
     if any(match(lines, text) for text in MENU_ROWS):
         return "page"
     return None
@@ -148,6 +155,18 @@ class PageSwitcher(PageCreator):
         self.menu_name = ""
         self.person_name = ""
         self.open_menu_lines = None
+
+    def switcher_arrow(self, lines: list[Line]) -> tuple[float, float] | None:
+        """The ∨ beside the person's name. Create Page looks for it only in a menu with a Friends row; here
+        any menu `menu_acting_as` calls the person's will do (Limandau Tanamal, December 2026: no Friends row,
+        Marketplace instead, and the run stopped with the ∨ on screen)."""
+        arrow = super().switcher_arrow(lines)
+        if arrow is not None or menu_acting_as(lines) != "profile":
+            return arrow
+        dev = self.dev
+        name = menu_name_line(lines, dev.pt(0, MENU_NAME_ROW_PX[0])[1], dev.pt(0, MENU_NAME_ROW_PX[1])[1],
+                              dev.pt(MENU_NAME_LEFT_PX, 0)[0], dev.pt(SWITCHER_ARROW_X - 60, 0)[0])
+        return None if name is None else (dev.pt(SWITCHER_ARROW_X, 0)[0], name.point[1])
 
     async def close_menu(self) -> None:
         """Back to the feed from the open ☰ menu: one Back, then a read that the feed shows. The full way back
@@ -175,6 +194,14 @@ class PageSwitcher(PageCreator):
             lines = await self.open_menu()
             self.note_menu_name(lines)
             kind = menu_acting_as(lines)
+            if kind == "page":
+                # "page" rests on rows a person's menu lacks, so a menu still loading (QWD Gazette, December
+                # 2026: grey tiles, bare rows) could pass for one. Look again once it settled.
+                await dev.settle(quiet=1.0, timeout=3.0)
+                again = await dev.read()
+                if menu_acting_as(again) == "profile":
+                    lines, kind = again, "profile"
+                    self.note_menu_name(lines)
             dev.snapshot(f"page_switch_{step}_menu_{attempt}")
             self.log(event="page_switch", step=f"{step} menu", acting_as=kind, name=self.menu_name or None,
                      attempt=attempt, screen=texts(lines, 10))
@@ -239,25 +266,41 @@ class PageSwitcher(PageCreator):
         else:
             dev.snapshot(f"fail_page_switch_menu_{int(time.time())}")
             raise StepFailed(f"switcher: no profile switcher in the menu; {texts(lines, 10)}")
-        await dev.settle(quiet=1.0, timeout=4.0)
-        lines = await dev.read()
+        # The sheet opens with a spinner and fills in a few seconds later (December 2026: 4 of 16 runs read it
+        # still loading and gave up, two of them with a Page). Read until it lists the person and its buttons.
+        lines, top, changed = [], None, False
+        for attempt in range(1, SHEET_READS + 1):
+            await dev.settle(quiet=1.0, timeout=4.0 if attempt == 1 else 2.0)
+            lines = await dev.read()
+            if same_screen(menu, lines, tolerance=dev.pt(0, MENU_LEFTOVER_PX)[1]):
+                continue
+            changed = True
+            top = self.sheet_top(lines, menu)
+            if top is not None and sheet_bottom(lines, top, dev.height) < dev.height:
+                break
+            self.log(event="page_switch", step="switcher", note="the profile switcher is still loading",
+                     attempt=attempt)
         dev.snapshot("page_switch_profiles")
-        if same_screen(menu, lines, tolerance=dev.pt(0, MENU_LEFTOVER_PX)[1]):
+        if not changed:
             self.log(event="page_switch", step="switcher", note="the menu did not change: no profile switcher")
             return None
+        if top is None:
+            # Without the sheet's own row its list can't be told from the dimmed menu behind it (Caryn
+            # Theresa, December 2026: OCR read "Settinas and privacy" there and it was tapped): tap nothing.
+            dev.snapshot(f"fail_page_switch_sheet_{int(time.time())}")
+            raise StepFailed(f"switcher: no row for {self.menu_name or 'the person'} in the profile switcher, so "
+                             f"its Pages can't be told from the menu behind it; {texts(lines, 12)}")
+        return lines, top, menu
+
+    def sheet_top(self, lines: list[Line], menu: list[Line]) -> float | None:
+        """The height the switcher's rows start below: under its title, else just above the person's own row.
+        None when the sheet shows neither (still loading, or OCR missed the row)."""
+        dev = self.dev
         title = next((match(lines, text) for text in SHEET_TITLES if match(lines, text)), None)
         if title:
-            top = title[1] + dev.pt(0, 40)[1]
-        else:
-            own = switcher_top(lines, self.menu_name, menu, dev.pt(0, MENU_LEFTOVER_PX)[1])
-            if own is None:
-                # Without the sheet's own row its list can't be told from the dimmed menu behind it (Caryn
-                # Theresa, December 2026: OCR read "Settinas and privacy" there and it was tapped): tap nothing.
-                dev.snapshot(f"fail_page_switch_sheet_{int(time.time())}")
-                raise StepFailed(f"switcher: no row for {self.menu_name or 'the person'} in the profile switcher, so "
-                                 f"its Pages can't be told from the menu behind it; {texts(lines, 12)}")
-            top = own - dev.pt(0, 20)[1]
-        return lines, top, menu
+            return title[1] + dev.pt(0, 40)[1]
+        own = switcher_top(lines, self.menu_name, menu, dev.pt(0, MENU_LEFTOVER_PX)[1])
+        return None if own is None else own - dev.pt(0, 20)[1]
 
     async def switch_to_first_page(self) -> str | None:
         """Taps the first row the switcher tags as a Page. Returns its name, or None when it tags none."""

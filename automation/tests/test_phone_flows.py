@@ -346,6 +346,22 @@ class FeedTests(unittest.TestCase):
         self.assertNotIn(("key", flows_module.KEY_BACK), device.actions)
         self.assertTrue(any(e.get("action") == "reopen facebook" for e in events))
 
+    def test_a_slow_cold_start_is_waited_for_not_tapped_again(self):
+        """Charles Julian, December 2026: the launcher stayed in front for a few seconds after the tap."""
+        home = lines(("Facebook", 776), ("Play Store", 1776))
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+
+        class ColdStart(FakeDevice):
+            def focus(self):
+                if self.t < 6:
+                    return "com.google.android.apps.nexuslauncher/.NexusLauncherActivity"
+                self.screens = [feed]
+                return "com.facebook.katana/.LoginActivity"
+
+        device = ColdStart([home, home])
+        run(Flows(device, lambda **e: None).open_feed())
+        self.assertEqual(sum(a[0] == "tap" for a in device.actions), 1)
+
     def test_the_home_screen_is_left_for_facebook_only_twice(self):
         class Launcher(FakeDevice):
             def focus(self):
