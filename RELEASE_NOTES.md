@@ -1,3 +1,25 @@
+# Version 3.4.0
+
+- **The queue says what a due post is waiting for.** Instead of "Starting
+  soon" for every due post, a post waiting for a busy phone or a full PC
+  shows its place in line and an estimated start, for example "waiting for
+  the phone, 4 jobs ahead" or "waiting for a PC slot, 3 jobs ahead". A phone
+  runs one job at a time across its accounts; the PC follows the post limit.
+- **Switch to Page is reliable on real phones.** It waits for the profile
+  switcher to load, never mistakes the person's profile for a Page, and gives
+  Facebook time to open before trying again.
+- **Create Page refused by Facebook** ("You can't create new pages at this
+  time") is now skipped as denied instead of left unconfirmed, since nothing
+  was made.
+- **Lighter phone jobs.** Each phone job uses the OCR thread count the app
+  works out for your CPU instead of always 4, so many phones at once no
+  longer overload the processor, and a still screen is not read again.
+- The V6 OCR engine now recognises Facebook's feed bar when it reads the menu
+  icon into the logo's line. V5 stays the default.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.3.5
 
 - **Switch to Page on the phone.** Tick phone accounts and run **Switch to
