@@ -275,6 +275,9 @@ def record_result(profile_id: str, execution_id: str, status: str, result: dict 
                                                      record.get("category") or "", record["switched"])
         elif status == "completed" and outcome == "would_create":
             record["status"] = "rehearsed"
+        elif outcome == "denied":
+            # Facebook said the account cannot create a Page: Create was tapped, but nothing was made.
+            record["status"] = "failed"
         elif record.get("rehearse") and not tapped:
             record["status"] = "failed"  # a rehearsal never taps Create
         elif tapped or outcome == "uncertain" or (result is None and runner_started):

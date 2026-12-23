@@ -54,7 +54,8 @@ export function describe(item: QueueExecutionItem): string {
   if (item.status === 'failed_after_publish') return 'Post was clicked but not found afterwards. Check before retrying.';
   if (UNCERTAIN_STATUSES.has(item.status)) return item.post_type === 'live'
     ? 'Broadcast outcome unknown. Confirm it ended.'
-    : 'Clicked Post, but couldn’t confirm it appeared.';
+    : item.warming_options?.create_page ? 'Tapped Create, but couldn’t confirm the Page was made.'
+      : 'Clicked Post, but couldn’t confirm it appeared.';
   if (FAILED_STATUSES.has(item.status)) return item.error ? `Failed before posting · ${item.error}` : 'Failed before posting · safe to retry';
   if (item.status === 'published' && commentNeedsRetry(item)) return 'Post is live, first comment is missing.';
   if (hasOpenRecovery(item)) return 'Waiting for the network to recover.';

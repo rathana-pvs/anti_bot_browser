@@ -85,6 +85,11 @@ NAME_ERRORS = ["isn't available", "not available", "can't use", "cannot use", "i
                "doesn't follow", "Choose a different name", "try a different name"]
 REFUSED = ["Something went wrong", "Try again later", "You can't create", "can't create a Page",
            "temporarily blocked", "limit how often"]
+# Facebook saying outright that this account may not make a Page, e.g. December 2026's toast over the form
+# "Can't Create Page: You can't create new pages at this time." Nothing was made. "Something went wrong" is
+# not one of these: the Page may still have been created.
+DENIED = ["Can't Create Page", "You can't create", "can't create new pages", "can't create a Page",
+          "temporarily blocked", "limit how often"]
 # The new Page's own screens after Create, one of which shows when it was made.
 MADE = ["Page created", "Your Page was created", "Finish setting up", "Set up your Page", "Customize your Page",
         "Professional dashboard", "Build your Page", "Add profile picture", "Add cover photo",
@@ -138,6 +143,26 @@ class ActingAsPage(StepFailed):
         using = f"the Page {page_name!r}" if page_name else "one of its Pages"
         super().__init__(f"This account is using {using} on the phone, so it already has a Page; "
                          "no new Page was made.")
+
+
+class PageDenied(StepFailed):
+    """Facebook said this account cannot create a Page (now). Create was tapped, but nothing was made."""
+
+    def __init__(self, notice: str):
+        self.notice = notice
+        super().__init__(f"Facebook won't let this account create a Page right now: {notice!r}. No Page was made.")
+
+
+def denial(lines: list[Line]) -> str:
+    """Facebook's notice that the account may not create a Page, as read; '' when none shows. A toast can be
+    split over two lines, so the lines from the one that matched to the next are joined."""
+    ordered = sorted(lines, key=lambda line: line.point[1])
+    for index, line in enumerate(ordered):
+        if any(squash(text) in squash(line.text) for text in DENIED):
+            following = ordered[index + 1].text if index + 1 < len(ordered) else ""
+            joined = f"{line.text.strip()} {following.strip()}".strip()
+            return joined if "pages" in squash(following) or "time" in squash(following) else line.text.strip()
+    return ""
 
 
 def menu_closed(lines: list[Line]) -> bool:
@@ -691,6 +716,10 @@ class PageCreator:
             lines = await dev.read()
             last = lines
             flows.check_account(lines)
+            notice = denial(lines)
+            if notice:
+                dev.snapshot(f"page_create_denied_{int(time.time())}")
+                raise PageDenied(notice)
             if any(match(lines, text) for text in REFUSED):
                 dev.snapshot(f"page_create_refused_{int(time.time())}")
                 raise StepFailed(f"Facebook refused the Page: {texts(lines, 8)}")
@@ -850,6 +879,9 @@ async def run_page_create(device, values: dict, log: Callable[..., None], dry_ru
     except ActingAsPage as page:
         # Nothing was made: the run is skipped, not failed, so it is not offered again as a retry.
         result.update(status="skipped", page="already_page", reason=str(page), using_page=page.page_name or None)
+    except PageDenied as denied:
+        # Facebook refused outright: nothing was made, so this is not uncertain, and a retry soon would not help.
+        result.update(status="skipped", page="denied", reason=str(denied), notice=denied.notice)
     except (StepFailed, PhoneError, AdbError) as failure:
         result["reason"] = str(failure)[:400]
         device.snapshot(f"page_create_failed_{int(time.time())}")

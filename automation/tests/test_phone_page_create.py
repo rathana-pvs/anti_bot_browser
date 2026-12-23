@@ -501,3 +501,31 @@ PAGE_TYPE = [Line("Page type", (170.0, 250.0)), Line("Select the primary use for
              Line("Business", (230.0, 860.0)), Line("Best for businesses that sell products or", (480.0, 920.0)),
              Line("Creator", (300.0, 1180.0)), Line("Best for content creators, public figures and", (500.0, 1240.0)),
              Line("Next", (540.0, 2120.0)), Line("You can change this setting every 7 days.", (540.0, 2240.0))]
+
+
+def test_facebooks_cant_create_toast_is_read_whole_over_two_lines():
+    from phone.page_create import denial
+    lines = screen("Choose a category", "News & media website", "Search category", "Popular categories",
+                   "Can't Create Page: You can't create", "new pages at this time.")
+    assert denial(lines) == "Can't Create Page: You can't create new pages at this time."
+    assert denial(screen("Choose a category", "Create a Page")) == ""
+    assert denial(screen("Something went wrong")) == ""
+
+
+def test_a_page_facebook_refused_after_create_is_skipped_not_uncertain(monkeypatch):
+    from phone.page_create import PageDenied
+
+    async def run(self):
+        self.create_tapped = True
+        raise PageDenied("Can't Create Page: You can't create new pages at this time.")
+
+    async def nothing(self):
+        return None
+
+    monkeypatch.setattr(PageCreator, "run", run)
+    monkeypatch.setattr(PageCreator, "leave", nothing)
+    from phone import flows
+    monkeypatch.setattr(flows.Flows, "open_feed", nothing)
+    result = asyncio.run(run_page_create(Device(), {"name": "Lens", "category": "Food"}, lambda **_: None))
+    assert result["status"] == "skipped" and result["page"] == "denied" and result["create_tapped"] is True
+    assert "new pages at this time" in result["reason"] and "No Page was made" in result["reason"]

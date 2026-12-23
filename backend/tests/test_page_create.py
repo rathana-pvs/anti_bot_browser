@@ -186,3 +186,13 @@ def test_suggested_names_ask_again_until_there_are_enough(world):
 def test_no_usable_name_is_an_error(world):
     with pytest.raises(ValueError):
         page_create.suggest_names(None, 1, "letters", "news", generate=lambda config, **_: {"names": ["CNN", "bbc"]})
+
+
+def test_a_page_facebook_refused_after_create_is_failed_not_uncertain(world):
+    _, execution = queued()
+    reason = "Facebook won't let this account create a Page right now: 'Can't Create Page: ...'. No Page was made."
+    page_create.record_result("phone_1", execution["execution_id"], "skipped_unsupported",
+                              {"page": "denied", "create_tapped": True, "reason": reason}, None, runner_started=True)
+    record = page_create.load_record("phone_1")
+    assert record["status"] == "failed" and record["last_run"]["outcome"] == "denied"
+    assert "may have created a Page" not in (page_create.ready_reason("phone_1", {"daily_batches": []}) or "")
