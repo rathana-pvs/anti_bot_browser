@@ -22,7 +22,7 @@ const polledJsonJs = ts.transpileModule(readFileSync(new URL('../src/services/po
 }).outputText;
 const polledJsonUrl = `data:text/javascript;base64,${Buffer.from(polledJsonJs).toString('base64')}`;
 const browserModule = outputText
-  .replace(/import \{ fetchPolledJson \} from '\.\/polledJson';/, `import { fetchPolledJson } from '${polledJsonUrl}';`)
+  .replace(/import \{ (fetchPolledJson[^}]*) \} from '\.\/polledJson';/, (_, names) => `import { ${names} } from '${polledJsonUrl}';`)
   .replace(/import \{ withRequestTimeout \} from '\.\/requestTimeout';/, `import { withRequestTimeout } from '${timeoutUrl}';`)
   .replace(/import \{ invoke \} from '@tauri-apps\/api\/core';/, 'const invoke = () => { throw new Error("Unexpected desktop call"); };')
   .replace(/import \{ isDesktopApp \} from '\.\/desktopEnvironment';/, `import { isDesktopApp } from '${environmentUrl}';`);

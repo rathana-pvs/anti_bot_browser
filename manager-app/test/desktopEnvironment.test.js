@@ -12,7 +12,7 @@ const { isDesktopApp } = await import(environmentUrl);
 const timeoutUrl = moduleUrl(transpile('../src/services/requestTimeout.ts'));
 const polledJsonUrl = moduleUrl(transpile('../src/services/polledJson.ts'));
 const apiSource = transpile('../src/services/api.ts')
-  .replace(/import \{ fetchPolledJson \} from '\.\/polledJson';/, `import { fetchPolledJson } from '${polledJsonUrl}';`)
+  .replace(/import \{ (fetchPolledJson[^}]*) \} from '\.\/polledJson';/, (_, names) => `import { ${names} } from '${polledJsonUrl}';`)
   .replace(/import \{ withRequestTimeout \} from '\.\/requestTimeout';/, `import { withRequestTimeout } from '${timeoutUrl}';`)
   .replace(/import \{ isDesktopApp \} from '\.\/desktopEnvironment';/, `import { isDesktopApp } from '${environmentUrl}';`)
   .replace(/import \{ invoke \} from '@tauri-apps\/api\/core';/,
