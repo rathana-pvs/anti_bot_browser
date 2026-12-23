@@ -135,6 +135,12 @@ export function waitText(item: QueueExecutionItem): string | null {
     case 'previous_post': return `Starts after this account's previous post${at ? `, not before ${at}` : ''}`;
     case 'rest_between_posts': return `Starts ~${at} · resting between posts`;
     case 'waiting_for_slot': return 'Due · waiting for a free slot';
+    case 'waiting_for_phone':
+    case 'waiting_for_pc': {
+      const ahead = item.jobs_ahead ?? 0;
+      const where = item.wait_reason === 'waiting_for_phone' ? 'the phone' : 'a PC slot';
+      return `Starts ~${at} · waiting for ${where}${ahead ? `, ${ahead} ${ahead === 1 ? 'job' : 'jobs'} ahead` : ''}`;
+    }
     case 'starting': return 'Starting soon';
     case 'prepared': return 'Warm-up done · waiting for a publishing slot';
     case 'paused': return 'Batch paused · starts after you resume it';

@@ -175,11 +175,12 @@ def queue_snapshot(finished_days: int | None = None) -> dict:
 
     scheduler = current_scheduler_snapshot(queue)
     try:
-        busy = (scheduler.get("available") or {}).get("total", 1) <= 0
+        available = scheduler.get("available") or {}
+        busy = available.get("total", 1) <= 0
         # Estimates use a clock rounded to 30 s so an idle queue reads the same on every poll
         # and the ETag above can answer 304; a due job still reads as starting now.
         now_ms = (time.time() // ETA_CLOCK_STEP_S) * ETA_CLOCK_STEP_S * 1000
-        timing = queue_eta.explain(queue, now_ms, busy=busy)
+        timing = queue_eta.explain(queue, now_ms, busy=busy, available=available)
     except Exception as error:  # an estimate must never break the queue view
         print(f"[Queue] Could not estimate start times: {error}")
         timing = {}

@@ -98,6 +98,8 @@ export interface QueueExecutionItem {
   /** Estimated start of a waiting item, from the same checks the scheduler uses. */
   expected_start_at?: string | null;
   wait_reason?: QueueWaitReason;
+  /** For `waiting_for_phone` / `waiting_for_pc`: due jobs that start before this one there. */
+  jobs_ahead?: number;
   account_timezone?: string | null;
   awake_hours?: [number, number] | null;
   status: 'pending' | 'running' | 'published' | 'failed' | 'failed_before_publish' | 'failed_after_publish' | 'uncertain' | string;
@@ -414,7 +416,7 @@ export interface AdaptiveLimitsUpdate {
 }
 
 export type QueueWaitReason = 'scheduled' | 'planned' | 'replanning' | 'active_hours' | 'active_hours_limit' | 'travelling' | 'on_hold'
-  | 'waiting_for_visit' | 'previous_post' | 'rest_between_posts' | 'network_recovery' | 'waiting_for_slot' | 'starting' | 'prepared'
+  | 'waiting_for_visit' | 'previous_post' | 'rest_between_posts' | 'network_recovery' | 'waiting_for_slot' | 'waiting_for_phone' | 'waiting_for_pc' | 'starting' | 'prepared'
   | 'paused' | 'phone_rooted';
 
 export interface CreateBatchParams {

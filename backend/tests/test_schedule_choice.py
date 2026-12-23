@@ -132,7 +132,7 @@ def test_estimate_says_why_an_item_waits_and_when_it_starts(account, monkeypatch
 
     off = queue_eta.explain(batch(ASLEEP - 60_000, follow=False), ASLEEP)["e1"]
     assert off["wait_reason"] == "starting"
-    assert queue_eta.explain(batch(ASLEEP - 60_000, follow=False), ASLEEP, busy=True)["e1"]["wait_reason"] == "waiting_for_slot"
+    assert queue_eta.explain(batch(ASLEEP - 60_000, follow=False), ASLEEP, busy=True)["e1"]["wait_reason"] == "waiting_for_pc"
 
 
 def test_estimate_for_an_account_travelling_after_a_proxy_change(account, monkeypatch):
@@ -142,3 +142,74 @@ def test_estimate_for_an_account_travelling_after_a_proxy_change(account, monkey
     monkeypatch.setattr(account_hold, "admits", lambda *a, **k: False)
     info = queue_eta.explain(batch(AWAKE - 60_000, follow=False), AWAKE)["e1"]
     assert info["wait_reason"] == "travelling" and info["expected_start_at"] == until.isoformat()
+
+
+def test_a_due_post_waits_when_its_kind_of_slot_is_full(account, monkeypatch):
+    monkeypatch.setattr(account_hold, "admits", lambda *a, **k: True)
+    queue = batch(ASLEEP - 60_000, follow=False)
+    full_posts = {"total": 2, "publishers": 0, "posts": 0, "live": 0, "preparers": 2}
+    assert queue_eta.explain(queue, ASLEEP, available=full_posts)["e1"]["wait_reason"] == "waiting_for_pc"
+    # A post that still prepares counts against the post cap too, so it waits as well.
+    queue["daily_batches"][0]["posts"][0]["executions"][0].update(
+        {"preparation_mode": "warm", "preparation_status": "pending"})
+    assert queue_eta.explain(queue, ASLEEP, available=full_posts)["e1"]["wait_reason"] == "waiting_for_pc"
+    # Posts are full but Live has room: a Live broadcast still starts.
+    queue["daily_batches"][0]["posts"][0]["type"] = "live"
+    queue["daily_batches"][0]["posts"][0]["executions"][0].update({"preparation_mode": "off"})
+    assert queue_eta.explain(queue, ASLEEP, available=full_posts | {"publishers": 2, "live": 2})["e1"][
+        "wait_reason"] == "starting"
+
+
+def phone_batch(due_ms, count):
+    executions = [{"execution_id": f"e{i}", "profile_id": f"profile_00{i}", "status": "pending",
+                   "scheduled_at": datetime.fromtimestamp(due_ms / 1000, tz=timezone.utc).isoformat()}
+                  for i in range(1, count + 1)]
+    window = {"start_now": False, "profile_stagger_seconds": 0, "follow_active_hours": False}
+    return {"daily_batches": [{"batch_id": "b", "schedule_window": window,
+                               "target_profiles": [e["profile_id"] for e in executions],
+                               "posts": [{"type": "reel", "executions": [e]} for e in executions]}]}
+
+
+@pytest.mark.parametrize("busy, expected", [(True, [1, 2, 3]), (False, [0, 1, 2])])
+def test_due_posts_on_one_phone_start_one_after_another(account, monkeypatch, busy, expected):
+    from backend.services import android_jobs
+    for i in (1, 2, 3):
+        (account / f"profile_00{i}").mkdir(exist_ok=True)
+        (account / f"profile_00{i}" / "config.json").write_text(json.dumps({
+            "name": f"P{i}", "behavior_seed": SEED, "fingerprint": {"timezone": ZONE},
+            "runtime": {"kind": "android_user", "device_serial": "PHONE1", "android_user_id": 10 + i}}))
+    monkeypatch.setattr(account_hold, "admits", lambda *a, **k: True)
+    monkeypatch.setattr(queue_eta, "_phone_rooted", lambda config: False)
+    monkeypatch.setattr(android_jobs, "phone_busy", lambda serial: busy)
+    info = queue_eta.explain(phone_batch(AWAKE - 60_000, 3), AWAKE)
+    ahead = [info[f"e{i}"].get("jobs_ahead", 0) for i in (1, 2, 3)]
+    assert ahead == expected
+    for i, n in zip((1, 2, 3), expected):
+        if n:
+            assert info[f"e{i}"]["wait_reason"] == "waiting_for_phone"
+            start = datetime.fromisoformat(info[f"e{i}"]["expected_start_at"]).timestamp() * 1000
+            assert start == AWAKE + n * queue_eta.PHONE_JOB_MS
+        else:
+            assert info[f"e{i}"]["wait_reason"] == "starting"
+
+
+def pc_batch(due_ms, count):
+    queue = phone_batch(due_ms, count)
+    for i in range(1, count + 1):
+        queue["daily_batches"][0]["posts"][i - 1]["executions"][0]["scheduled_at"] = datetime.fromtimestamp(
+            (due_ms + i * 1000) / 1000, tz=timezone.utc).isoformat()
+    return queue
+
+
+def test_due_pc_posts_wait_in_line_for_free_slots(account, monkeypatch):
+    for i in (1, 2, 3, 4):
+        (account / f"profile_00{i}").mkdir(exist_ok=True)
+        (account / f"profile_00{i}" / "config.json").write_text(json.dumps({
+            "name": f"P{i}", "behavior_seed": SEED, "fingerprint": {"timezone": ZONE}}))
+    monkeypatch.setattr(account_hold, "admits", lambda *a, **k: True)
+    free_two = {"total": 3, "publishers": 3, "posts": 2, "live": 3, "preparers": 3}
+    info = queue_eta.explain(pc_batch(AWAKE - 60_000, 4), AWAKE, available=free_two)
+    assert [info[f"e{i}"]["wait_reason"] for i in (1, 2, 3, 4)] == ["starting", "starting", "waiting_for_pc", "waiting_for_pc"]
+    assert [info[f"e{i}"].get("jobs_ahead") for i in (3, 4)] == [2, 3]
+    starts = [datetime.fromisoformat(info[f"e{i}"]["expected_start_at"]).timestamp() * 1000 for i in (3, 4)]
+    assert starts == [AWAKE + queue_eta.PC_START_MS, AWAKE + 2 * queue_eta.PC_START_MS]
