@@ -36,8 +36,10 @@ NEW = {"databases/new_db": b"new account", "shared_prefs/new.xml": b"<new/>", "f
 
 
 def hybrid_archive(files: dict[str, bytes], *, prefix=f"data/data/{PACKAGE}/", extra=()) -> bytes:
+    """A gzipped tar like the phone backup. The gzip mtime is fixed so the same files always give
+    the same bytes; with the default (now), two calls a second apart differ in header bytes 4-7."""
     raw = io.BytesIO()
-    with gzip.GzipFile(fileobj=raw, mode="wb") as gz, tarfile.open(fileobj=gz, mode="w|") as tar:
+    with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w|") as tar:
         for name, data in files.items():
             info = tarfile.TarInfo(prefix + name)
             info.size = len(data)

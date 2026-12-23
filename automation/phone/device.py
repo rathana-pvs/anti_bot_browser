@@ -9,6 +9,7 @@ Facebook is only ever operated through the screen: no intents are sent to it.
 from __future__ import annotations
 
 import asyncio
+import os
 import random
 import struct
 import threading
@@ -61,6 +62,20 @@ SCREEN_CHANGED = 2.0
 # bright pixels between the status and navigation bars: white text and backgrounds drop to grey.
 DIM_BRIGHT = 200
 DIM_MAX_BRIGHT_SHARE = 0.002
+
+
+DEFAULT_OCR_THREADS = 4
+
+
+def ocr_threads() -> int:
+    """CPU threads for this job's OCR model. The backend sets AUTOMATION_OCR_THREADS from the CPU and
+    the parallel-job limit (2-4, `recommended_ocr_threads`), so many phones do not fight over the CPU;
+    run by hand without it, the model keeps the default."""
+    try:
+        threads = int(os.environ.get("AUTOMATION_OCR_THREADS", ""))
+    except ValueError:
+        return DEFAULT_OCR_THREADS
+    return threads if threads > 0 else DEFAULT_OCR_THREADS
 
 
 def is_dimmed(image: np.ndarray) -> bool:
@@ -116,7 +131,9 @@ class PhoneDevice:
         import av
         if self.reader is None:
             from engine.ocr_reader import create_reader
-            self.reader = await asyncio.to_thread(create_reader, requested_device="cpu")
+            threads = ocr_threads()
+            self.reader = await asyncio.to_thread(create_reader, requested_device="cpu", threads=threads)
+            self.log(event="ocr", threads=threads)
         await asyncio.to_thread(self._wake_into_user)
         self.session = await android_live.open_session(self.serial, self.client)
         self.width, self.height = self.session.size["width"], self.session.size["height"]

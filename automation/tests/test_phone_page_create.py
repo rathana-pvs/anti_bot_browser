@@ -457,6 +457,14 @@ def test_the_menu_button_is_the_last_tab_of_a_tab_bar_under_the_logo():
     assert creator.menu_button((210.0, 162.0)) is None
 
 
+def test_a_menu_read_into_the_logo_line_is_the_top_left_icon():
+    from phone.screen import Line
+    creator = PageCreator(FakeFlows(FakeDevice([[]], home=(92.0, 1100.0))), {"name": "Lens", "category": "Food"})
+    logo = (249.0, 162.0)  # "三 facebook": the ☰ read as 三 into the logo's line
+    assert creator.menu_button(logo, [Line("三 facebook", logo)]) == ((69, 162.0), "top")
+    assert creator.menu_button((210.0, 162.0), [Line("facebook", (210.0, 162.0))]) is None
+
+
 def test_a_screen_covering_the_feed_before_its_tabs_are_found_is_waited_out():
     """Facebook's location request can open between reading the feed and finding its tab bar."""
     feed = [Line("facebook", (210.0, 162.0)), Line("What's on your mind?", (420.0, 420.0))]

@@ -518,6 +518,18 @@ class FeedScrollTests(unittest.TestCase):
         self.assertIsNone(feed_bar(lines(("12:38", 20), ("4", 20), ("Stories", 90), ("Alex", 300), ("Feed", 600))))
         self.assertIsNotNone(feed_bar(lines(("12:38", 20), ("Feed", 50), ("What's on your mind?", 95))))
 
+    def test_the_logo_counts_with_the_menu_read_into_its_line_but_no_other_text_does(self):
+        """PP-OCRv6 reads the ☰ before the logo into its line ("≡ facebook", "三 facebook")."""
+        from phone.screen import feed_bar, menu_before_logo
+        for logo in ("facebook", "≡ facebook", "三 facebook", "三facebook", " ≡ facebook "):
+            with self.subTest(logo=logo):
+                self.assertEqual(feed_bar(lines(("12:38", 20), (logo, 90))), (100.0, 90.0))
+                self.assertEqual(menu_before_logo(lines((logo, 90))), logo.strip() != "facebook")
+        for other in ("Facebook", "Keep Facebook open.", "I love facebook", "E facebook", "≡≡ facebook", "facebook!"):
+            with self.subTest(other=other):
+                self.assertIsNone(feed_bar(lines(("12:38", 20), (other, 90))))
+                self.assertFalse(menu_before_logo(lines((other, 90))))
+
     def test_home_that_does_not_reach_the_composer_falls_back_to_swiping(self):
         device = FakeDevice([lines(("facebook", 100))] * 3 +
                             [lines(("facebook", 100), ("What's on your mind?", 200))])
