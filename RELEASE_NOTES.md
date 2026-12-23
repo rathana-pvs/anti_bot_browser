@@ -1,3 +1,29 @@
+# Version 3.3.5
+
+- **Switch to Page on the phone.** Tick phone accounts and run **Switch to
+  Page**: each account switches from the person's profile into its first Page.
+  An account already on its Page finishes without a tap, and one with no Page
+  is skipped. Page Manager links the Page afterwards, and running it again is
+  safe.
+- **Proxy bandwidth.** The Proxies page shows each Webshare source's usage
+  this billing period against its plan (green, amber, red), and how much each
+  proxy IP used, kept for 90 days.
+- **Sortable Phone Manager tables.** Click a column to sort; names sort in
+  number order ("User 2" before "User 10") and empty cells stay at the bottom.
+- **Facebook checkpoints on the phone** ("confirm you're human") now mark the
+  account as needing login instead of a failed run, including runs that
+  already failed this way.
+- **Restoring into a phone user** shows every verified user with its account,
+  asks before restoring over an existing account, and says why when no proxy
+  has room.
+- **Live window** shows the real error when an account fails to load, and
+  Retry recovers it without losing the account.
+- Queue: removing unconfirmed posts also clears them from the database.
+  Fixes to phone setup on LineageOS, the Pages list, and Android jobs.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.3.0
 
 - **Your data now lives in one database.** Settings, accounts, phones,
