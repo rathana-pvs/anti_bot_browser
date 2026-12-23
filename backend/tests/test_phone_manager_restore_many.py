@@ -52,6 +52,12 @@ def item(backup_id, user_id, replace=False):
 
 def run(items, serial="PHONE1"):
     restore_many.start(serial, items)
+    return wait_finished(serial)
+
+
+def wait_finished(serial="PHONE1"):
+    """Waits for the run's thread to finish. A test must not end before it does: the thread's last
+    update would then reach the module's own `_runs`, which the fixture swapped back, and raise."""
     for _ in range(500):
         current = restore_many.status(serial)
         if not current["running"]:
@@ -84,3 +90,4 @@ def test_each_user_and_backup_once_never_the_owner_and_one_run_per_phone(env, mo
     with pytest.raises(jobs.PhoneBusy):
         restore_many.start("PHONE1", [item("b2", 11)])
     gate.set()
+    assert wait_finished()["done"] == 1

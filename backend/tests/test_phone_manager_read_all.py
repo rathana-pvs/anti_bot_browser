@@ -52,6 +52,12 @@ def env(monkeypatch):
 
 def run(serial="PHONE1"):
     read_all.start(serial)
+    return wait_finished(serial)
+
+
+def wait_finished(serial="PHONE1"):
+    """Waits for the run's thread to finish. A test must not end before it does: the thread's last
+    update would then reach the module's own `_runs`, which the fixture swapped back, and raise."""
     for _ in range(500):
         current = read_all.status(serial)
         if not current["running"]:
@@ -82,5 +88,6 @@ def test_one_run_per_phone_and_none_without_users(env, monkeypatch):
     with pytest.raises(jobs.PhoneBusy):
         read_all.start("PHONE1")
     gate.set()
+    assert wait_finished()["done"] == 3
     with pytest.raises(jobs.AdmissionRefused, match="scan the phone"):
         read_all.start("OTHER")
