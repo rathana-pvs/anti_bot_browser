@@ -106,6 +106,10 @@ class PhoneDevice:
         self._tasks: list[asyncio.Task] = []
         self._warmed = False
         self._awake_checked = time.monotonic()
+        # The last OCR result and the stream frame it was read from: a still screen sends no new frames,
+        # so a wait that reads again and again reuses it instead of reading the same picture each time.
+        self._read_cache: tuple[int, list[Line]] | None = None
+        self.reads = self.reads_reused = 0
 
     # --- session ------------------------------------------------------------------------------
     async def open(self) -> None:
@@ -125,6 +129,9 @@ class PhoneDevice:
         raise PhoneError("The phone's screen stream sent no picture")
 
     async def close(self) -> None:
+        if self.reads:
+            self.log(event="screen_reads", reads=self.reads, reused=self.reads_reused)
+        self._read_cache = None
         for task in self._tasks:
             task.cancel()
         if self.session:
@@ -188,10 +195,16 @@ class PhoneDevice:
             return None if self._frame is None else self._frame.copy()
 
     def _judge(self) -> np.ndarray | None:
-        image = self.image()
+        return self._judge_counted()[0]
+
+    def _judge_counted(self) -> tuple[np.ndarray | None, int]:
+        """The live frame, judged now, and its number in the stream (taken together)."""
+        with self._lock:
+            image = None if self._frame is None else self._frame.copy()
+            count = self.frame_count
         if image is not None:
             self._judged = (image, time.monotonic())
-        return image
+        return image, count
 
     def judged_image(self) -> np.ndarray | None:
         """The frame last read or searched, while no input has been sent since; else the live one.
@@ -203,11 +216,20 @@ class PhoneDevice:
         return self.image()
 
     async def read(self) -> list[Line]:
+        """The text on screen. The same frame always reads the same, so a frame already read (the screen
+        has not changed since) is not read again."""
         await self.keep_awake()
-        image = self._judge()
+        image, count = self._judge_counted()
         if image is None:
             return []
-        return await asyncio.to_thread(lambda: lines_from_ocr(self.reader.readtext(image[:, :, ::-1])))
+        self.reads += 1
+        cached = self._read_cache
+        if cached is not None and cached[0] == count:
+            self.reads_reused += 1
+            return list(cached[1])
+        lines = await asyncio.to_thread(lambda: lines_from_ocr(self.reader.readtext(image[:, :, ::-1])))
+        self._read_cache = (count, lines)
+        return list(lines)
 
     def find_icon(self, name: str, below: float | None = None) -> Point | None:
         image = self._judge()

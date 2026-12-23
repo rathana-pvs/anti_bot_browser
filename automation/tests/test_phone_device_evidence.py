@@ -52,6 +52,8 @@ def make_device(directory):
     dev._awake_checked = float("inf")  # no phone to ask whether its screen is on
     dev.client = None
     dev.serial, dev.user_id = "fixture", 10
+    dev._read_cache = None
+    dev.reads = dev.reads_reused = 0
     return dev
 
 
@@ -112,3 +114,48 @@ class PhoneEvidenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CountingReader:
+    def __init__(self):
+        self.calls = 0
+
+    def readtext(self, image):
+        self.calls += 1
+        return [([(0, 0), (10, 0), (10, 10), (0, 10)], f"read {self.calls}", 0.99)]
+
+
+class ScreenReadReuseTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dev = make_device(self.tmp.name)
+        self.dev.reader = CountingReader()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_still_screen_is_read_once_and_its_text_reused(self):
+        first = asyncio.run(self.dev.read())
+        second = asyncio.run(self.dev.read())
+        self.assertEqual(self.dev.reader.calls, 1)
+        self.assertEqual([line.text for line in second], ["read 1"])
+        self.assertEqual(first, second)
+        self.assertEqual((self.dev.reads, self.dev.reads_reused), (2, 1))
+
+    def test_a_new_frame_is_read_again(self):
+        asyncio.run(self.dev.read())
+        with self.dev._lock:
+            self.dev._frame, self.dev.frame_count = LOADED, self.dev.frame_count + 1
+        lines = asyncio.run(self.dev.read())
+        self.assertEqual(self.dev.reader.calls, 2)
+        self.assertEqual([line.text for line in lines], ["read 2"])
+
+    def test_a_reused_read_still_judges_the_frame_now(self):
+        asyncio.run(self.dev.read())
+        self.dev._acted_at = time.monotonic()  # a tap that changed nothing on screen
+        asyncio.run(self.dev.read())
+        self.assertGreaterEqual(self.dev._judged[1], self.dev._acted_at)
+
+    def test_changing_the_returned_lines_does_not_change_the_next_read(self):
+        asyncio.run(self.dev.read()).clear()
+        self.assertEqual(len(asyncio.run(self.dev.read())), 1)
