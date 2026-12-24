@@ -58,11 +58,17 @@ async def run_post(device, item: PostItem, media_path: str, log: Callable[..., N
         result["stage"] = "publish"
         tapped = await flows.publish(before_publish)
         result["stage"] = "confirm"
-        result["publish_seconds"] = round(await flows.wait_published(item, tapped))
-        if item.kind == "reel" and not flows.upload_seen:
-            # Without the upload bar seen and gone, nothing showed the upload finished: the profile tells.
-            result["stage"] = "confirm_profile"
-            result["confirm_looks"] = await flows.confirm_on_profile(item, tapped)
+        try:
+            result["publish_seconds"] = round(await flows.wait_published(item, tapped))
+            if item.kind == "reel" and not flows.upload_seen:
+                # Without the upload bar seen and gone, nothing showed the upload finished: the profile tells.
+                result["stage"] = "confirm_profile"
+                result["confirm_looks"] = await flows.confirm_on_profile(item, tapped)
+        finally:
+            if flows.upload_retries:
+                result["upload_retries"] = flows.upload_retries
+        # After a tap on Facebook's Try again the reel's upload began then: the comment's looks go from there.
+        tapped = max(tapped, flows.upload_from)
         result["status"] = "published"
         log(event="published", kind=item.kind, seconds=result["publish_seconds"])
         if item.comment:

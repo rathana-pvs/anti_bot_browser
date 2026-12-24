@@ -790,13 +790,57 @@ class PublishTests(unittest.TestCase):
         times = [0.0] + [t for t, e in events if e.get("event") == "upload"] + [device.now()]
         self.assertLess(max(b - a for a, b in zip(times, times[1:])), 2 * 60)
 
-    def test_an_upload_error_facebook_stopped_is_uncertain_at_once(self):
+    def test_an_upload_error_whose_details_offer_no_try_again_is_uncertain(self):
         device = FakeDevice([lines(("facebook", 100), ("Uploading reel...", 300)),
-                             lines(("facebook", 100), ("Upload error. See details", 300))])
-        with self.assertRaisesRegex(PublishUncertain, "Upload error"):
+                             lines(("facebook", 100), ("Upload error. See details", 300)),
+                             lines(("Your reel couldn't be uploaded", 300), ("Delete", 900))])
+        with self.assertRaisesRegex(PublishUncertain, "offered no Try again.*couldn't be uploaded"):
             run(Flows(device, lambda **e: None).wait_published(PostItem("reel", "Clip"), 0.0))
         self.assertIn(("snapshot", "upload_error"), device.actions)
-        self.assertLess(device.now(), 10)
+        self.assertIn(("snapshot", "upload_error_details"), device.actions)
+        # Only the bar was tapped; nothing on the sheet. The sheet is closed with Back.
+        self.assertEqual([a for a in device.actions if a[0] == "tap"], [("tap", (100.0, 300.0))])
+        self.assertEqual(device.actions[-1][0], "key")
+        self.assertLess(device.now(), 20)
+
+    def test_an_upload_error_is_retried_once_with_facebooks_try_again_then_watched_anew(self):
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+        uploading = lines(("facebook", 100), ("Uploading reel...", 300))
+        device = FakeDevice([uploading,
+                             lines(("facebook", 100), ("Upload error. See details", 300)),
+                             lines(("Your reel couldn't be uploaded", 300), ("Try again", 800), ("Delete", 900))]
+                            + [uploading] * 300 + [feed])
+        events = []
+        flows = Flows(device, lambda **e: events.append((device.now(), e)))
+        run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        taps = [a for a in device.actions if a[0] == "tap"]
+        self.assertEqual(taps, [("tap", (100.0, 300.0)), ("tap", (100.0, 800.0))])
+        self.assertEqual(flows.upload_retries, 1)
+        self.assertGreater(flows.upload_from, 0)
+        # The new upload ran far past the first watch's 180 s: its time limits start at the Try again tap.
+        self.assertGreater(device.now(), flows_module.PUBLISH_CONFIRM_TIMEOUT_S + 100)
+        # A retried reel counts only once the profile shows it.
+        self.assertFalse(flows.upload_seen)
+        self.assertIn(("snapshot", "upload_retried"), device.actions)
+        times = [0.0] + [t for t, e in events if e.get("event") == "upload"] + [device.now()]
+        self.assertLess(max(b - a for a, b in zip(times, times[1:])), 2 * 60)
+
+    def test_a_second_upload_error_after_try_again_is_uncertain(self):
+        error = lines(("facebook", 100), ("Upload error. See details", 300))
+        device = FakeDevice([error,
+                             lines(("Your reel couldn't be uploaded", 300), ("Try again", 800)),
+                             lines(("facebook", 100), ("Uploading reel...", 300)), error])
+        flows = Flows(device, lambda **e: None)
+        with self.assertRaisesRegex(PublishUncertain, "again after 1 tap on Facebook's Try again"):
+            run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)
+
+    def test_try_again_in_a_feed_post_is_never_taken_for_the_button(self):
+        device = FakeDevice([lines(("facebook", 100), ("Upload error. See details", 300)),
+                             lines(("facebook", 100), ("Never give up, try again tomorrow", 600))])
+        with self.assertRaisesRegex(PublishUncertain, "offered no Try again"):
+            run(Flows(device, lambda **e: None).wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)
 
     def test_an_upload_facebook_keeps_retrying_is_watched_until_the_upload_limit(self):
         device = FakeDevice([lines(("facebook", 100), ("Uploading reel...", 300)),
@@ -1391,6 +1435,7 @@ class FindPostTests(unittest.TestCase):
         self.assertFalse(run(flows.scan_profile(PostItem("reel", "Clip"), 10, 1, open_comment=False)))
 
     def test_an_upload_error_facebook_stopped_ends_the_confirm_looks(self):
+        # Its details offer no Try again (the screen stays the same): uncertain at once.
         device = FakeDevice([lines(("facebook", 100), ("Upload error. See details", 300))])
         flows = Flows(device, lambda **e: None)
 
@@ -1420,6 +1465,32 @@ class FindPostTests(unittest.TestCase):
             self.assertEqual(run(flows.confirm_on_profile(PostItem("reel", "Clip"), 0.0)), 3)
         self.assertEqual(scans, [1, 2, 3])
         self.assertIn(("snapshot", "upload_error"), device.actions)
+
+    def test_an_upload_error_in_the_confirm_looks_is_retried_and_the_looks_start_over(self):
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+        device = FakeDevice([lines(("facebook", 100), ("Upload error. See details", 300)),
+                             lines(("Your reel couldn't be uploaded", 300), ("Try again", 800)),
+                             feed])
+        flows = Flows(device, lambda **e: None)
+        scans = []
+
+        async def noop(*args, **kwargs):
+            return None
+
+        async def on_profile():
+            return True
+
+        async def scan(item, allowed, attempt, open_comment=True):
+            scans.append((attempt, device.now()))
+            return len(scans) == 2
+        with patch.object(flows, "open_feed", noop), patch.object(flows, "open_profile", noop), \
+                patch.object(flows, "refresh_profile", noop), patch.object(flows, "profile_to_top", noop), \
+                patch.object(flows, "on_profile", on_profile), patch.object(flows, "scan_profile", scan):
+            self.assertEqual(run(flows.confirm_on_profile(PostItem("reel", "Clip"), 0.0)), 2)
+        self.assertEqual(flows.upload_retries, 1)
+        # The looks went on from the Try again tap, after the new upload's watch.
+        self.assertEqual(scans[0][0], 1)
+        self.assertGreater(scans[0][1], flows.upload_from + flows_module.REEL_COMMENT_WAITS[0] - 1)
 
     def test_a_retrying_upload_never_seen_on_the_profile_stays_uncertain(self):
         device = FakeDevice([lines(("facebook", 100), ("Upload error. Retrying...", 300))])

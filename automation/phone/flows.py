@@ -2,7 +2,8 @@
 
 Every step reads the screen with OCR and taps what it sees; Facebook is never started or steered by an
 intent from the shell. A step that does not reach its screen fails the job with a report. Nothing after
-the publish tap is ever retried: an unconfirmed publish is uncertain, not failed.
+the publish tap is ever retried: an unconfirmed publish is uncertain, not failed. The one exception is
+Facebook's own "Try again" on a reel it says it stopped uploading, which re-sends the same pending reel.
 """
 
 from __future__ import annotations
@@ -96,6 +97,12 @@ UPLOAD_GONE_S = 20
 UPLOAD_NEVER_SEEN_S = 60
 # While the bar stays, a line this often tells the manager the runner is alive, not stuck.
 UPLOAD_PROGRESS_S = 60
+# Times Facebook's own "Try again" is tapped after "Upload error. See details". It re-sends the same pending reel
+# (Facebook's, never a new post); a second error stays uncertain.
+UPLOAD_RETRIES = 1
+# The buttons of the sheet that "See details" opens which re-send the reel. Nothing else on it is ever tapped.
+UPLOAD_RETRY_BUTTONS = ["Try again", "Retry", "Retry upload", "Try uploading again"]
+UPLOAD_DETAILS_WAIT_S = 10  # for that sheet after the tap on the bar
 CAPTION_TRIES = 2  # pastes into a caption field that stays empty: one more after a paste that went nowhere
 KEYBOARD_WAIT_S = 3.0  # for the keyboard after a tap on a text field, before typing or pasting
 # A reel composer's empty caption field. "Add a caption..." is the "New reel" screen that Facebook may open
@@ -167,6 +174,11 @@ class AccountBlocked(Exception):
     """Logged out or stopped by Facebook: the account needs review."""
 
 
+class UploadRetried(Exception):
+    """Facebook's "Try again" was tapped during the profile looks: the new upload is watched, then the looks
+    start over from that tap."""
+
+
 class PublishUncertain(Exception):
     """The publish tap happened but the post was not confirmed. Never published again automatically."""
 
@@ -207,6 +219,9 @@ class Flows:
         self.upload_seen = False
         # Facebook's "Upload error. Retrying..." bar once seen after the publish tap, else None.
         self.upload_retry_bar: str | None = None
+        # When the reel's current upload began: the publish tap, or the last tap on Facebook's "Try again".
+        self.upload_from = 0.0
+        self.upload_retries = 0  # taps on Facebook's "Try again" for this reel
 
     # --- waiting ------------------------------------------------------------------------------
     async def wait_for(self, step: str, any_of: list[str], timeout: float = 20.0, exact: bool = False,
@@ -1112,9 +1127,19 @@ class Flows:
         told by its logo, and the composer is left with Back. The feed may come back without the
         prompt in view, so the prompt is not required. A reel made with Create reel lands back on
         the profile, on whichever tab it last showed, told by its followers line or Create reel."""
+        self.upload_retry_bar = None
+        self.upload_from = tapped
+        self.upload_retries = 0
+        await self._watch_upload(item)
+        return self.device.now() - tapped
+
+    async def _watch_upload(self, item: PostItem) -> None:
+        """The watch of wait_published, from the start of the current upload (`upload_from`). After a tap on
+        Facebook's "Try again" the new upload gets the whole watch again: its own time limits, its bar seen
+        and gone, its progress lines."""
         dev = self.device
         self.upload_seen = False
-        self.upload_retry_bar = None
+        tapped = self.upload_from
         last_uploading = None
         last_progress = tapped
         while dev.now() < tapped + PUBLISH_CONFIRM_TIMEOUT_S or (
@@ -1125,7 +1150,12 @@ class Flows:
                 continue
             if screen.upload_failed(lines):
                 if not screen.upload_retrying(lines):
-                    raise self._upload_error(lines, tapped)
+                    await self._retry_upload(lines)
+                    tapped = self.upload_from
+                    self.upload_retry_bar = None
+                    last_uploading = None
+                    last_progress = tapped
+                    continue
                 # Facebook tries again by itself: keep watching as for an upload in progress. Once the bar
                 # goes, only the profile tells whether the retry worked.
                 if self.upload_retry_bar is None:
@@ -1155,21 +1185,23 @@ class Flows:
                 if item.kind == "photo" and match(lines, "Just now") and (
                         not item.caption_key or match(lines, item.caption_key)):
                     dev.snapshot("publish_confirmed")
-                    return dev.now() - tapped
+                    return
                 if item.kind == "reel" and (dev.now() - tapped > UPLOAD_NEVER_SEEN_S if last_uploading is None
                                             else dev.now() - last_uploading >= UPLOAD_GONE_S):
                     dev.snapshot("publish_confirmed")
                     # After an upload error the bar going is no proof: the profile confirms it.
-                    self.upload_seen = last_uploading is not None and self.upload_retry_bar is None
+                    self.upload_seen = (last_uploading is not None and self.upload_retry_bar is None
+                                        and not self.upload_retries)
                     self.log(event="upload", state="gone", seen=self.upload_seen,
                              seconds=round(dev.now() - tapped), screen=texts(lines, 6))
-                    return dev.now() - tapped
+                    return
             await dev.sleep(1.5)
         dev.snapshot("publish_unconfirmed")
+        after = "the tap on Facebook's Try again" if self.upload_retries else "the publish tap"
         if self.upload_retry_bar is not None:
             raise PublishUncertain(f"Facebook still showed {self.upload_retry_bar!r} {round(dev.now() - tapped)} s "
-                                   "after the publish tap; it may retry on its own")
-        raise PublishUncertain(f"no confirmation within {PUBLISH_CONFIRM_TIMEOUT_S} s after the publish tap")
+                                   f"after {after}; it may retry on its own")
+        raise PublishUncertain(f"no confirmation within {PUBLISH_CONFIRM_TIMEOUT_S} s after {after}")
 
     # --- profile and first comment ------------------------------------------------------------
     async def _tap_profile_picture(self) -> None:
@@ -1263,8 +1295,14 @@ class Flows:
         from the publish tap; nothing is tapped on the post. While Facebook retries, the looks go on, since
         the retry may still post it. Returns the look that found it; raises PublishUncertain when it never
         showed, or at once when Facebook showed an upload error it is not retrying."""
+        self.upload_from = max(self.upload_from, tapped)
         try:
-            return await self._look_for_post(item, tapped, None, None, "confirm")
+            while True:
+                try:
+                    return await self._look_for_post(item, self.upload_from, None, None, "confirm")
+                except UploadRetried:
+                    # The new upload is watched like the first, then the looks start over from its tap.
+                    await self._watch_upload(item)
         except StepFailed as unseen:
             if self.upload_retry_bar is not None:
                 raise PublishUncertain(f"Facebook showed {self.upload_retry_bar!r} after the publish tap and the "
@@ -1295,7 +1333,8 @@ class Flows:
                         feed = await dev.read()
                         if screen.upload_failed(feed):
                             if not screen.upload_retrying(feed):
-                                raise self._upload_error(feed, published_at)
+                                await self._retry_upload(feed)
+                                raise UploadRetried()
                             if self.upload_retry_bar is None:
                                 self.upload_retry_bar = self._upload_retry(feed, published_at)
                             else:
@@ -1320,6 +1359,42 @@ class Flows:
         if last_miss:
             raise StepFailed(f"{what}: the profile did not open on the last look; {last_miss}")
         raise StepFailed(f"{what}: the post did not show on the profile after {len(waits)} looks")
+
+    async def _retry_upload(self, lines: list[Line]) -> None:
+        """Facebook stopped the upload ("Upload error. See details"): its bar is tapped and, on the sheet it
+        opens, Facebook's own "Try again", which re-sends the same pending reel; no new post is made. At most
+        UPLOAD_RETRIES times. Sets `upload_from` to the tap. Raises PublishUncertain when the retries are used
+        up or the sheet offers no such button; then nothing on it is tapped and it is closed with Back."""
+        dev = self.device
+        error = self._upload_error(lines, self.upload_from)
+        if self.upload_retries >= UPLOAD_RETRIES:
+            raise PublishUncertain(f"{error} (again after {self.upload_retries} tap on Facebook's Try again)")
+        # OCR may read "See details" as a line of its own: that link, else the bar it sits in.
+        bar = match(lines, "See details", whole=True) or next(
+            line.point for line in lines if screen.upload_failed([line]) and not screen.upload_retrying([line]))
+        await dev.tap(bar)
+        deadline = dev.now() + UPLOAD_DETAILS_WAIT_S
+        sheet: list[Line] = []
+        button = None
+        while dev.now() < deadline:
+            sheet = await dev.read()
+            button = next((point for label in UPLOAD_RETRY_BUTTONS
+                           if (point := match(sheet, label, whole=True))), None)
+            if button:
+                break
+            await dev.sleep(0.6)
+        dev.snapshot("upload_error_details")
+        details = texts(sheet, 8)
+        if not button:
+            self.log(event="upload", state="error", action="no Try again", details=details)
+            await dev.key(KEY_BACK)
+            raise PublishUncertain(f"{error}; its details offered no Try again: {details}")
+        self.upload_retries += 1
+        self.log(event="upload", state="error", action="try again", attempt=self.upload_retries, details=details)
+        await dev.tap(button)
+        self.upload_from = dev.now()
+        await dev.settle(timeout=2.0)
+        dev.snapshot("upload_retried")
 
     def _upload_retry(self, lines: list[Line], tapped: float) -> str:
         """Facebook's "Upload error. Retrying..." bar first seen: kept as evidence; the watch goes on."""
