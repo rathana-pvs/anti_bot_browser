@@ -10,6 +10,7 @@ import { Button } from '../ui/Button';
 import { IconButton } from '../ui/IconButton';
 import { QueueThumb } from './QueueRow';
 import { EvidenceViewer } from './EvidenceViewer';
+import { isAndroid } from '../accounts/accountModel';
 import {
   ACTIVE_STATUSES, FAILED_STATUSES, UNCERTAIN_STATUSES, commentNeedsRetry, describe, formatTime,
   humanStage, isInterruptedRetry, isWarmingInProgress, kindLabel, recoveryCancellable, statusLabel, waitText,
@@ -84,8 +85,10 @@ export function QueueDetailDrawer({ item, profile, profileName, actions, onClose
           <p className="mt-1 text-zinc-400">Recording the real outcome keeps this from being posted twice. {item.post_type === 'live' ? 'Make sure the broadcast has ended.' : ''}</p>
         </div>
         {watch
-          ? <Button size="sm" variant="outline" onClick={() => watch(item)}><Eye className="h-3.5 w-3.5" />Open browser</Button>
-          : <p className="text-zinc-500">The browser isn’t running. Start the profile to look at the page.</p>}
+          ? <Button size="sm" variant="outline" onClick={() => watch(item)}><Eye className="h-3.5 w-3.5" />{profile && isAndroid(profile) ? 'Watch phone' : 'Open browser'}</Button>
+          : <p className="text-zinc-500">{profile && isAndroid(profile)
+            ? 'Open this account on its phone and check its Facebook profile.'
+            : 'The browser isn’t running. Start the profile to look at the page.'}</p>}
         <div className="grid grid-cols-1 gap-2">
           <Button size="sm" className="bg-emerald-600 hover:bg-emerald-500" loading={resolving} onClick={() => resolve('published')}><Check className="h-3.5 w-3.5" />Yes, it’s posted</Button>
           <Button size="sm" variant="outline" loading={resolving} onClick={() => resolve('not_published')}><RotateCcw className="h-3.5 w-3.5" />No, allow retry</Button>
