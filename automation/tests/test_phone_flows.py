@@ -137,6 +137,12 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(screen.post_age_minutes("2h ·"), 120)
         self.assertEqual(screen.post_age_minutes("Yesterday"), 24 * 60)
         self.assertIsNone(screen.post_age_minutes("Morning coffee"))
+        # A label before the time on its line (Erika Edith, December 2026: the reel was there, read as no time).
+        self.assertEqual(screen.post_age_minutes("AI content · 6m ·"), 6)
+        self.assertEqual(screen.post_age_minutes("AI content · Just now ·"), 0)
+        self.assertEqual(screen.post_age_minutes("Edited • 2h"), 120)
+        self.assertIsNone(screen.post_age_minutes("A long caption that happens to end with · 5m"))
+        self.assertIsNone(screen.post_age_minutes("AI content · 5 minutes of fame"))
 
     def test_caption_key_keeps_readable_english_only(self):
         self.assertEqual(screen.caption_key("Sunset at the beach tonight 🌅"), "Sunset at the beach ")

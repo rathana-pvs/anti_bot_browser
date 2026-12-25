@@ -322,11 +322,22 @@ def find_template(image: np.ndarray, template: np.ndarray, below: float | None =
 _TIME = re.compile(r"^(just now|(\d+)\s*(m|min|mins|h|hr|hrs|d)\b|yesterday)", re.I)
 
 
+# Facebook can put a short label before the time on the same line: "AI content · 6m ·".
+_AGE_PREFIX_MAX = 24
+
+
 def post_age_minutes(text: str) -> int | None:
-    """Age of a post from its time label: "Just now", "7m", "2h"; None when it isn't one."""
-    found = _TIME.match(text.strip().rstrip("·• ").strip())
+    """Age of a post from its time label: "Just now", "7m", "2h", also after a short label ("AI content ·
+    6m"); None when it isn't one."""
+    label = text.strip().rstrip("·• ").strip()
+    found = _TIME.match(label)
     if not found:
-        return None
+        prefix, sep, rest = max(label.rpartition("·"), label.rpartition("•"), key=lambda part: len(part[0]))
+        if not sep or len(prefix.strip()) > _AGE_PREFIX_MAX:
+            return None
+        found = _TIME.match(rest.strip())
+        if not found or found.end() != len(rest.strip()):
+            return None
     label = found.group(1).casefold()
     if label == "just now":
         return 0
