@@ -1009,6 +1009,37 @@ def phone_rooted(serial: str | None) -> bool:
     return rooted
 
 
+OFFLINE_MESSAGE = "The phone is not connected; the job waits until it is back"
+_offline_cache: dict[str, tuple[float, bool]] = {}
+
+
+def phone_connected_now(serial: str, client: AdbClient | None = None) -> bool | None:
+    """Whether ADB lists the phone as ready ("device"); None when ADB itself can't be asked."""
+    known = load_store()["devices"]  # read once, not once per listed phone
+    serial = canonical_serial(serial, devices=known)
+    try:
+        devices = (client or _client()).devices()
+    except Exception:  # no ADB here, or a client that can't list phones: nothing to wait for
+        return None
+    return any(canonical_serial(device["serial"], devices=known) == serial and device["state"] == "device"
+               for device in devices)
+
+
+def phone_offline(serial: str | None) -> bool:
+    """The phone is unplugged or not authorised (ADB answers, but not for it), remembered for a few seconds
+    like `phone_rooted`. Its queued jobs wait instead of failing on the first adb call."""
+    serial = canonical_serial(serial or "")
+    if not serial:
+        return False
+    now = time.monotonic()
+    cached = _offline_cache.get(serial)
+    if cached and now - cached[0] < _ROOT_CACHE_S:
+        return cached[1]
+    offline = phone_connected_now(serial) is False
+    _offline_cache[serial] = (now, offline)
+    return offline
+
+
 def ensure_not_rooted(serial: str, client: AdbClient | None = None) -> None:
     """The rule: no Android user is used while ADB runs as root."""
     if adb_root_active(serial, client):
@@ -1022,8 +1053,13 @@ def _switching(serial: str) -> bool:
 
 def hold_for_job(serial: str, holder: str, profile_id: str | None = None) -> bool:
     """Reserves the phone for one queued job; False when another job has it, someone is switching
-    its users by hand, or ADB runs as root, so the job waits instead of failing part-way."""
+    its users by hand, ADB runs as root, or the phone is not connected, so the job waits instead of
+    failing part-way."""
     serial = canonical_serial(serial)
+    if phone_connected_now(serial) is False:
+        _offline_cache[serial] = (time.monotonic(), True)
+        return False
+    _offline_cache.pop(serial, None)
     if adb_root_active(serial):
         return False
     with _store_lock:

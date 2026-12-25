@@ -145,6 +145,7 @@ export function waitText(item: QueueExecutionItem): string | null {
     case 'prepared': return 'Warm-up done · waiting for a publishing slot';
     case 'paused': return 'Batch paused · starts after you resume it';
     case 'phone_rooted': return 'Waiting · ADB on the phone runs as root; turn off Rooted debugging';
+    case 'phone_offline': return 'Waiting · the phone is not connected; plug it in or reconnect ADB';
     default: return null;
   }
 }

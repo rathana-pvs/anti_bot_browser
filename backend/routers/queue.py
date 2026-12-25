@@ -1273,6 +1273,11 @@ async def run_execution_now(execution_id: str):
             deferred_reason = "waiting for root to be turned off on the phone"
         else:
             raise HTTPException(status_code=409, detail=android_devices.ROOT_MESSAGE)
+    elif phone and await asyncio.to_thread(android_devices.phone_offline, phone.get("device_serial")):
+        if is_manual_retry:
+            deferred_reason = "waiting for the phone to be connected"
+        else:
+            raise HTTPException(status_code=409, detail=android_devices.OFFLINE_MESSAGE)
 
     container_running = not phone and await asyncio.to_thread(get_container_status, pid) == "running"
     if not phone and not container_running and await asyncio.to_thread(count_running_profile_containers) >= scheduler_cfg["max_active_profile_containers"]:

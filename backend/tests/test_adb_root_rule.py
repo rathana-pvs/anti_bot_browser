@@ -110,3 +110,20 @@ def test_the_root_state_is_remembered_for_a_few_seconds(phone, monkeypatch):
     clock = android_devices.time.monotonic() + android_devices._ROOT_CACHE_S + 1
     monkeypatch.setattr(android_devices.time, "monotonic", lambda: clock)
     assert android_devices.phone_rooted(USB) is False
+
+
+def test_an_unplugged_phone_is_not_reserved_and_its_job_waits(monkeypatch):
+    """Media Stream, December 2026: the phone dropped off USB and each queued job failed on its first adb
+    call. Now the phone is not reserved, the job waits, and its reason says why."""
+    from backend.services import android_devices, android_jobs
+    monkeypatch.setattr(android_devices, "phone_connected_now", lambda serial, client=None: False)
+    assert android_devices.hold_for_job("1A211FDF6002DN", "post:x", "profile_1") is False
+    assert android_devices.phone_offline("1A211FDF6002DN") is True
+    assert android_jobs._wait_message("1A211FDF6002DN") == android_devices.OFFLINE_MESSAGE
+
+
+def test_a_connected_phone_is_reserved(monkeypatch):
+    from backend.services import android_devices
+    monkeypatch.setattr(android_devices, "phone_connected_now", lambda serial, client=None: True)
+    assert android_devices.hold_for_job("1A211FDF6002DN", "post:x", "profile_1") is True
+    assert android_devices.phone_offline("1A211FDF6002DN") is False

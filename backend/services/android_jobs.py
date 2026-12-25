@@ -84,6 +84,8 @@ def phone_busy(serial: str) -> bool:
 
 def _wait_message(serial: str) -> str:
     """Why a post or warming did not get the phone; it stays pending and starts once the phone is free."""
+    if android_devices.phone_offline(serial):
+        return android_devices.OFFLINE_MESSAGE
     if android_devices.phone_rooted(serial):
         return "ADB on the phone runs as root; the job waits until root is turned off"
     return "The phone is running another job"

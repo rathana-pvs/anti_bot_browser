@@ -2082,6 +2082,9 @@ async def dispatch_pending_queue():
                 if await asyncio.to_thread(android_devices.phone_rooted, serial):
                     # No post or warming while ADB runs as root: it waits, unclaimed, until root is off.
                     continue
+                if await asyncio.to_thread(android_devices.phone_offline, serial):
+                    # An unplugged phone: its jobs wait, unclaimed, until ADB sees it again.
+                    continue
                 phone_slot = "preparer" if standalone_warming else "publisher"
                 # A phone job takes none of this PC's slots: only its account being busy holds it back.
                 if pid in reservations["profiles"] or not can_acquire_scheduler_slot(
