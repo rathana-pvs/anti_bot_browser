@@ -493,7 +493,16 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
   };
 
   // Shift+click picks every removable item between this one and the last one clicked.
-  const pickRange = useRangeSelect(removable.map(item => item.execution_id),
+  // Shift-click picks the rows between two clicks as they appear on screen: the sections in order, only
+  // the rows each one shows. The queue's own order mixes sections, so a range there took hidden rows too.
+  const shownPickable = useMemo(() => [
+    ...(attentionOpen ? sections.attention : []),
+    ...sections.now,
+    ...(nextOpen ? sections.next.slice(0, nextLimit) : []),
+    ...(finishedOpen ? sections.finished.slice(0, finishedLimit) : []),
+  ].filter(item => !removeBlockedReason(item)).map(item => item.execution_id),
+  [sections, attentionOpen, nextOpen, nextLimit, finishedOpen, finishedLimit]);
+  const pickRange = useRangeSelect(shownPickable,
     (ids, on) => setPicked(current => setIds(current, ids, on)));
   const pickFor = (item: QueueExecutionItem) => ({
     checked: picked.has(item.execution_id),
