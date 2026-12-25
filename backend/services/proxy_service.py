@@ -24,7 +24,10 @@ GEO_LOOKUP_URL = "https://ipwho.is/"
 
 def load_proxy_pool(*, raise_errors: bool = False) -> list:
     if database := database_for("accounts", PROXY_POOL_FILE):
-        return sql_proxies.load(database)
+        # The stored folder can lag: accounts join and leave a proxy through their own rows
+        # (accounts.proxy_id, reservations) without the pool being saved, so the folder is worked
+        # out again from the current holders and check, as the JSON pool does.
+        return [normalize_proxy(proxy) for proxy in sql_proxies.load(database)]
     try:
         if not PROXY_POOL_FILE.exists():
             PROXY_POOL_FILE.parent.mkdir(parents=True, exist_ok=True)
