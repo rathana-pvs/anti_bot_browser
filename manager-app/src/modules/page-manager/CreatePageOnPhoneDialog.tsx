@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AccountChoice, CreateOnPhoneState, PageNameStyle, createOnPhone, fetchCreateOnPhone, fetchPageAccounts, suggestPageNames } from '../../services/pageManager';
+import { AccountChoice, CreateOnPhoneState, PageNameStyle, createOnPhone, fetchCreateOnPhoneStates, fetchPageAccounts, suggestPageNames } from '../../services/pageManager';
 import { configuredAI } from '../../services/aiSettings';
 import { Alert } from '../../components/ui/Alert';
 import { Button } from '../../components/ui/Button';
@@ -68,10 +68,10 @@ export function CreatePageOnPhoneDialog({ accounts: given, onClose, onQueued }: 
   useEffect(() => {
     setChecked(false);
     let live = true;
-    for (const row of rows) {
-      if (states[row.profile_id]) continue;
-      fetchCreateOnPhone(row.profile_id).then(value => { if (live) setStates(current => ({ ...current, [row.profile_id]: value })); })
-        .catch(reason => { if (live) setError(errorText(reason, "Could not read an account's last run")); });
+    const missing = rows.map(row => row.profile_id).filter(profileId => !states[profileId]);
+    if (missing.length) {
+      fetchCreateOnPhoneStates(missing).then(found => { if (live) setStates(current => ({ ...current, ...found })); })
+        .catch(reason => { if (live) setError(errorText(reason, "Could not read the accounts' last runs")); });
     }
     return () => { live = false; };
   }, [rowsKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -125,8 +125,8 @@ export function CreatePageOnPhoneDialog({ accounts: given, onClose, onQueued }: 
     if (Object.keys(failed).length) {
       setFailures(failed);
       // Read each account again: the queued ones now say a run is waiting, so a second click skips them.
-      const fresh = await Promise.all(rows.map(row => fetchCreateOnPhone(row.profile_id).catch(() => states[row.profile_id])));
-      setStates(Object.fromEntries(rows.map((row, index) => [row.profile_id, fresh[index]])));
+      const fresh = await fetchCreateOnPhoneStates(rows.map(row => row.profile_id)).catch(() => ({} as Record<string, CreateOnPhoneState>));
+      setStates(current => ({ ...current, ...fresh }));
       setError(`Queued ${queued} of ${runnable.length}; the others say why below.`);
       return;
     }

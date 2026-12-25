@@ -60,6 +60,10 @@ class CreateOnPhone(BaseModel):
     rehearse: bool = False
 
 
+class CreateOnPhoneStates(BaseModel):
+    profile_ids: list[str]
+
+
 class SwitchOnPhone(BaseModel):
     profile_ids: list[str]
 
@@ -248,13 +252,25 @@ async def suggest_page_names(body: NameRequest) -> dict:
     return {"names": names}
 
 
+def _create_state(profile_id: str, queue: dict) -> dict:
+    from backend.services import page_create
+    return {**page_create.view(profile_id, queue), "blocked_reason": page_create.ready_reason(profile_id, queue)}
+
+
 @router.get("/create-on-phone/{profile_id}")
 def create_on_phone_state(profile_id: str) -> dict:
     """The account's last Create Page run, and why another cannot start now (None when it can)."""
-    from backend.services import page_create
-    from backend.services.queue_service import load_posting_queue
-    queue = load_posting_queue()
-    return {**page_create.view(profile_id, queue), "blocked_reason": page_create.ready_reason(profile_id, queue)}
+    from backend.services.queue_service import load_recent_queue
+    # Open runs are unfinished work, which the recent queue always holds; the full history is not needed.
+    return _create_state(profile_id, load_recent_queue())
+
+
+@router.post("/create-on-phone/states")
+def create_on_phone_states(body: CreateOnPhoneStates) -> dict:
+    """Every listed account's last Create Page run, reading the queue once rather than once per account."""
+    from backend.services.queue_service import load_recent_queue
+    queue = load_recent_queue()
+    return {"states": {profile_id: _create_state(profile_id, queue) for profile_id in dict.fromkeys(body.profile_ids[:500])}}
 
 
 @router.post("/create-on-phone")

@@ -196,3 +196,17 @@ def test_a_page_facebook_refused_after_create_is_failed_not_uncertain(world):
     record = page_create.load_record("phone_1")
     assert record["status"] == "failed" and record["last_run"]["outcome"] == "denied"
     assert "may have created a Page" not in (page_create.ready_reason("phone_1", {"daily_batches": []}) or "")
+
+
+def test_the_dialog_reads_every_account_with_one_queue_load(world, monkeypatch):
+    from backend.modules.page_manager import router
+    from backend.services import queue_service
+    queue, _ = queued("phone_1")
+    loads = []
+    monkeypatch.setattr(queue_service, "load_recent_queue", lambda: loads.append(1) or queue)
+    monkeypatch.setattr(queue_service, "load_posting_queue", lambda: pytest.fail("reads the whole history"))
+    states = router.create_on_phone_states(router.CreateOnPhoneStates(profile_ids=["phone_1", "phone_2", "pc_1", "phone_1"]))["states"]
+    assert loads == [1] and list(states) == ["phone_1", "phone_2", "pc_1"]
+    assert states["phone_1"]["status"] == "queued" and "already has a Create Page run" in states["phone_1"]["blocked_reason"]
+    assert states["phone_2"]["blocked_reason"] is None
+    assert "phone accounts only" in states["pc_1"]["blocked_reason"]

@@ -225,6 +225,10 @@ export interface CreateOnPhoneState {
 }
 export const fetchCreateOnPhone = (profileId: string) =>
   get<CreateOnPhoneState>(`/create-on-phone/${encodeURIComponent(profileId)}`, "Could not read the account's last run");
+/** Each account's last run in one request: the backend reads the queue once for all of them. */
+export const fetchCreateOnPhoneStates = (profileIds: string[]) =>
+  send<{ states: Record<string, CreateOnPhoneState> }>('/create-on-phone/states', 'POST', { profile_ids: profileIds }, "Could not read the accounts' last runs")
+    .then(result => result.states);
 /** Queues the run: the phone account creates the Page and switches into it; Page Manager gets the Page when it is made. */
 export const createOnPhone = (request: { profile_id: string; name: string; category: string; confirm_retry?: boolean; rehearse?: boolean }) =>
   send<{ profile_id: string; execution_id: string; name: string; category: string; rehearse: boolean }>('/create-on-phone', 'POST', request, 'Could not queue the Page');
