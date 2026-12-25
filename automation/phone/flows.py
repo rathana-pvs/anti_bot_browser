@@ -91,8 +91,13 @@ PUBLISH_ENABLE_TIMEOUT_S = 180
 PUBLISH_ENABLE_SCROLLS = 3  # swipes down a settings list whose end must be seen before its button turns blue
 # A big video on a slow proxy may keep "Posting" up for long; leaving kills the upload.
 UPLOAD_TIMEOUT_S = 900
+# A photo's upload is short: once its bar has shown this long after the tap, the job stops as uncertain.
+PHOTO_UPLOAD_TIMEOUT_S = 180
 # The bar can vanish for a moment or be misread, so it must stay gone this long.
 UPLOAD_GONE_S = 20
+# A photo whose bar showed and then stayed gone this long counts as published, even when the feed never
+# shows it: Facebook often returns to a feed that does not put the new post on top.
+PHOTO_GONE_S = 30
 # How long a reel waits on its result screen when the bar was never seen.
 UPLOAD_NEVER_SEEN_S = 60
 # While the bar stays, a line this often tells the manager the runner is alive, not stuck.
@@ -1120,7 +1125,8 @@ class Flows:
         return point
 
     async def wait_published(self, item: PostItem, tapped: float) -> float:
-        """A photo shows on the feed with its caption and "Just now"; a reel is confirmed once the
+        """A photo shows on the feed with its caption and "Just now", or its upload bar showed and then
+        stayed gone PHOTO_GONE_S; a reel is confirmed once the
         "Posting" bar has come and stayed gone, since the upload dies if Facebook is left or its Android user
         stopped early (it is then found on the profile for the comment). A Page
         returns to an empty composer after sharing; it also shows the feed's prompt, so the feed is
@@ -1136,16 +1142,24 @@ class Flows:
     async def _watch_upload(self, item: PostItem) -> None:
         """The watch of wait_published, from the start of the current upload (`upload_from`). After a tap on
         Facebook's "Try again" the new upload gets the whole watch again: its own time limits, its bar seen
-        and gone, its progress lines."""
+        and gone, its progress lines. A photo whose bar showed and then stayed gone PHOTO_GONE_S counts as
+        published without being found on the feed; a photo's bar may show at most PHOTO_UPLOAD_TIMEOUT_S."""
         dev = self.device
         self.upload_seen = False
         tapped = self.upload_from
         last_uploading = None
         last_progress = tapped
+        bar_showing = False
+        photo = item.kind == "photo"
+        gone_s = PHOTO_GONE_S if photo else UPLOAD_GONE_S
+        upload_limit = PHOTO_UPLOAD_TIMEOUT_S if photo else UPLOAD_TIMEOUT_S
+        # Past the confirm time the watch goes on while the bar shows (up to the upload limit), and for the
+        # time it takes to see a bar that went stay gone.
         while dev.now() < tapped + PUBLISH_CONFIRM_TIMEOUT_S or (
-                last_uploading is not None and dev.now() - last_uploading < UPLOAD_GONE_S + 5  # time to confirm it gone
-                and dev.now() < tapped + UPLOAD_TIMEOUT_S):
+                last_uploading is not None and dev.now() - last_uploading < gone_s + 5
+                and (not bar_showing or dev.now() < tapped + upload_limit)):
             lines = await dev.read()
+            bar_showing = False
             if await self.close_interruption(lines):
                 continue
             if screen.upload_failed(lines):
@@ -1165,6 +1179,7 @@ class Flows:
                     self.log(event="upload", state="still retrying", seconds=round(dev.now() - tapped))
                     last_progress = dev.now()
                 last_uploading = dev.now()
+                bar_showing = True
                 await dev.sleep(1.5)
                 continue
             if screen.uploading(lines):
@@ -1177,6 +1192,7 @@ class Flows:
                     self.log(event="upload", state="still showing", seconds=round(dev.now() - tapped))
                     last_progress = dev.now()
                 last_uploading = dev.now()
+                bar_showing = True
             elif match(lines, "Create post"):
                 self.log(event="leftover", screen="empty composer", action="back")
                 await dev.key(KEY_BACK)
@@ -1185,6 +1201,15 @@ class Flows:
                 if item.kind == "photo" and match(lines, "Just now") and (
                         not item.caption_key or match(lines, item.caption_key)):
                     dev.snapshot("publish_confirmed")
+                    return
+                if (photo and last_uploading is not None and dev.now() - last_uploading >= PHOTO_GONE_S
+                        and self.upload_retry_bar is None and not self.upload_retries):
+                    # The upload finished; the feed just did not put the post on top. After an upload
+                    # error the bar going is no proof, so that case still ends as uncertain.
+                    dev.snapshot("publish_confirmed")
+                    self.upload_seen = True
+                    self.log(event="upload", state="gone", seen=True, found_on_feed=False,
+                             seconds=round(dev.now() - tapped), screen=texts(lines, 6))
                     return
                 if item.kind == "reel" and (dev.now() - tapped > UPLOAD_NEVER_SEEN_S if last_uploading is None
                                             else dev.now() - last_uploading >= UPLOAD_GONE_S):
@@ -1201,6 +1226,9 @@ class Flows:
         if self.upload_retry_bar is not None:
             raise PublishUncertain(f"Facebook still showed {self.upload_retry_bar!r} {round(dev.now() - tapped)} s "
                                    f"after {after}; it may retry on its own")
+        if bar_showing:
+            raise PublishUncertain(f"Facebook still showed its Posting bar {round(dev.now() - tapped)} s after "
+                                   f"{after}; the upload may still finish")
         raise PublishUncertain(f"no confirmation within {PUBLISH_CONFIRM_TIMEOUT_S} s after {after}")
 
     # --- profile and first comment ------------------------------------------------------------

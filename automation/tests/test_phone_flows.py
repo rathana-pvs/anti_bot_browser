@@ -708,6 +708,35 @@ class PublishTests(unittest.TestCase):
         took = run(Flows(device, lambda **e: None).wait_published(PostItem("photo", "Morning coffee test"), 0.0))
         self.assertLess(took, 5)
 
+    def test_photo_counts_as_published_once_its_bar_stays_gone(self):
+        feed = lines(("facebook", 100), ("What's on your mind?", 200), ("New York Knicks", 400))
+        device = FakeDevice([lines(("facebook", 100), ("Posting... Keep Facebook open.", 300))] * 3 + [feed])
+        flows = Flows(device, lambda **e: None)
+        took = run(flows.wait_published(PostItem("photo", "Morning coffee test"), 0.0))
+        self.assertGreaterEqual(took, 30)
+        self.assertLess(took, 45)
+        self.assertTrue(flows.upload_seen)
+
+    def test_photo_bar_blinking_away_is_not_yet_published(self):
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+        bar = lines(("facebook", 100), ("Posting...", 300))
+        device = FakeDevice([bar] + [feed] * 10 + [bar] + [feed])
+        took = run(Flows(device, lambda **e: None).wait_published(PostItem("photo", "Morning coffee test"), 0.0))
+        self.assertGreater(took, 40)
+
+    def test_photo_bar_showing_for_three_minutes_is_uncertain(self):
+        device = FakeDevice([lines(("facebook", 100), ("Posting... Keep Facebook open.", 300))])
+        with self.assertRaisesRegex(PublishUncertain, "still showed its Posting bar"):
+            run(Flows(device, lambda **e: None).wait_published(PostItem("photo", "Morning coffee test"), 0.0))
+        self.assertLess(device.now(), 190)
+
+    def test_photo_bar_gone_after_an_upload_error_is_still_uncertain(self):
+        retrying = lines(("facebook", 100), ("Upload error. Retrying...", 300))
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+        device = FakeDevice([retrying, feed])
+        with self.assertRaises(PublishUncertain):
+            run(Flows(device, lambda **e: None).wait_published(PostItem("photo", "Morning coffee test"), 0.0))
+
     def test_caption_misread_by_ocr_still_counts_once_the_field_is_filled(self):
         caption = "White House officials recognize that choosing a press secretary with Supreme Court clerk"
         device = FakeDevice([lines(("Describe your reel", 300)),
