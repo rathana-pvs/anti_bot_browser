@@ -103,11 +103,11 @@ def parse_codec_meta(data: bytes) -> dict:
     return {"codec": "h264", "width": width, "height": height}
 
 
-def server_command(scid: int) -> list[str]:
+def server_command(scid: int, max_fps: int = 30) -> list[str]:
     return [
         f"CLASSPATH={DEVICE_JAR}", "app_process", "/", "com.genymobile.scrcpy.Server", SCRCPY_VERSION,
         f"scid={scid:08x}", "log_level=info", "tunnel_forward=true", "audio=false", "control=true",
-        "video_codec=h264", f"max_size={MAX_SIZE}", "video_bit_rate=4000000", "max_fps=30",
+        "video_codec=h264", f"max_size={MAX_SIZE}", "video_bit_rate=4000000", f"max_fps={int(max_fps)}",
         "clipboard_autosync=false", "cleanup=true", "power_on=true",
         # A sleeping phone streams black. Android honours this only while plugged in; cleanup restores the setting.
         "stay_awake=true",
@@ -139,6 +139,7 @@ class LiveSession:
     control: tuple[asyncio.StreamReader, asyncio.StreamWriter] | None = None
     device_name: str = ""
     size: dict | None = None
+    max_fps: int = 30
     _stderr: list[str] = field(default_factory=list)
 
     async def start(self) -> None:
@@ -148,7 +149,7 @@ class LiveSession:
         self.port = await asyncio.to_thread(self.client.forward, self.serial, f"localabstract:scrcpy_{self.scid:08x}")
         transport = await asyncio.to_thread(self.client.transport_args, self.serial)
         self.process = await asyncio.create_subprocess_exec(
-            self.client.binary, *transport, "shell", *server_command(self.scid),
+            self.client.binary, *transport, "shell", *server_command(self.scid, self.max_fps),
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         asyncio.create_task(self._collect_output())
         try:
@@ -228,8 +229,9 @@ class LiveSession:
 _sessions: dict[str, LiveSession] = {}
 
 
-async def open_session(serial: str, client: AdbClient | None = None) -> LiveSession:
-    """Start a live session, replacing any earlier one on the same phone."""
+async def open_session(serial: str, client: AdbClient | None = None, max_fps: int = 30) -> LiveSession:
+    """Start a live session, replacing any earlier one on the same phone. A person's view streams at
+    30 fps; a phone job asks for fewer frames (`max_fps`), as it only judges still screens."""
     validate_serial(serial)
     serial = canonical_serial(serial)
     client = client or AdbClient()
@@ -238,7 +240,7 @@ async def open_session(serial: str, client: AdbClient | None = None) -> LiveSess
     previous = _sessions.pop(serial, None)
     if previous:
         await previous.close()
-    session = LiveSession(serial, client)
+    session = LiveSession(serial, client, max_fps=max_fps)
     _sessions[serial] = session
     try:
         await session.start()

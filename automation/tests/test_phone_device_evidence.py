@@ -45,6 +45,7 @@ def make_device(directory):
     dev.session = FakeSession()
     dev.width, dev.height = 592, 1280
     dev._frame = LOADING
+    dev._raw = None
     dev.frame_count = 1
     dev._lock = threading.Lock()
     dev._judged = None
@@ -159,3 +160,47 @@ class ScreenReadReuseTests(unittest.TestCase):
     def test_changing_the_returned_lines_does_not_change_the_next_read(self):
         asyncio.run(self.dev.read()).clear()
         self.assertEqual(len(asyncio.run(self.dev.read())), 1)
+
+
+class FakeFrame:
+    def __init__(self, image):
+        self.image, self.conversions = image, 0
+
+    def to_ndarray(self, format):
+        assert format == "bgr24"
+        self.conversions += 1
+        return self.image
+
+
+class FakeCodec:
+    def __init__(self, frames):
+        self.frames = frames
+
+    def decode(self, packet):
+        return [self.frames.pop(0)]
+
+
+class LazyFrameTests(unittest.TestCase):
+    """Every streamed frame is decoded, but only one the job looks at becomes an image."""
+
+    def test_frames_are_converted_only_when_looked_at(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dev = make_device(folder)
+            first, second = FakeFrame(LOADING), FakeFrame(LOADED)
+            dev._codec, dev._config = FakeCodec([first, second]), b""
+            packet = (0).to_bytes(8, "big") + (0).to_bytes(4, "big") + b"frame"
+            with patch.dict(sys.modules, {"av": type(sys)("av")}):
+                sys.modules["av"].Packet = lambda data: data
+                dev._feed(packet)
+                dev._feed(packet)
+            self.assertEqual(dev.frame_count, 3)
+            self.assertEqual((first.conversions, second.conversions), (0, 0))
+            self.assertEqual(int(dev.image()[0, 0, 0]), 90)
+            dev.image()
+            self.assertEqual((first.conversions, second.conversions), (0, 1))
+
+    def test_job_stream_asks_for_fewer_frames_than_a_view(self):
+        from backend.services import android_live
+        self.assertIn(f"max_fps={device_module.JOB_MAX_FPS}", android_live.server_command(1, device_module.JOB_MAX_FPS))
+        self.assertIn("max_fps=30", android_live.server_command(1))
+        self.assertLess(device_module.JOB_MAX_FPS, 30)

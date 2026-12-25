@@ -56,6 +56,10 @@ JUDGED_MAX_AGE_S = 120.0
 # How often a read asks the phone whether its screen is still on. The screen times out in a long wait
 # with no input (a slow upload), and its stream then repeats the last frame, so it cannot show this.
 AWAKE_CHECK_S = 30.0
+# Frames a second the job's screen stream sends (a person's live view gets 30). A job judges screens
+# that have settled; a frame every 0.1 s still leaves the shortest settle wait (0.5 s) a 5x margin,
+# at a third of the decoding.
+JOB_MAX_FPS = 10
 # Mean grey-level change (0-255, on a small copy) above which the live screen differs from it.
 SCREEN_CHANGED = 2.0
 # A screen under an app's dim overlay (a sheet or menu still opening, or one that hangs) has almost no
@@ -112,6 +116,9 @@ class PhoneDevice:
         self._codec = None
         self._config = b""
         self._frame: np.ndarray | None = None
+        # The newest decoded frame, turned into an image only when the job looks at the screen: most
+        # frames are never looked at, and converting each one cost CPU for every running phone.
+        self._raw = None
         self.frame_count = 0
         # The frame the flows last judged (read or searched), when, and when input was last sent:
         # evidence shows that frame while nothing has been sent since.
@@ -135,12 +142,12 @@ class PhoneDevice:
             self.reader = await asyncio.to_thread(create_reader, requested_device="cpu", threads=threads)
             self.log(event="ocr", threads=threads)
         await asyncio.to_thread(self._wake_into_user)
-        self.session = await android_live.open_session(self.serial, self.client)
+        self.session = await android_live.open_session(self.serial, self.client, max_fps=JOB_MAX_FPS)
         self.width, self.height = self.session.size["width"], self.session.size["height"]
         self._codec = av.CodecContext.create("h264", "r")
         self._tasks = [asyncio.create_task(self._pump()), asyncio.create_task(self.session.drain_device_messages())]
         for _ in range(50):  # the first frame arrives within about a second
-            if self._frame is not None:
+            if self.frame_count:
                 return
             await asyncio.sleep(0.1)
         raise PhoneError("The phone's screen stream sent no picture")
@@ -201,15 +208,22 @@ class PhoneDevice:
             self._config = packet[12:]
             return
         data, self._config = self._config + packet[12:], b""
+        # Every frame is decoded (each builds on the last), but none is converted here.
         for frame in self._codec.decode(av.Packet(data)):
-            image = frame.to_ndarray(format="bgr24")
             with self._lock:
-                self._frame, self.frame_count = image, self.frame_count + 1
+                self._raw, self.frame_count = frame, self.frame_count + 1
+
+    def _latest(self) -> np.ndarray | None:
+        """The newest frame as an image, converted on first look (hold `_lock`)."""
+        if self._raw is not None:
+            self._frame, self._raw = self._raw.to_ndarray(format="bgr24"), None
+        return self._frame
 
     # --- seeing -------------------------------------------------------------------------------
     def image(self) -> np.ndarray | None:
         with self._lock:
-            return None if self._frame is None else self._frame.copy()
+            image = self._latest()
+            return None if image is None else image.copy()
 
     def _judge(self) -> np.ndarray | None:
         return self._judge_counted()[0]
@@ -217,7 +231,8 @@ class PhoneDevice:
     def _judge_counted(self) -> tuple[np.ndarray | None, int]:
         """The live frame, judged now, and its number in the stream (taken together)."""
         with self._lock:
-            image = None if self._frame is None else self._frame.copy()
+            latest = self._latest()
+            image = None if latest is None else latest.copy()
             count = self.frame_count
         if image is not None:
             self._judged = (image, time.monotonic())
