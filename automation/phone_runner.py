@@ -4,8 +4,8 @@ first-use pass.
 Prints one JSON line per event, then the result as the last line, like ``runner.py``. The caller holds
 the account and phone locks and has checked the account's network before starting it.
 
-  phone_runner.py --serial S --user 11 --task photo|reel --media FILE --caption TEXT [--comment TEXT]
-  phone_runner.py --serial S --user 11 --task comment --kind photo|reel --caption TEXT --comment TEXT
+  phone_runner.py --serial S --user 11 --task photo|reel --media FILE [--caption TEXT] [--comment TEXT]
+  phone_runner.py --serial S --user 11 --task comment --kind photo|reel [--caption TEXT] --comment TEXT
                   [--published-ago SECONDS]
   phone_runner.py --serial S --user 11 --task get_ready     (setup: Facebook's first screens, no post)
   phone_runner.py --serial S --user 11 --task home_icon     (Facebook's icon put on the home screen)
@@ -95,8 +95,6 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true", help="page_info, add_email and create_page tasks: every screen up to Save, Send or Create, nothing saved")
     parser.add_argument("--evidence-dir")
     options = parser.parse_args()
-    if options.task in ("photo", "reel", "comment") and not options.caption:
-        parser.error("--caption is required for photo, reel and comment tasks")
     if options.task in ("page_info", "add_email", "create_page") and not (options.plan and os.path.isfile(options.plan)):
         parser.error(f"--plan must be an existing file for the {options.task} task")
     if options.task in ("photo", "reel") and not (options.media and os.path.isfile(options.media)):

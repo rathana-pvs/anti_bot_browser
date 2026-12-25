@@ -754,6 +754,12 @@ class PublishTests(unittest.TestCase):
             run(Flows(device, lambda **e: None).write_caption(PostItem("reel", "A long story")))
         self.assertTrue(any(a[0] == "snapshot" and a[1].startswith("fail_caption") for a in device.actions))
 
+    def test_a_post_with_no_caption_leaves_the_field_empty(self):
+        for kind, prompt in (("reel", "Describe your reel"), ("photo", "What's on your mind?")):
+            device = FakeDevice([lines((prompt, 300))])
+            run(Flows(device, lambda **e: None).write_caption(PostItem(kind, "")))
+            self.assertFalse([a for a in device.actions if a[0] in ("paste", "type", "tap", "snapshot")])
+
     def test_new_reel_screen_goes_straight_to_share_now(self):
         device = FakeDevice([lines(("New reel", 50), ("Share now", 1200))])
         order = []

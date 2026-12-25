@@ -1035,6 +1035,10 @@ class Flows:
         have left its empty prompt. A prompt still showing is given a moment, as the paste may still be drawing."""
         dev = self.device
         _, field_point, _ = await self.wait_for("caption field", CAPTION_PROMPTS, timeout=15)
+        if not item.caption:
+            # A post with no caption: the composer is open and its field is left empty.
+            self.log(event="caption", action="none, the post has no caption")
+            return
         lines: list[Line] = []
         for attempt in range(1, CAPTION_TRIES + 1):
             # A paste before the field has taken the tap (no keyboard yet) goes nowhere and leaves it empty.
