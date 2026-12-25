@@ -116,6 +116,8 @@ UPLOAD_PROGRESS_S = 60
 UPLOAD_RETRIES = 1
 # The buttons of the sheet that "See details" opens which re-send the reel. Nothing else on it is ever tapped.
 UPLOAD_RETRY_BUTTONS = ["Try again", "Retry", "Retry upload", "Try uploading again"]
+# Older reels stuck with an upload error that are discarded before a job posts.
+STUCK_UPLOAD_CLEARS = 3
 UPLOAD_DETAILS_WAIT_S = 10  # for that sheet after the tap on the bar
 CAPTION_TRIES = 2  # pastes into a caption field that stays empty: one more after a paste that went nowhere
 KEYBOARD_WAIT_S = 3.0  # for the keyboard after a tap on a text field, before typing or pasting
@@ -236,6 +238,10 @@ class Flows:
         # When the reel's current upload began: the publish tap, or the last tap on Facebook's "Try again".
         self.upload_from = 0.0
         self.upload_retries = 0  # taps on Facebook's "Try again" for this reel
+        # Upload error bars that are not this reel's: an older reel Facebook would not discard, or one shown
+        # beside this reel's own Uploading bar. Only a further error bar is this reel's.
+        self.others_upload_errors = 0
+        self.feed_lines: list[Line] = []  # the feed as discard_until_feed last reached it
 
     # --- waiting ------------------------------------------------------------------------------
     async def wait_for(self, step: str, any_of: list[str], timeout: float = 20.0, exact: bool = False,
@@ -635,6 +641,7 @@ class Flows:
                 continue
             if screen.feed_bar(lines) and not match(lines, "New post"):
                 if match(lines, FEED_PROMPT):
+                    self.feed_lines = lines
                     return
                 home = None
                 if home_taps < HOME_TAPS:
@@ -675,6 +682,7 @@ class Flows:
             await dev.sleep(0.8)
         lines = await dev.read()  # the last pass may have just reached the top
         if screen.feed_bar(lines) and match(lines, FEED_PROMPT):
+            self.feed_lines = lines
             return
         self.check_account(lines)
         dev.snapshot(f"fail_feed_{int(time.time())}")
@@ -705,6 +713,7 @@ class Flows:
         """The composer with this job's media and caption."""
         # Warming can leave the feed far below its composer.
         await self.discard_until_feed()
+        await self._clear_stuck_uploads()
         if item.kind == "reel" and await self._reel_from_create_menu():
             await self._pick_reel()
         else:
@@ -715,6 +724,55 @@ class Flows:
                 await self.discard_until_feed()
                 await self._compose_from_create_reel()
         await self.write_caption(item)
+
+    async def _clear_stuck_uploads(self) -> None:
+        """Before this job makes anything: a reel an earlier run left stuck in Facebook's upload queue
+        ("Upload error") is discarded, so its error is never taken for this job's. Its Try again is never
+        tapped: it belongs to a job this run cannot tell, and sending it again could post it twice. A bar
+        Facebook offers no Discard for stays, and is counted as not this reel's."""
+        dev = self.device
+        self.others_upload_errors = 0
+        if not screen.upload_error_lines(self.feed_lines):
+            return
+        lines = self.feed_lines
+        for _ in range(STUCK_UPLOAD_CLEARS):
+            errors = screen.upload_error_lines(lines)
+            if not errors:
+                break
+            dev.snapshot(f"stuck_upload_{int(time.time())}")
+            self.log(event="leftover", screen="stuck upload", bar=errors[0].text, action="discard")
+            await dev.tap(match(lines, "See details", whole=True) or errors[0].point)
+            try:
+                _, discard, _ = await self.wait_for("stuck upload details", ["Discard post"], exact=True,
+                                                    timeout=UPLOAD_DETAILS_WAIT_S, evidence=False,
+                                                    handle_interruptions=False)
+            except StepFailed:
+                self.log(event="leftover", screen="stuck upload", action="kept", reason="no Discard post")
+                await dev.key(KEY_BACK)
+                break
+            await dev.tap(discard)
+            await dev.settle(timeout=2.0)
+            lines = await dev.read()
+            confirm = match(lines, "Discard", exact=True) or match(lines, "DISCARD", exact=True)
+            if confirm:  # "Discard post?" asked once more
+                await dev.tap(confirm)
+                await dev.settle(timeout=2.0)
+                lines = await dev.read()
+        await self.discard_until_feed()
+        self.others_upload_errors = len(screen.upload_error_lines(self.feed_lines))
+        if self.others_upload_errors:
+            self.log(event="leftover", screen="stuck upload", action="kept", count=self.others_upload_errors)
+
+    def _own_upload_error(self, lines: list[Line]) -> bool:
+        """An upload error bar that is this reel's. While this reel's own Uploading bar shows, every error
+        bar beside it is another reel's; only one beyond those counts."""
+        errors = len(screen.upload_error_lines(lines))
+        if screen.uploading(lines):
+            if errors > self.others_upload_errors:
+                self.log(event="upload", state="another reel's error", count=errors)
+                self.others_upload_errors = errors
+            return False
+        return errors > self.others_upload_errors
 
     async def _reel_from_create_menu(self) -> bool:
         """From the feed: its + menu, then Reel. False, with the menu closed, when this feed has neither."""
@@ -1228,7 +1286,7 @@ class Flows:
             bar_showing = False
             if await self.close_interruption(lines):
                 continue
-            if screen.upload_failed(lines):
+            if self._own_upload_error(lines):
                 if not screen.upload_retrying(lines):
                     await self._retry_upload(lines)
                     tapped = self.upload_from
@@ -1425,7 +1483,7 @@ class Flows:
                     await self.open_feed()
                     if purpose == "confirm":
                         feed = await dev.read()
-                        if screen.upload_failed(feed):
+                        if self._own_upload_error(feed):
                             if not screen.upload_retrying(feed):
                                 await self._retry_upload(feed)
                                 raise UploadRetried()

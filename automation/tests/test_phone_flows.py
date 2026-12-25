@@ -359,6 +359,39 @@ class ReelEditorButtonTests(unittest.TestCase):
         self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)
 
 
+class StuckUploadTests(unittest.TestCase):
+    feed = lines(("facebook", 100), ("What's on your mind?", 200))
+    stuck = lines(("facebook", 100), ("What's on your mind?", 200), ("Upload error. See details", 490))
+    sheet = lines(("We're unable to upload your reel at this time.", 960), ("Try again", 1040),
+                  ("Save to device", 1118), ("Discard post", 1196))
+
+    def test_an_older_stuck_reel_is_discarded_never_tried_again(self):
+        device = FakeDevice([self.sheet, self.feed])
+        flows = Flows(device, lambda **e: None)
+        flows.feed_lines = self.stuck
+        run(flows._clear_stuck_uploads())
+        self.assertEqual([a for a in device.actions if a[0] == "tap"], [("tap", (100.0, 490.0)), ("tap", (100.0, 1196.0))])
+        self.assertEqual(flows.others_upload_errors, 0)
+        self.assertTrue(any(a[0] == "snapshot" and a[1].startswith("stuck_upload") for a in device.actions))
+
+    def test_a_stuck_reel_without_discard_is_kept_and_counted_as_another_reels(self):
+        device = FakeDevice([lines(("We're unable to upload your reel at this time.", 960), ("Try again", 1040)),
+                             self.stuck])
+        flows = Flows(device, lambda **e: None)
+        flows.feed_lines = self.stuck
+        run(flows._clear_stuck_uploads())
+        self.assertEqual([a for a in device.actions if a[0] == "tap"], [("tap", (100.0, 490.0))])
+        self.assertIn(("key", 4), device.actions)
+        self.assertEqual(flows.others_upload_errors, 1)
+
+    def test_a_feed_with_no_stuck_reel_is_not_touched(self):
+        device = FakeDevice([self.feed])
+        flows = Flows(device, lambda **e: None)
+        flows.feed_lines = self.feed
+        run(flows._clear_stuck_uploads())
+        self.assertEqual(device.actions, [])
+
+
 class CreateReelTests(unittest.TestCase):
     def pick(self, picker_after_taps):
         """The profile's Create reel was tapped once already; the picker opens after `picker_after_taps` taps."""
@@ -952,6 +985,27 @@ class PublishTests(unittest.TestCase):
         self.assertIn(("snapshot", "upload_retried"), device.actions)
         times = [0.0] + [t for t, e in events if e.get("event") == "upload"] + [device.now()]
         self.assertLess(max(b - a for a, b in zip(times, times[1:])), 2 * 60)
+
+    def test_another_reels_error_beside_this_reels_upload_is_left_alone(self):
+        """Philip Michael, December 2026: an older reel's "Upload error" showed beside this reel's Uploading
+        bar. Its Try again was tapped and this reel, which uploaded fine, was marked unconfirmed."""
+        both = lines(("facebook", 100), ("Uploading reel...", 300), ("Upload error. See details", 380))
+        left = lines(("facebook", 100), ("What's on your mind?", 200), ("Upload error. See details", 300))
+        device = FakeDevice([both] * 20 + [left])
+        flows = Flows(device, lambda **e: None)
+        run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertFalse([a for a in device.actions if a[0] == "tap"])
+        self.assertEqual(flows.upload_retries, 0)
+        self.assertTrue(flows.upload_seen)
+
+    def test_a_new_error_beyond_another_reels_is_this_reels(self):
+        other = lines(("facebook", 100), ("Uploading reel...", 300), ("Upload error. See details", 380))
+        ours = lines(("facebook", 100), ("Upload error. See details", 300), ("Upload error. See details", 380))
+        device = FakeDevice([other, ours, lines(("We're unable to upload your reel", 800))])
+        flows = Flows(device, lambda **e: None)
+        with self.assertRaises(PublishUncertain):
+            run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertEqual(sum(a[0] == "tap" for a in device.actions), 1)  # its bar; no Try again offered
 
     def test_a_second_upload_error_after_try_again_is_uncertain(self):
         error = lines(("facebook", 100), ("Upload error. See details", 300))

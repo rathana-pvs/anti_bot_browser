@@ -114,6 +114,11 @@ def upload_failed(lines: list[Line]) -> bool:
     return any(len(key) <= 40 and key.startswith(_UPLOAD_ERROR_BAR) for key in (squash(line.text) for line in lines))
 
 
+def upload_error_lines(lines: list[Line]) -> list[Line]:
+    """Each upload error bar on screen, one line per reel."""
+    return [line for line in lines if upload_failed([line])]
+
+
 def upload_retrying(lines: list[Line]) -> bool:
     """Facebook's error bar that says it is trying the upload again ("Upload error. Retrying..."),
     unlike one that stopped ("Upload error. See details")."""
