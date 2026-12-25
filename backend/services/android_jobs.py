@@ -246,11 +246,12 @@ async def execute_queue_phone(claim_res: dict) -> dict:
     # Space posts for the same account; the phone stays free for other accounts during the wait.
     await _wait_post_cooldown(profile_id)
     holder = f"post:{execution_id}"
-    if not android_devices.hold_for_job(serial, holder, profile_id):
+    # Off the event loop: reserving asks the phone over adb whether ADB runs as root.
+    if not await asyncio.to_thread(android_devices.hold_for_job, serial, holder, profile_id):
         def back_to_pending(ex):
             ex.update(status="pending", stage="pending", automation_container_owned=False)
         _update(execution_id, lease_id, back_to_pending)
-        return {"success": False, "status": "deferred", "error": _wait_message(serial)}
+        return {"success": False, "status": "deferred", "error": await asyncio.to_thread(_wait_message, serial)}
 
     kind = "reel" if post.get("type") == "reel" else "photo"
     record = {"profile_id": profile_id, "task": kind, "status": "running", "started_at": now_iso(),
@@ -368,11 +369,12 @@ async def execute_queue_warming(claim_res: dict) -> dict:
     if reason or not serial:
         return finish("skipped_unsupported", reason or "The account's phone is not known.")
     holder = f"{task}:{execution_id}"
-    if not android_devices.hold_for_job(serial, holder, profile_id):
+    # Off the event loop: reserving asks the phone over adb whether ADB runs as root.
+    if not await asyncio.to_thread(android_devices.hold_for_job, serial, holder, profile_id):
         def back_to_pending(ex):
             ex.update(status="pending", stage="pending", automation_container_owned=False)
         _update(execution_id, lease_id, back_to_pending)
-        return {"success": False, "status": "deferred", "error": _wait_message(serial)}
+        return {"success": False, "status": "deferred", "error": await asyncio.to_thread(_wait_message, serial)}
 
     record = {"profile_id": profile_id, "task": task, "status": "running", "started_at": now_iso(),
               "ended_at": None, "logs": [], "result": None, "current_stage": "opening", "error": None,
@@ -530,8 +532,23 @@ def due_comments(queue: dict, now: float) -> list[tuple[dict, dict]]:
 
 def dispatch_comments(active_profiles: set[str], queue: dict | None = None) -> list[str]:
     """Starts every due comment whose phone and account are free; returns the started executions.
+    Call it on the event loop; the scheduler uses `dispatch_comments_off_loop`."""
+    return _start_comments(_claim_comments(active_profiles, queue))
 
-    `queue` is a fresh load_recent_queue() read off the event loop; this saves it."""
+
+async def dispatch_comments_off_loop(active_profiles: set[str]) -> list[str]:
+    """`dispatch_comments`, with the queue read and the phone reservations (adb) in a worker thread."""
+    return _start_comments(await asyncio.to_thread(_claim_comments, active_profiles, None))
+
+
+def _start_comments(claimed: list[tuple[dict, dict, dict]]) -> list[str]:
+    for execution, runtime, post in claimed:
+        asyncio.create_task(run_comment(execution["execution_id"], runtime, post))
+    return [execution["execution_id"] for execution, _, _ in claimed]
+
+
+def _claim_comments(active_profiles: set[str], queue: dict | None) -> list[tuple[dict, dict, dict]]:
+    """Reserves the phone for every due comment whose phone and account are free; saves the queue."""
     queue = load_recent_queue() if queue is None else queue
     due = due_comments(queue, time.time())
     changed = False
@@ -554,8 +571,7 @@ def dispatch_comments(active_profiles: set[str], queue: dict | None = None) -> l
         if not android_devices.hold_for_job(runtime["device_serial"], f"comment:{execution['execution_id']}", profile_id):
             continue
         active_profiles.add(profile_id)
-        asyncio.create_task(run_comment(execution["execution_id"], runtime, post))
-        started.append(execution["execution_id"])
+        started.append((execution, runtime, post))
     return started
 
 

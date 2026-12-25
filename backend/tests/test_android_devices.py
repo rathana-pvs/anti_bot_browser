@@ -269,7 +269,35 @@ def phone(tmp_path, monkeypatch):
     monkeypatch.setattr(profiles, "PROFILES_DIR", root)
     monkeypatch.setattr(android_devices, "SWITCH_POLL_S", 0)
     monkeypatch.setattr(android_devices.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(android_devices, "_health_cache", {})
     return fake
+
+
+def test_phone_list_reads_each_phone_once_then_only_the_opened_one(phone, monkeypatch):
+    serial, other = "R58M12345ABC", "192.168.1.40:5555"
+    reads = []
+    battery = phone.battery
+    monkeypatch.setattr(phone, "battery", lambda device: reads.append(device) or battery(device))
+    android_devices.list_devices()
+    assert sorted(reads) == sorted([serial, other])
+    # The 20 s background poll asks nothing of the phones once each has been read.
+    phone.current = 11
+    listed = android_devices.list_devices()
+    assert len(reads) == 2
+    assert next(d for d in listed["devices"] if d["serial"] == serial)["health"]["current_user"] == 10
+    # A scan already reads the user on screen and keeps the remembered read in step.
+    android_devices.scan_device(serial)
+    listed = android_devices.list_devices()
+    assert next(d for d in listed["devices"] if d["serial"] == serial)["health"]["current_user"] == 11
+    # So does a switch, with one quick read instead of the whole health read.
+    devices.switch_user(serial, devices.SwitchUserRequest(user_id=10))
+    listed = android_devices.list_devices()
+    assert next(d for d in listed["devices"] if d["serial"] == serial)["health"]["current_user"] == 10
+    assert len(reads) == 2
+    # Opening a phone on the Devices screen reads that phone, and only it.
+    opened = devices.read_device_health(serial)
+    assert opened["serial"] == serial and opened["health"]["battery"]["level"] == 80
+    assert reads[2:] == [serial]
 
 
 def test_list_devices_registers_authorized_phones_with_health(phone):

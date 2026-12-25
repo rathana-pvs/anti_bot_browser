@@ -381,6 +381,51 @@ def _health(client: AdbClient, serial: str) -> dict:
     return {key: value for (key, _), value in zip(reads, values)}
 
 
+# Each phone's last health read. The phone list (polled every 20 s on every page) reads a phone only
+# when it has none: once after it connects. Reading is about 15 adb processes per phone, and doing it
+# for every phone on every poll made the whole app slow with many phones. After that a phone is read
+# again only when someone opens it on the Devices screen (`read_device_health`); a scan, a switch or a
+# timezone change keeps the fields they know up to date.
+_health_cache: dict[str, dict] = {}
+_health_cache_lock = threading.Lock()
+
+
+def _update_health(serial: str, **fields: Any) -> None:
+    with _health_cache_lock:
+        if (cached := _health_cache.get(serial)) is not None:
+            _health_cache[serial] = {**cached, **fields}
+
+
+def _cached_health(client: AdbClient, serial: str) -> dict:
+    with _health_cache_lock:
+        cached = _health_cache.get(serial)
+    if cached is not None:
+        return cached
+    health = _health(client, serial)
+    with _health_cache_lock:
+        _health_cache[serial] = health
+    return health
+
+
+def read_device_health(serial: str) -> dict:
+    """Reads one phone's health now and returns the phone as the list shows it."""
+    validate_serial(serial)
+    serial = canonical_serial(serial)
+    client = _client()
+    connected = {device["serial"]: device for device in client.devices()}
+    serial = next((key for key, value in connected.items() if serial == key or serial in value.get("aliases", [])), serial)
+    live = connected.get(serial)
+    if not live or live["state"] != "device":
+        raise DeviceNotFound("This phone is not connected. Check the USB cable and that USB debugging is on.")
+    health = _health(client, serial)
+    with _health_cache_lock:
+        _health_cache[serial] = health
+    device = next((d for d in list_devices()["devices"] if d["serial"] == serial), None)
+    if device is None:
+        raise DeviceNotFound("This phone is not connected. Check the USB cable and that USB debugging is on.")
+    return device
+
+
 def _merge_wifi_records(store: dict[str, Any]) -> bool:
     """Folds a saved wireless debugging entry into the record of the phone its name carries.
 
@@ -401,6 +446,7 @@ def _merge_wifi_records(store: dict[str, Any]) -> bool:
 
 
 def list_devices() -> dict:
+    """Every known phone, with each online phone's last health read (read now only if it has none)."""
     _ensure_auto_warming_migrated()
     client = _client()
     adb_error = None
@@ -444,9 +490,12 @@ def list_devices() -> dict:
     devices = []
     serials = list(store["devices"]) + [s for s in connected if s not in store["devices"]]
     online = [serial for serial in serials if (connected.get(serial) or {}).get("state") == "device"]
+    with _health_cache_lock:  # a phone read again after it reconnects, not from before it left
+        for serial in [serial for serial in _health_cache if serial not in online]:
+            del _health_cache[serial]
     # Phones are read at once too, so more phones do not make a refresh slower.
     with ThreadPoolExecutor(max_workers=max(1, len(online))) as pool:
-        healths = dict(zip(online, pool.map(lambda serial: _health(client, serial), online)))
+        healths = dict(zip(online, pool.map(lambda serial: _cached_health(client, serial), online)))
     for serial in serials:
         saved = store["devices"].get(serial, {"serial": serial, "label": serial})
         live = connected.get(serial)
@@ -599,6 +648,7 @@ def _scan(serial: str, full: bool) -> dict:
             "agent_note": note,
         })
     now = utc_now()
+    _update_health(serial, current_user=current)  # the remembered read shows the user now on screen
     scan = {"scanned_at": now, "current_user": current, "users": rows,
             "full_scan_at": now if full else earlier.get("full_scan_at")}
     ownership = android_ownership.phone_role(client, serial)
@@ -612,6 +662,17 @@ def _scan(serial: str, full: bool) -> dict:
     result = {**saved, "state": live["state"], "connection": live["connection"], "pin_set": bool(saved.get("pin"))}
     result.pop("pin", None)
     return with_facebook_identities(result)
+
+
+def _note_current_user(serial: str) -> None:
+    """One quick read after a switch, so the remembered health read shows who is on screen."""
+    with _health_cache_lock:
+        if serial not in _health_cache:
+            return
+    try:
+        _update_health(serial, current_user=_client().current_user(serial))
+    except AdbError:
+        pass
 
 
 def with_facebook_identities(device: dict) -> dict:
@@ -886,6 +947,7 @@ def set_timezone(serial: str, zone: str, client: AdbClient | None = None) -> dic
     client = client or _client()
     client.set_timezone(serial, zone)
     state = client.timezone_state(serial)
+    _update_health(serial, timezone=state)
     if state["zone"] != zone or state["auto"] is not False:
         raise AdbError(f"The phone kept {state['zone'] or 'its timezone'} instead of {zone}.")
     return state
@@ -1062,6 +1124,7 @@ def phone_lock(serial: str, job: bool = False):
     finally:
         _switch_steps.pop(serial, None)
         lock.release()
+        _note_current_user(serial)  # a switch changes the user on screen
 
 
 def note_step(serial: str, message: str) -> None:

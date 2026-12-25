@@ -1998,7 +1998,7 @@ async def dispatch_pending_queue():
         from backend.services import auto_warming
         # Phone comment follow-ups first: they finish posts that already went out.
         busy_profiles = {pid for pid, record in active_automation_tasks.items() if is_task_process_active(record)}
-        android_jobs.dispatch_comments(busy_profiles, await asyncio.to_thread(load_recent_queue))
+        await android_jobs.dispatch_comments_off_loop(busy_profiles)
         cooldown_retry_ms = None
         # Once a post could not start in this pass, no auto visit may take a slot.
         post_waiting = False
@@ -2077,7 +2077,9 @@ async def dispatch_pending_queue():
                         yielded_phones.add(serial)
                         await asyncio.to_thread(lambda: auto_warming.yield_phone_for_post(load_recent_queue(), serial))
                     continue
-                if android_devices.phone_rooted(serial):
+                # Off the event loop: a root check asks the phone over adb, which stalled every
+                # request once a few phones were connected.
+                if await asyncio.to_thread(android_devices.phone_rooted, serial):
                     # No post or warming while ADB runs as root: it waits, unclaimed, until root is off.
                     continue
                 phone_slot = "preparer" if standalone_warming else "publisher"

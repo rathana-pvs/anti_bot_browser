@@ -9,8 +9,16 @@ export function cachedDevices(): DeviceListResponse | undefined {
   return lastPolledJson<DeviceListResponse>(`${API_BASE}/devices`);
 }
 
+/** The phones, each with its last health read: a phone is read once after it connects, then only by `readDeviceHealth`. */
 export function fetchDevices(): Promise<DeviceListResponse> {
   return fetchPolledJson<DeviceListResponse>(`${API_BASE}/devices`, res => apiError(res, 'Failed to load phones'));
+}
+
+/** Reads one phone's battery, storage, root and the rest now, for the phone opened on the Devices screen. */
+export async function readDeviceHealth(serial: string): Promise<AndroidDevice> {
+  const res = await fetch(`${devicePath(serial)}/health`);
+  if (!res.ok) throw await apiError(res, 'Failed to read the phone');
+  return res.json();
 }
 
 /** A quick scan reads only running users' companion apps; `full` also starts each stopped user to read it. */

@@ -17,7 +17,7 @@ BLOCKING = {
     "with_queue_claim_lock", "load_posting_queue", "load_recent_queue", "load_queue_for", "queue_overview",
     "save_posting_queue", "load_proxy_pool",
     "get_container_status", "get_container_statuses", "count_running_profile_containers",
-    "claim_container_start_admission", "phone_rooted", "copyfileobj",
+    "claim_container_start_admission", "phone_rooted", "hold_for_job", "copyfileobj",
     # Route helpers that do the above.
     "_set_paused", "_create_batch", "_retry_comment_checks",
 }

@@ -5,7 +5,7 @@ import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/d
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
 import { ProxyItem, proxyAddressLabel, proxyOfProfile } from '../../types/proxy';
-import { fetchDevices, forgetDevice, makeDevicePrimary, PhoneProxyUnavailableError, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
+import { fetchDevices, forgetDevice, readDeviceHealth, makeDevicePrimary, PhoneProxyUnavailableError, renameDevice, restartDevice, scanDevice, setDevicePin, setDeviceTimezone, switchDeviceUser, updateDeviceSettings } from '../../services/devices';
 import { PhoneLiveView, SendFilesButton } from './PhoneLiveView';
 import { PhoneDrop, PhoneFilesDialog } from '../accounts/PhoneFilesDialog';
 import { Dialog } from '../ui/Dialog';
@@ -162,6 +162,18 @@ export function DevicesPage({ active, profiles, proxies, stats, onImport, onOpen
   useEffect(() => { if (focus) setSelected(data?.devices.find(d => d.serial === focus.serial || d.aliases?.includes(focus.serial ?? ''))?.serial ?? focus.serial ?? THIS_PC); }, [focus]);
 
   const device = data?.devices.find(d => d.serial === selected) ?? null;
+
+  // Only the phone opened here is read for its battery, storage and the rest: reading every phone on
+  // every refresh slowed the whole app with many phones connected.
+  useEffect(() => {
+    if (!active || !device || device.state !== 'device') return;
+    const serial = device.serial;
+    let current = true;
+    readDeviceHealth(serial)
+      .then(read => { if (current) setData(list => list && { ...list, devices: list.devices.map(d => d.serial === serial ? { ...d, ...read } : d) }); })
+      .catch(() => undefined);
+    return () => { current = false; };
+  }, [active, device?.serial, device?.state]);
   const takingSelected = !!device && taking.has(device.serial);
 
   const scan = useCallback(async (serial: string, automatic = false, full = false): Promise<AndroidDevice | null> => {

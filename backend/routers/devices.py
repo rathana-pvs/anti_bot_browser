@@ -109,8 +109,15 @@ def _call(action):
 
 @router.get("")
 def list_devices(request: Request):
-    # Polled while the Devices screen shows; an unchanged list comes back as 304 with no body.
+    # Polled every 20 s on every page; an unchanged list comes back as 304 with no body. Each phone is
+    # read once after it connects; after that only `GET /{serial}/health` (opening it) reads it again.
     return etag_json(request, android_devices.list_devices())
+
+
+@router.get("/{serial}/health")
+def read_device_health(serial: str):
+    """Reads one phone's battery, storage, root and the rest now: the Devices screen opened it."""
+    return _call(lambda: android_devices.read_device_health(serial))
 
 
 @router.post("/{serial}/scan")

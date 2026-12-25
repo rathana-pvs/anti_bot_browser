@@ -212,7 +212,9 @@ def test_posts_waiting_for_a_busy_phone_do_not_slow_the_pass_for_a_free_phone(mo
     monkeypatch.setattr(automation, "ordered_due_executions", lambda queue, now_ms: busy + [free])
     monkeypatch.setattr(automation, "cloud_execution_allowed", lambda execution: True)
     monkeypatch.setattr(automation, "batch_iteration_availability", lambda *a, **k: {"allowed": True})
-    monkeypatch.setattr(automation.android_jobs, "dispatch_comments", lambda *a: None)
+    async def no_comments(*args):
+        return []
+    monkeypatch.setattr(automation.android_jobs, "dispatch_comments_off_loop", no_comments)
     monkeypatch.setattr(automation.android_jobs, "phone_of",
                         lambda pid: {"device_serial": "PIXEL" if pid.startswith("pixel") else "SAMSUNG"})
     monkeypatch.setattr(automation.android_jobs, "phone_busy", lambda serial: serial == "PIXEL")
