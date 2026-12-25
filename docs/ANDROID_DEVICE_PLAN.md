@@ -301,8 +301,9 @@ looks 30 s, 55 s and 80 s after the tap (waits 30, 25, 25 s):
 4. After three misses the comment is skipped and reported with the last frame. The post is never published
    again.
 
-In a real job the phone is not held during the waits: the job ends as "published, first comment pending"
-and the comment runs as a follow-up for the same account when the phone is free.
+In a real job the comment runs inside the post's own job, once the post is confirmed and found on the
+profile: the account finishes its whole task before the phone goes to another account. A separate
+follow-up comment job runs only when the post job could not start its comment, and for Retry.
 
 ### Human-route runs (2026-11-01, test account, Pixel, user 11)
 

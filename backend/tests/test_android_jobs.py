@@ -1,4 +1,4 @@
-"""Queue jobs on phones: one job per phone, the publish rules, and the first comment as a follow-up."""
+"""Queue jobs on phones: one job per phone, the publish rules, and the first comment in the same job."""
 import asyncio
 import copy
 import json
@@ -106,19 +106,57 @@ def test_phone_accounts_are_accepted_by_the_queue():
     assert not android_jobs.accepts_automation({"automation": {"enabled": False, "reason": "manual_control_only"}})
 
 
-def test_published_post_leaves_the_comment_for_a_follow_up(world, monkeypatch):
-    runner(monkeypatch, world, [{"event": "about_to_publish"}, {"event": "published"}],
-           {"status": "published", "comment": "pending"})
+def test_the_post_and_its_comment_finish_in_one_job(world, monkeypatch):
+    """The account finishes its whole task before the phone goes to another account."""
+    runner(monkeypatch, world, [{"event": "about_to_publish"}, {"event": "published"}, {"event": "about_to_comment"}],
+           {"status": "published", "comment": "posted"})
     result = asyncio.run(android_jobs.execute_queue_phone(claim(world)))
     ex = execution(world)
     assert result == {"success": True, "status": "published"}
-    assert ex["status"] == "published" and ex["first_comment_status"] == "phone_pending"
-    assert ex["publish_tapped_at"] and ex["phone_comment_due_at"]
+    assert ex["status"] == "published" and ex["first_comment_status"] == "submitted_verified"
+    assert ex["publish_tapped_at"] and ex["first_comment_verified_at"] and "phone_comment_due_at" not in ex
     assert world["stages"] == ["publish_clicked"]
     assert world["opened"] == [("phone_1", True)]
     args = world["runs"][0]
-    assert args[args.index("--task") + 1] == "photo" and "--comment-later" in args
+    assert args[args.index("--task") + 1] == "photo" and "--comment-later" not in args
+    assert args[args.index("--comment") + 1] == "First!"
     assert android_devices.job_on(SERIAL) is None  # released
+    assert android_jobs.due_comments(world["queue"], time.time()) == []  # no follow-up
+
+
+@pytest.mark.parametrize("comment, sent, status", [
+    ("skipped", False, "failed_input_not_found"),  # the post was not found: Retry is offered
+    ("uncertain", True, "submitted_unverified"),
+    ("blocked", True, "submitted_unverified"),
+    ("blocked", False, "failed_input_not_found"),
+])
+def test_a_comment_that_does_not_go_well_never_touches_the_published_post(world, monkeypatch, comment, sent, status):
+    events = [{"event": "about_to_publish"}, {"event": "published"}] + ([{"event": "about_to_comment"}] if sent else [])
+    runner(monkeypatch, world, events, {"status": "published", "comment": comment, "comment_reason": "why",
+                                        "account_blocked": comment == "blocked"})
+    asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    ex = execution(world)
+    assert ex["status"] == "published" and ex["first_comment_status"] == status and ex["first_comment_note"] == "why"
+    assert bool(ex.get("first_comment_verified_at")) is False
+
+
+def test_a_post_without_a_comment_records_no_comment_state(world, monkeypatch):
+    world["queue"]["daily_batches"][0]["posts"][0]["first_comment"] = ""
+    runner(monkeypatch, world, [{"event": "about_to_publish"}, {"event": "published"}],
+           {"status": "published", "comment": "not_requested"})
+    asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    assert "first_comment_status" not in execution(world)
+
+
+@pytest.mark.parametrize("events, status", [
+    ([{"event": "about_to_publish"}, {"event": "published"}], "phone_pending"),
+    ([{"event": "about_to_publish"}, {"event": "published"}, {"event": "about_to_comment"}], "submitted_unverified"),
+])
+def test_a_runner_that_dies_during_the_comment_keeps_the_post_published(world, monkeypatch, events, status):
+    runner(monkeypatch, world, events, {})
+    asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    ex = execution(world)
+    assert ex["status"] == "published" and ex["first_comment_status"] == status
 
 
 def test_the_comment_is_due_as_soon_as_the_post_is_confirmed(world, monkeypatch):

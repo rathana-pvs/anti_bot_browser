@@ -2379,6 +2379,31 @@ class JobTests(unittest.TestCase):
         self.assertEqual((result["status"], result["comment"]), ("published", "skipped"))
         self.assertIn("comment_skipped", [e["event"] for e in events])
 
+    def test_an_account_stopped_during_the_comment_keeps_the_post_published(self):
+        async def stopped(self_, item, at, waits, max_age):
+            raise job.AccountBlocked("checkpoint")
+        result, device, _ = self.run_job(comment=stopped)
+        self.assertEqual((result["status"], result["comment"]), ("published", "blocked"))
+        self.assertTrue(result["account_blocked"])
+        self.assertEqual(device.deleted, ["content://agent/media/1"])  # not kept as for an uncertain post
+
+    def test_a_dropped_stream_during_the_comment_keeps_the_post_published(self):
+        async def dropped(self_, item, at, waits, max_age):
+            raise ConnectionResetError("stream closed")
+        result, _, events = self.run_job(comment=dropped)
+        self.assertEqual((result["status"], result["comment"]), ("published", "uncertain"))
+        self.assertIn("comment_uncertain", [e["event"] for e in events])
+
+    def test_the_comment_looks_go_from_the_publish_tap(self):
+        """A post already confirmed has had its first wait: the first look comes at once, in the same job."""
+        seen = []
+
+        async def commented(self_, item, at, waits, max_age):
+            seen.append(at)
+            return 1
+        self.run_job(comment=commented)
+        self.assertEqual(seen, [10.0])  # the tap time, not a fresh start after confirmation
+
 
 if __name__ == "__main__":
     unittest.main()

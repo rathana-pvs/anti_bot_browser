@@ -75,7 +75,7 @@ async def run_post(device, item: PostItem, media_path: str, log: Callable[..., N
             result["comment"] = "pending"
             if comment_now:
                 result["stage"] = "comment"
-                result.update(await _comment(flows, item, tapped))
+                result.update(await _comment_after_publish(flows, item, tapped))
     except AccountBlocked as blocked:
         # After the publish tap the post may exist even though the account is now stopped.
         result.update(status="uncertain" if tapped else "blocked", reason=str(blocked), account_blocked=True)
@@ -156,6 +156,18 @@ async def run_warming(device, options: dict, log: Callable[..., None],
     log(event=result["status"], stage=result["stage"], reason=result.get("reason"))
     await _home(flows)
     return result
+
+
+async def _comment_after_publish(flows: Flows, item: PostItem, published_at: float) -> dict:
+    """The first comment inside the post's own job. The post is already confirmed, so nothing here may
+    turn it back into failed or uncertain: a stopped account or a broken step only decides the comment."""
+    try:
+        return await _comment(flows, item, published_at)
+    except AccountBlocked as blocked:
+        return {"comment": "blocked", "comment_reason": str(blocked)[:300], "account_blocked": True}
+    except Exception as failure:  # e.g. a dropped stream: the send tap may have happened, so never again
+        flows.log(event="comment_uncertain", reason=f"{type(failure).__name__}: {failure}"[:300])
+        return {"comment": "uncertain", "comment_reason": f"{type(failure).__name__}: {failure}"[:300]}
 
 
 async def _comment(flows: Flows, item: PostItem, published_at: float, waits=None,

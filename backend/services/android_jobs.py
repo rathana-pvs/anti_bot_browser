@@ -217,6 +217,35 @@ async def _run_runner(args: list[str], record: dict, on_event, hold: tuple[str, 
 
 # --- post jobs -------------------------------------------------------------------------------------
 
+_COMMENT_STATUS = {"posted": "submitted_verified", "uncertain": "submitted_unverified",
+                   "skipped": "failed_input_not_found", "not_started": COMMENT_PENDING}
+
+
+def _comment_status(comment: str | None, sent: bool) -> str:
+    """The queue's first comment state for a runner's `comment` outcome. With no known outcome (the
+    runner died, or the account was stopped) a comment whose send tap happened may have gone out."""
+    status = _COMMENT_STATUS.get(comment)
+    if status is None:
+        status = "submitted_unverified" if sent else "failed_input_not_found"
+    return status
+
+
+def _comment_fields(result: dict, sent: bool) -> dict:
+    """Queue fields for the first comment written in the post's own job. A comment the job could not
+    start ("pending") is due now as a follow-up, before the phone goes to another account's post."""
+    comment = result.get("comment")
+    if comment in (None, "not_requested"):
+        return {}
+    if comment == "pending":
+        return {"first_comment_status": COMMENT_PENDING, "phone_comment_due_at": datetime.now(timezone.utc).isoformat(),
+                "first_comment_note": result.get("comment_reason")}
+    status = _comment_status(comment, sent)
+    fields = {"first_comment_status": status, "first_comment_note": result.get("comment_reason")}
+    if status == "submitted_verified":
+        fields["first_comment_verified_at"] = now_iso()
+    return fields
+
+
 async def execute_queue_phone(claim_res: dict) -> dict:
     """Runs one claimed photo or reel execution on its phone. Called with the account's queue lease
     and lifecycle ownership already held."""
@@ -254,6 +283,7 @@ async def execute_queue_phone(claim_res: dict) -> dict:
         return {"success": False, "status": "deferred", "error": await asyncio.to_thread(_wait_message, serial)}
 
     kind = "reel" if post.get("type") == "reel" else "photo"
+    post_comment = execution.get("first_comment", post.get("first_comment")) or ""
     record = {"profile_id": profile_id, "task": kind, "status": "running", "started_at": now_iso(),
               "ended_at": None, "logs": [], "result": None, "current_stage": "opening", "error": None,
               "queue_execution_id": execution_id, "scheduler_lease": claim_res["lease"], "process": None,
@@ -261,8 +291,10 @@ async def execute_queue_phone(claim_res: dict) -> dict:
               "last_activity_at": now_iso(), "lifecycle_active": True, "surface": "phone"}
     active_automation_tasks[profile_id] = record
     tapped_at: list[str] = []
+    published_seen = comment_sent = False
 
     def on_event(event: dict) -> None:
+        nonlocal published_seen, comment_sent
         name = event.get("event")
         if name == "about_to_publish":
             # Durable before the tap result is known: from here a failure is never retried.
@@ -270,7 +302,10 @@ async def execute_queue_phone(claim_res: dict) -> dict:
             record["current_stage"] = "publish_clicked"
             persist_queue_execution_stage(execution_id, "publish_clicked", tapped_at[0], lease_id)
         elif name == "published":
-            record["current_stage"] = "verifying"
+            published_seen = True
+            record["current_stage"] = "commenting" if post_comment else "verifying"
+        elif name == "about_to_comment":
+            comment_sent = True
 
     try:
         opened = await asyncio.to_thread(android_network.open_account, profile_id, True)
@@ -280,22 +315,26 @@ async def execute_queue_phone(claim_res: dict) -> dict:
         evidence = PROFILES_DIR / profile_id / "automation_evidence" / execution_id
         args = ["--serial", serial, "--user", str(user_id), "--task", kind, "--media", str(media_path(post)),
                 "--caption", execution.get("spun_caption") or post.get("base_caption") or "",
-                "--comment", execution.get("first_comment", post.get("first_comment")) or "", "--comment-later", "--evidence-dir", str(evidence)]
+                # The first comment runs in this job, once the post is confirmed and found on the profile:
+                # each account finishes its whole task before the phone goes to another account.
+                "--comment", post_comment, "--evidence-dir", str(evidence)]
         record["current_stage"] = "running"
         result = await _run_runner(args, record, on_event, (serial, holder))
         record["result"] = result
         outcome = result.get("status")
         common = {"logs": [entry["message"] for entry in record["logs"]][-500:], "evidence_dir": str(evidence)}
+        if outcome != "published" and published_seen:
+            # The runner stopped after the post was confirmed, during its comment: the post stands.
+            result = {**result, "comment": "uncertain" if comment_sent else "pending",
+                      "comment_reason": result.get("reason") or "The phone job stopped during the first comment"}
+            outcome = "published"
         if outcome == "published":
             record["status"] = "completed"
-            comment = {}
-            if result.get("comment") == "pending":
-                # Due now: the comment takes the phone before another account's post can, and the
-                # runner waits out the time to its first look itself (--published-ago).
-                comment = {"first_comment_status": COMMENT_PENDING,
-                           "phone_comment_due_at": datetime.now(timezone.utc).isoformat()}
+            if result.get("account_blocked"):
+                put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
             return finish("published", None, published_at=now_iso(), stage="published",
-                          publish_tapped_at=tapped_at[0] if tapped_at else None, **comment, **common)
+                          publish_tapped_at=tapped_at[0] if tapped_at else None,
+                          **_comment_fields(result, comment_sent), **common)
         if outcome == "blocked":
             # Attention and on hold. A post whose publish tap happened stays for review, never skipped.
             put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
@@ -640,10 +679,7 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
     comment = result.get("comment")
     if result.get("account_blocked"):
         put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
-    status = {"posted": "submitted_verified", "uncertain": "submitted_unverified", "skipped": "failed_input_not_found",
-              "not_started": COMMENT_PENDING}.get(comment)
-    if status is None:  # no result line: the runner died; after the send tap it may have gone out
-        status = "submitted_unverified" if sent else "failed_input_not_found"
+    status = _comment_status(comment, bool(sent))
     record["status"] = "completed" if status == "submitted_verified" else "failed"
 
     def change(ex):
