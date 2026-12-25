@@ -309,11 +309,84 @@ class ReelEditorButtonTests(unittest.TestCase):
         self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)  # the gallery cell, then Next
         self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
 
+    def loading_device(self, before, ready_at):
+        """`before` screens in order, then the "New reel" composer spinning (a greyed Share now) until
+        `ready_at` seconds of virtual time, then its caption field."""
+        loading = [Line("New reel", (296.0, 100.0)), Line("Share now", (330.0, 1160.0))]
+        composer = [Line("New reel", (296.0, 100.0)), Line("Add a caption...", (100.0, 574.0)), *toolbar("Share now")]
+
+        class Loading(FakeDevice):
+            async def read(self):
+                self.t += 0.3
+                if self.screens:
+                    return self.screens.pop(0)
+                return composer if self.t >= ready_at else loading
+
+        device = Loading(list(before))
+        device.images = [toolbar_image()]
+        return device
+
+    def test_next_into_a_loading_new_reel_waits_for_its_caption_field(self):
+        # Seen on a phone: Next opened "New reel" with a spinner and a greyed Share now for over 10 s.
+        device = self.loading_device([lines(("Gallery", 280)), toolbar("Next")], ready_at=40)
+        run(Flows(device, lambda **e: None)._pick_reel())
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)  # the gallery cell, then Next
+        self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
+
+    def test_a_loading_new_reel_straight_from_the_picker_is_waited_for(self):
+        device = self.loading_device([lines(("Gallery", 280))], ready_at=30)
+        run(Flows(device, lambda **e: None)._pick_reel())
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)  # the gallery cell only
+
+    def test_a_new_reel_that_never_loads_fails_without_tapping_share_now(self):
+        device = self.loading_device([lines(("Gallery", 280)), toolbar("Next")], ready_at=10_000)
+        with self.assertRaisesRegex(StepFailed, "still loading"):
+            run(Flows(device, lambda **e: None)._pick_reel())
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)
+        self.assertTrue(any(a[0] == "snapshot" and a[1].startswith("fail_reel_composer_loading")
+                            for a in device.actions))
+
     def test_an_unknown_label_stops_with_its_word(self):
         device, flows = self.flows(toolbar("Proceed"), toolbar_image())
         with self.assertRaisesRegex(StepFailed, "'Proceed'"):
             run(flows._pick_reel())
         self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)
+
+
+class CreateReelTests(unittest.TestCase):
+    def pick(self, picker_after_taps):
+        """The profile's Create reel was tapped once already; the picker opens after `picker_after_taps` taps."""
+        profile = lines(("ZDT Tribune", 530), ("followers", 606), ("Create reel", 810))
+
+        class Profile(FakeDevice):
+            async def read(self):
+                self.t += 0.3
+                taps = 1 + sum(a[0] == "tap" for a in self.actions)
+                return lines(("Gallery", 280)) if taps >= picker_after_taps else profile
+
+        device = Profile()
+        flows = Flows(device, lambda **e: None)
+
+        async def editor(*args, **kwargs):
+            return None, lines(("Describe your reel", 300))
+
+        with patch.object(flows, "_wait_reel_editor", editor):
+            run(flows._pick_reel(retap="Create reel"))
+        return device
+
+    def test_create_reel_is_tapped_again_when_the_profile_stays_up(self):
+        device = self.pick(picker_after_taps=2)
+        taps = [a[1] for a in device.actions if a[0] == "tap"]
+        self.assertEqual(taps[0], (100.0, 810.0))  # Create reel again, then the gallery cell
+        self.assertEqual(len(taps), 2)
+
+    def test_create_reel_is_not_tapped_again_when_the_picker_opens(self):
+        device = self.pick(picker_after_taps=1)
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)  # the gallery cell only
+
+    def test_create_reel_is_tapped_again_only_once(self):
+        with self.assertRaises(StepFailed):
+            self.pick(picker_after_taps=99)
 
 
 class FeedTests(unittest.TestCase):
@@ -487,6 +560,20 @@ class FeedScrollTests(unittest.TestCase):
         device.icons["home_tab"] = (48.0, 1211.0)
         run(Flows(device, lambda **e: None).discard_until_feed())
         self.assertEqual(device.actions, [("tap", (48.0, 1211.0))])
+
+    def test_the_prompt_without_the_feed_bar_taps_home_not_back(self):
+        """Back there left Facebook for the home screen, job after job (Anlo Hemiel, December 2026)."""
+        unread = lines(("2:38", 20), ("What's on your mind?", 300), ("Anlo Hemiel", 200))
+        device = FakeDevice([unread, lines(("facebook", 100), ("What's on your mind?", 200))])
+        device.icons["home_tab"] = (48.0, 1211.0)
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual([a for a in device.actions if a[0] in ("tap", "key")], [("tap", (48.0, 1211.0))])
+        self.assertEqual(sum(a[0] == "snapshot" and a[1].startswith("feed_bar_unread") for a in device.actions), 1)
+
+    def test_the_prompt_without_the_feed_bar_or_a_home_tab_is_backed_out_of(self):
+        device = FakeDevice([lines(("What's on your mind?", 300)), lines(("facebook", 100), ("What's on your mind?", 200))])
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual([a for a in device.actions if a[0] in ("tap", "key")], [("key", 4)])
 
     def test_the_video_first_layout_opens_the_feed_tab(self):
         """Newer Facebook opens on a full-screen video tab; the posts feed is the newspaper tab at the bottom."""

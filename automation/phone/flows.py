@@ -50,11 +50,20 @@ VIDEO_PROMPT = "Say something about this video"
 COMMENT_WAITS = (30, 25, 25)
 # A reel can take minutes after its upload bar goes before Facebook shows it on the profile.
 REEL_COMMENT_WAITS = (30, 60, 120, 120)
+# A "New reel" composer can spin for a while before its caption field draws (a long or large video).
+REEL_COMPOSER_LOAD_S = 60
 
 
 def _reel_composer_shown(lines: list[Line]) -> bool:
     """A reel composer with its empty caption field: the step after the editor, or in place of it."""
     return any(match(lines, prompt) for prompt in REEL_CAPTION_PROMPTS)
+
+
+def _reel_composer_loading(lines: list[Line]) -> bool:
+    """The "New reel" composer still loading its video: a spinner where the caption field will be, and a
+    greyed-out Share now that must not be taken for an editor button that would post."""
+    return (bool(match(lines, "New reel", whole=True)) and not _reel_composer_shown(lines)
+            and not screen.reel_editor_shown(lines))
 
 
 # The bar over a picker with access to selected media only ("You've allowed access to select media. You can
@@ -588,6 +597,7 @@ class Flows:
         """Back to the feed without publishing anything: a draft left by an earlier job is discarded."""
         dev = self.device
         home_taps = reveals = launches = 0
+        feedless_frame = False
         for _ in range(8):
             try:
                 found, _, lines = await self.wait_for("open facebook", [
@@ -645,6 +655,21 @@ class Flows:
             if await self._relaunch_if_left(launches):
                 launches += 1
                 continue
+            if found == FEED_PROMPT and not match(lines, "Create post"):
+                # "What's on your mind?" with no feed bar read: Facebook's own screen, not a draft (Anlo Hemiel,
+                # December 2026: Back here left Facebook again and again). Its frame is kept once, and the feed's
+                # tab is tapped when it shows; Back only when it does not.
+                if not feedless_frame:
+                    feedless_frame = True
+                    dev.snapshot(f"feed_bar_unread_{int(time.time())}")
+                    self.log(event="feed", note="prompt without the feed bar", screen=texts(lines, 12))
+                home = self._home_tab() if home_taps < HOME_TAPS else None
+                if home:
+                    home_taps += 1
+                    self.log(event="feed", action="tap Home", attempt=home_taps, after="prompt without the feed bar")
+                    await dev.tap(home)
+                    await dev.settle(timeout=2.0)
+                    continue
             self.log(event="leftover", screen=found, action="back")
             await dev.key(KEY_BACK)
             await dev.sleep(0.8)
@@ -784,18 +809,20 @@ class Flows:
             dev.snapshot(f"fail_create_reel_{int(time.time())}")
             raise StepFailed("create reel: the button was not found on the profile")
         await dev.tap(button)
-        await self._pick_reel()
+        await self._pick_reel(retap="Create reel")
 
-    async def _pick_reel(self) -> None:
+    async def _pick_reel(self, retap: str | None = None) -> None:
         """From the reel picker: the newest video, then Next, to the composer. Facebook may skip the editor
         and open the composer ("New reel", Add a caption, Share now) straight from the picker; nothing is
-        tapped then, as the caption comes next."""
+        tapped then, as the caption comes next. `retap` is the button that opened the picker: a tap Facebook
+        ignored leaves it on screen, so it is tapped once more."""
         dev = self.device
         # The first cell, from the "Gallery" title (whether or not a Drafts row sits above the grid), or, in
         # the layout without that title, from the "Recents" chip in the filter row right above the grid.
         offsets = {"Gallery": dev.pt(68, 394), "Recents": dev.pt(75, 290)}
         for _ in range(2):
-            found, anchor, lines = await self.wait_for("reel picker", [*offsets, "Allow access"], exact=True, timeout=15)
+            found, anchor, lines = await self._wait_reel_picker([*offsets, "Allow access"], retap)
+            retap = None
             # Facebook's own camera roll consent, shown in place of the grid the first time (posting needs it).
             for _ in range(CONSENT_TAPS):
                 if found != "Allow access":
@@ -838,11 +865,14 @@ class Flows:
                 await self.wait_for("composer with media", REEL_CAPTION_PROMPTS, timeout=10, evidence=attempt == 3)
                 return
             except StepFailed:
-                if attempt == 3:
-                    raise
                 after = await dev.read()
                 if _reel_composer_shown(after):
                     return  # it opened just as the wait ran out
+                if _reel_composer_loading(after):
+                    await self._wait_loading_composer()
+                    return
+                if attempt == 3:
+                    raise
                 again = self._editor_button(after)
                 if not again:
                     dev.snapshot(f"fail_composer_with_media_{int(time.time())}")
@@ -869,6 +899,23 @@ class Flows:
         raise StepFailed(f"reel editor: its blue button says {button.label!r}, a label not known as a step "
                          f"forward ({', '.join(screen.FORWARD_LABELS)}); nothing was tapped")
 
+    async def _wait_reel_picker(self, anchors: list[str], retap: str | None) -> tuple[str, Point, list[Line]]:
+        """Until the reel picker shows. With `retap`, a screen still showing that button after a while (the
+        tap that should have opened the picker was ignored) has it tapped once more."""
+        dev = self.device
+        if not retap:
+            return await self.wait_for("reel picker", anchors, exact=True, timeout=15)
+        try:
+            return await self.wait_for("reel picker", anchors, exact=True, timeout=10, evidence=False)
+        except StepFailed:
+            again = match(await dev.read(), retap)
+            if not again:
+                dev.snapshot(f"fail_reel_picker_{int(time.time())}")
+                raise
+        self.log(event="retry", step="reel picker", tap=retap, reason="the button is still on screen")
+        await dev.tap(again)
+        return await self.wait_for("reel picker", anchors, exact=True, timeout=15)
+
     async def _wait_reel_editor(self, timeout: float = 30.0) -> tuple[screen.ActionButton | None, list[Line]]:
         """Until the editor's step-forward button shows (returned), or None: the unfinished-reel prompt, or the
         composer opened with no editor before it. The composer is checked before the button, as its own
@@ -880,6 +927,8 @@ class Flows:
             lines = await dev.read()
             if match(lines, screen.LEFT_UNFINISHED) or _reel_composer_shown(lines):
                 return None, lines
+            if _reel_composer_loading(lines):
+                return None, await self._wait_loading_composer()
             button = self._editor_button(lines)
             if button:
                 return button, lines
@@ -889,6 +938,19 @@ class Flows:
             await dev.sleep(0.6)
         dev.snapshot(f"fail_reel_editor_{int(time.time())}")
         raise StepFailed(f"reel editor: no step-forward button appeared; screen shows {texts(lines)}")
+
+    async def _wait_loading_composer(self) -> list[Line]:
+        """The "New reel" composer is up but still loading: its caption field is waited for. Nothing is tapped,
+        as its Share now would post."""
+        self.log(event="reel composer", state="loading", action="wait for the caption field")
+        try:
+            _, _, lines = await self.wait_for("composer with media", REEL_CAPTION_PROMPTS, timeout=REEL_COMPOSER_LOAD_S,
+                                              evidence=False)
+        except StepFailed as slow:
+            self.device.snapshot(f"fail_reel_composer_loading_{int(time.time())}")
+            raise StepFailed(f"reel composer: New reel was still loading after {REEL_COMPOSER_LOAD_S} s; "
+                             "nothing was tapped") from slow
+        return lines
 
     async def _discard_unfinished_reel(self, lines: list[Line]) -> bool:
         """A stuck earlier job leaves a reel behind, and Facebook offers it back in the picker. This job has
