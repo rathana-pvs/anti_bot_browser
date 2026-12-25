@@ -119,7 +119,7 @@ def test_mixed_queue_enforces_post_live_total_and_profile_limits():
     assert claim_execution_lease(queue, prep, 'prep', 'test', kind='preparer', config=config, now_ms=1000)['claimed']
     prep['status'] = 'preparing'
     assert scheduler_snapshot(queue, [], config, 1000)['active'] == {
-        'publishers': 5, 'posts': 3, 'live': 2, 'preparers': 1, 'total': 6}
+        'publishers': 5, 'posts': 3, 'live': 2, 'preparers': 1, 'total': 6, 'phones': 0}
     assert can_acquire_scheduler_slot(queue, [], 'preparer', 'extra', config, 1000)['reason'] == 'total_capacity_reached'
 
 

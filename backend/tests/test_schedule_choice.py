@@ -181,7 +181,9 @@ def test_due_posts_on_one_phone_start_one_after_another(account, monkeypatch, bu
     monkeypatch.setattr(account_hold, "admits", lambda *a, **k: True)
     monkeypatch.setattr(queue_eta, "_phone_rooted", lambda config: False)
     monkeypatch.setattr(android_jobs, "phone_busy", lambda serial: busy)
-    info = queue_eta.explain(phone_batch(AWAKE - 60_000, 3), AWAKE)
+    # Every PC slot is taken: phone jobs take none, so they still wait only for their phone.
+    info = queue_eta.explain(phone_batch(AWAKE - 60_000, 3), AWAKE, busy=True,
+                             available={"total": 0, "publishers": 0, "posts": 0, "live": 0, "preparers": 0})
     ahead = [info[f"e{i}"].get("jobs_ahead", 0) for i in (1, 2, 3)]
     assert ahead == expected
     for i, n in zip((1, 2, 3), expected):

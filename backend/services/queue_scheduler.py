@@ -117,6 +117,10 @@ def list_queue_leases(queue: dict | None, now_ms: float | None = None) -> list:
                     leases.append(l_copy)
     return leases
 
+def is_phone_lease(lease: dict) -> bool:
+    return lease.get("device") == "phone"
+
+
 def scheduler_snapshot(
     queue: dict | None,
     additional_leases: list | None = None,
@@ -135,17 +139,21 @@ def scheduler_snapshot(
             unique[lease["lease_id"]] = {**unique.get(lease['lease_id'], {}), **lease}
 
     leases = list(unique.values())
-    publishers = len([l for l in leases if l.get("kind") == "publisher"])
-    preparers = len([l for l in leases if l.get("kind") == "preparer"])
-    live = sum(l.get('kind') == 'publisher' and l.get('workload') == 'live' for l in leases)
+    # A phone job runs on its phone, one at a time per phone, and opens no browser here: it takes none of
+    # this PC's job slots, so PC browsers fill up to their limits while phones work through their own lines.
+    pc_leases = [l for l in leases if not is_phone_lease(l)]
+    publishers = len([l for l in pc_leases if l.get("kind") == "publisher"])
+    preparers = len([l for l in pc_leases if l.get("kind") == "preparer"])
+    live = sum(l.get('kind') == 'publisher' and l.get('workload') == 'live' for l in pc_leases)
     posts = publishers - live
     # One pool: any free job slot can prepare or post. Post and Live caps
     # (Custom mode) still limit how many accounts are in the posting step.
-    free = max(0, config["max_total_automation_tasks"] - len(leases))
+    free = max(0, config["max_total_automation_tasks"] - len(pc_leases))
 
     return {
         "config": dict(config),
-        "active": {"publishers": publishers, "posts": posts, "live": live, "preparers": preparers, "total": len(leases)},
+        "active": {"publishers": publishers, "posts": posts, "live": live, "preparers": preparers, "total": len(pc_leases),
+                   "phones": len(leases) - len(pc_leases)},
         "available": {
             "publishers": min(free, max(0, config["max_publishers"] - publishers)),
             'posts': min(free, max(0, config.get('max_post_publishers', config['max_publishers']) - posts)),
@@ -164,7 +172,10 @@ def can_acquire_scheduler_slot(
     config: dict | None = None,
     now_ms: float | None = None,
     workload: str = 'post',
+    device: str = 'pc',
 ) -> dict:
+    """Whether this account may take a job slot now. A phone job (`device` "phone") takes no PC slot: only
+    the account being busy stops it, and its phone's own reservation keeps it to one job at a time."""
     if kind not in ("publisher", "preparer"):
         return {"allowed": False, "reason": f"invalid_slot_kind:{kind}"}
     if config is None:
@@ -175,6 +186,8 @@ def can_acquire_scheduler_slot(
     snapshot = scheduler_snapshot(queue, additional_leases, config, now_ms)
     if any(l.get("profile_id") == profile_id for l in snapshot["leases"]):
         return {"allowed": False, "reason": "profile_busy", "snapshot": snapshot}
+    if device == "phone":
+        return {"allowed": True, "reason": "slot_available", "snapshot": snapshot}
     # Preparation and posting draw from the same job slots.
     if snapshot["active"]["total"] >= config["max_total_automation_tasks"]:
         return {"allowed": False, "reason": "total_capacity_reached", "snapshot": snapshot}
@@ -208,6 +221,7 @@ def claim_execution_lease(
     additional_leases: list | None = None,
     now_ms: float | None = None,
     workload: str = 'post',
+    device: str = 'pc',
 ) -> dict:
     if config is None:
         config = DEFAULT_SCHEDULER_CONFIG
@@ -219,7 +233,7 @@ def claim_execution_lease(
         return {"claimed": False, "reason": f"execution_not_runnable:{status}"}
 
     availability = can_acquire_scheduler_slot(
-        queue, additional_leases, kind, execution.get("profile_id"), config, now_ms, workload=workload
+        queue, additional_leases, kind, execution.get("profile_id"), config, now_ms, workload=workload, device=device
     )
     if not availability["allowed"]:
         return {"claimed": False, **availability}
@@ -232,6 +246,7 @@ def claim_execution_lease(
         "owner_id": owner_id,
         "kind": kind,
         'workload': workload,
+        "device": device,
         "profile_id": execution.get("profile_id"),
         "claimed_at": claimed_at,
         "heartbeat_at": claimed_at,

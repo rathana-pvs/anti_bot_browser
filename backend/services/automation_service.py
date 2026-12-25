@@ -753,6 +753,7 @@ def claim_queue_execution(execution_id: str, kind: str = "publisher") -> dict:
             config=get_scheduler_config(),
             additional_leases=active_in_memory_scheduler_leases(),
             workload='live' if target_post.get('type') == 'live' else 'post',
+            device="phone" if android_jobs.phone_of(target_exec.get("profile_id", "")) else "pc",
         )
         if not claim["claimed"]:
             err = RuntimeError(f"Scheduler could not claim execution: {claim['reason']}")
@@ -2001,6 +2002,15 @@ async def dispatch_pending_queue():
         cooldown_retry_ms = None
         # Once a post could not start in this pass, no auto visit may take a slot.
         post_waiting = False
+        # One read of the queue serves the pass until this pass claims something. Reading it again for
+        # every candidate made a pass with dozens of jobs waiting for a phone take minutes, and PC posts
+        # behind them waited that long for free slots. The claim re-reads the queue under its own lock
+        # and checks the item again, so a slightly older snapshot never starts anything twice.
+        current_q = queue_snapshot
+        queue_stale = False
+        # Phones found busy in this pass, and those whose running visit was already asked to yield.
+        busy_phones: set = set()
+        yielded_phones: set = set()
 
         async def make_room(post_match):
             nonlocal post_waiting
@@ -2012,8 +2022,10 @@ async def dispatch_pending_queue():
             # heartbeats, timeouts and HTTP requests run between candidates.
             await asyncio.sleep(0)
             exec_id = execution["execution_id"]
-            # Read-only snapshot: parsing a multi-MB queue must not stall the event loop.
-            current_q = await asyncio.to_thread(load_recent_queue)
+            if queue_stale:
+                # Read-only snapshot: parsing a multi-MB queue must not stall the event loop.
+                current_q = await asyncio.to_thread(load_recent_queue)
+                queue_stale = False
             match = find_queue_execution(current_q, exec_id)
             if not match or match["execution"].get("status") not in ("pending", "ready"):
                 continue
@@ -2057,26 +2069,28 @@ async def dispatch_pending_queue():
             if phone:
                 # A phone has no container; it runs one job at a time across its accounts.
                 serial = phone.get("device_serial")
-                if android_jobs.phone_busy(serial) or serial in reservations.setdefault("phones", set()):
-                    if not auto_visit:
+                if (serial in busy_phones or android_jobs.phone_busy(serial)
+                        or serial in reservations.setdefault("phones", set())):
+                    busy_phones.add(serial)
+                    # Asking the phone's running visit to yield once per pass is enough for all its posts.
+                    if not auto_visit and serial not in yielded_phones:
+                        yielded_phones.add(serial)
                         await asyncio.to_thread(lambda: auto_warming.yield_phone_for_post(load_recent_queue(), serial))
                     continue
                 if android_devices.phone_rooted(serial):
                     # No post or warming while ADB runs as root: it waits, unclaimed, until root is off.
                     continue
                 phone_slot = "preparer" if standalone_warming else "publisher"
-                if not can_acquire_scheduler_slot(current_q, active_in_memory_scheduler_leases(), phone_slot,
-                                                  pid, scheduler_cfg)["allowed"]:
-                    if not auto_visit:
-                        await make_room(match)
+                # A phone job takes none of this PC's slots: only its account being busy holds it back.
+                if pid in reservations["profiles"] or not can_acquire_scheduler_slot(
+                        current_q, active_in_memory_scheduler_leases(), phone_slot, pid, scheduler_cfg,
+                        device="phone")["allowed"]:
                     continue
-                if not _reserve_dispatch_slot(reservations, phone_slot, pid, scheduler_cfg):
-                    if not auto_visit:
-                        await make_room(match)
-                    continue
+                reservations["profiles"].add(pid)
                 reservations["phones"].add(serial)
                 print(f"[Queue Dispatcher] Claiming phone slot for {exec_id} on profile {pid}...")
                 asyncio.create_task(_run_dispatched_queue_task(exec_id, phone_slot))
+                queue_stale = True
                 continue
 
             if needs_prep and not preparation_has_room(
@@ -2125,6 +2139,7 @@ async def dispatch_pending_queue():
                 reservations['new_preparations'] += 1
             print(f"[Queue Dispatcher] Claiming {slot_kind} slot for {exec_id} on profile {pid}...")
             asyncio.create_task(_run_dispatched_queue_task(exec_id, slot_kind))
+            queue_stale = True
         if cooldown_retry_ms is not None:
             asyncio.create_task(_delayed_dispatch(cooldown_retry_ms + 100))
     except Exception as err:

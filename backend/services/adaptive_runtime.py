@@ -28,8 +28,10 @@ def adaptive_enabled() -> bool:
 
 
 def _running_leases() -> list:
+    """This PC's browser jobs; phone jobs open no container here and take no PC slot."""
     from backend.services.automation_service import active_in_memory_scheduler_leases
-    return active_in_memory_scheduler_leases()
+    from backend.services.queue_scheduler import is_phone_lease
+    return [lease for lease in active_in_memory_scheduler_leases() if not is_phone_lease(lease)]
 
 
 def tick() -> Decision:

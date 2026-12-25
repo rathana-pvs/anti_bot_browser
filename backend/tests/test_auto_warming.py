@@ -193,6 +193,50 @@ def test_dispatcher_starts_no_visit_while_a_post_waits_for_a_slot(monkeypatch):
     assert started == []
 
 
+def test_posts_waiting_for_a_busy_phone_do_not_slow_the_pass_for_a_free_phone(monkeypatch):
+    # Every PC slot is taken by a browser, and a free phone's post still starts: phones take no PC slot.
+    import asyncio
+    from backend.services import automation_service as automation
+    busy = [{"execution_id": f"busy_{i}", "profile_id": f"pixel_{i}", "status": "pending", "scheduled_at": at(0.3),
+             "preparation_mode": "off", "preparation_status": "not_requested"} for i in range(25)]
+    free = {"execution_id": "free_1", "profile_id": "samsung_1", "status": "pending", "scheduled_at": at(0.2),
+            "preparation_mode": "off", "preparation_status": "not_requested"}
+    q = {"daily_batches": [{"batch_id": "batch_1", "posts": [{"type": "reel", "executions": busy + [free]}]}]}
+    loads, started, yields = [], [], []
+    patch_queue_loads(monkeypatch, automation, lambda: loads.append(1) or q)
+    monkeypatch.setattr(automation, "recover_stale_queue_executions", lambda reason: None)
+    monkeypatch.setattr(automation, "replan_overdue_posts", lambda: None)
+    monkeypatch.setattr(automation, "get_scheduler_config", lambda: {
+        "max_publishers": 6, "max_post_publishers": 6, "max_preparers": 6, "max_total_automation_tasks": 6,
+        "max_active_profile_containers": 6, "lease_ttl_ms": 60000})
+    monkeypatch.setattr(automation, "ordered_due_executions", lambda queue, now_ms: busy + [free])
+    monkeypatch.setattr(automation, "cloud_execution_allowed", lambda execution: True)
+    monkeypatch.setattr(automation, "batch_iteration_availability", lambda *a, **k: {"allowed": True})
+    monkeypatch.setattr(automation.android_jobs, "dispatch_comments", lambda *a: None)
+    monkeypatch.setattr(automation.android_jobs, "phone_of",
+                        lambda pid: {"device_serial": "PIXEL" if pid.startswith("pixel") else "SAMSUNG"})
+    monkeypatch.setattr(automation.android_jobs, "phone_busy", lambda serial: serial == "PIXEL")
+    monkeypatch.setattr(automation.android_devices, "phone_rooted", lambda serial: False)
+    monkeypatch.setattr(auto_warming, "yield_phone_for_post", lambda queue, serial: yields.append(serial))
+    monkeypatch.setattr("backend.services.queue_network_recovery.proxy_measurement_active", lambda *args: False)
+
+    async def run(exec_id, kind):
+        started.append(exec_id)
+    monkeypatch.setattr(automation, "_run_dispatched_queue_task", run)
+    monkeypatch.setattr(automation, "active_in_memory_scheduler_leases", lambda: [
+        {"lease_id": f"pc_{i}", "profile_id": f"pc_{i}", "kind": "publisher", "workload": "post",
+         "expires_at": "2999-01-01T00:00:00+00:00"} for i in range(6)])
+
+    async def dispatch():
+        await automation.dispatch_pending_queue()
+        await asyncio.sleep(0)
+    asyncio.run(dispatch())
+    assert started == ["free_1"]
+    # The busy phone is asked to yield once, and the pass reads the queue a few times, not per waiting post.
+    assert yields == ["PIXEL"]
+    assert len(loads) <= 4
+
+
 PHONE = {"kind": "android_user", "device_serial": "PHONE1", "android_user_id": 11}
 
 

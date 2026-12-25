@@ -3,6 +3,7 @@
 from backend.services.queue_scheduler import (
     DEFAULT_SCHEDULER_CONFIG,
     can_acquire_scheduler_slot,
+    scheduler_snapshot,
     preparation_has_room,
 )
 
@@ -46,3 +47,34 @@ def test_preparation_waits_when_it_would_have_no_posting_slot():
     assert preparation_has_room(1, 1, cfg) is False   # a prepared account already claims that slot
     assert preparation_has_room(0, 0, config(4, max_post_publishers=1)) is True
     assert preparation_has_room(1, 0, config(4, max_post_publishers=1)) is False
+
+
+def phone_lease(profile_id, kind="publisher"):
+    return {**lease(profile_id, kind), "device": "phone"}
+
+
+def test_phone_jobs_take_none_of_the_pc_slots():
+    # Limit 2, two phones posting: PC browsers still fill both slots.
+    cfg = config(2)
+    leases = [phone_lease("P1"), phone_lease("P2"), lease("A", "publisher")]
+    snapshot = scheduler_snapshot({}, leases, cfg, NOW)
+    assert snapshot["active"] == {"publishers": 1, "posts": 1, "live": 0, "preparers": 0, "total": 1, "phones": 2}
+    assert snapshot["available"]["posts"] == 1
+    assert can_acquire_scheduler_slot({}, leases, "publisher", "B", cfg, NOW)["allowed"] is True
+    full = leases + [lease("B", "publisher")]
+    assert can_acquire_scheduler_slot({}, full, "publisher", "C", cfg, NOW)["reason"] == "total_capacity_reached"
+
+
+def test_a_phone_job_starts_with_the_pc_full_but_not_twice_for_one_account():
+    cfg = config(1)
+    leases = [lease("A", "publisher"), phone_lease("P1")]
+    assert can_acquire_scheduler_slot({}, leases, "publisher", "P2", cfg, NOW, device="phone")["allowed"] is True
+    assert can_acquire_scheduler_slot({}, leases, "publisher", "P1", cfg, NOW, device="phone")["reason"] == "profile_busy"
+
+
+def test_a_claimed_phone_lease_says_it_is_a_phone():
+    from backend.services.queue_scheduler import claim_execution_lease
+    execution = {"execution_id": "e1", "profile_id": "P1", "status": "pending"}
+    claim = claim_execution_lease({}, execution, "lease-1", "owner", config=config(1),
+                                  additional_leases=[lease("A", "publisher")], now_ms=NOW, device="phone")
+    assert claim["claimed"] and execution["scheduler_lease"]["device"] == "phone"

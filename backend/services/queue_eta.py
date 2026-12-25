@@ -58,10 +58,11 @@ def explain(queue: dict | None, now_ms: float, busy: bool = False, available: di
                 hours = active_hours.waking_hours(config)
                 info = {"account_timezone": _zone_name(config),
                         "awake_hours": [hours[0], (hours[0] + hours[1]) % 24] if hours else None}
-                item_busy = busy or (available is not None and not _slot_free(available, post, execution))
+                serial = _phone_serial(config)
+                # A phone job takes no PC slot; it waits only for its own phone (below).
+                item_busy = not serial and (busy or (available is not None and not _slot_free(available, post, execution)))
                 result[execution["execution_id"]] = info | _one(batch, post, execution, config, now_ms, item_busy,
                                                                  batch_start_ms, ranks, gap_ms, history, queue)
-                serial = _phone_serial(config)
                 reason = result[execution["execution_id"]]["wait_reason"]
                 if not serial and reason == "prepared":
                     pc_prepared += 1
