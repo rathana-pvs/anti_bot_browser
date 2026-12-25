@@ -88,10 +88,12 @@ export const ProxySourceDialog: React.FC<{
       <div className="space-y-1.5">
         <span className="text-zinc-400">Provider</span>
         <Select value={provider} onValueChange={value => setProvider(value as ProxyProvider)} ariaLabel="Provider" disabled={saving} contentClassName="z-[400]"
-          options={[{ value: 'webshare', label: 'Webshare' }, { value: 'central', label: 'Central server' }, { value: 'manual', label: 'Manual (no API)' }]} />
+          options={[{ value: 'webshare', label: 'Webshare' }, { value: 'decodo', label: 'Decodo ISP' }, { value: 'central', label: 'Central server' }, { value: 'manual', label: 'Manual (no API)' }]} />
       </div>
       {central && <p className="text-[11px] leading-5 text-zinc-500">Proxies leased from the central server this PC is connected to (Settings → Central server).
         Each one is yours alone and reached through the server's SOCKS5 relay. Use Get proxies to lease them.</p>}
+      {provider === 'decodo' && <p className="text-[11px] leading-5 text-zinc-500">Decodo ISP proxies: each port on isp.decodo.com is its own static IP.
+        After saving, use Add ports with a port range and the proxy login from the Decodo dashboard. Decodo's API doesn't cover ISP plans, so no API key is needed.</p>}
       {needsKey && <div className="space-y-1.5">
         <span className="text-zinc-400">Webshare API key</span>
         {source?.key_set && !removeKey && <p className="text-[11px] text-zinc-500">A key is saved{source.key_hint ? ` (${source.key_hint})` : ''}. Enter a new one to replace it.</p>}

@@ -653,6 +653,18 @@ export async function leaseCentralProxies(id: string, request: CentralLeaseReque
   return res.json();
 }
 
+export type DecodoPortsRequest = { host: string; port_from: number; port_to: number; username: string; password: string };
+export type DecodoPortsResult = ProxyImportResult & { requested: number; added_ids: string[] };
+
+/** Adds one proxy per port of a Decodo ISP endpoint to a Decodo source. The login is checked through the first new port first. */
+export async function addDecodoPorts(id: string, request: DecodoPortsRequest): Promise<DecodoPortsResult> {
+  const res = await fetch(`${API_BASE}/proxies/sources/${encodeURIComponent(id)}/decodo-ports`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+  });
+  if (!res.ok) throw await apiError(res, 'Could not add the Decodo ports');
+  return res.json();
+}
+
 /** Cities where the central server has named proxies, and how many this user could take now. `named` is false for an older server without names. */
 export async function fetchCentralCities(): Promise<{ named: boolean; cities: { city: string; free: number }[] }> {
   const res = await fetch(`${API_BASE}/central/cities`);

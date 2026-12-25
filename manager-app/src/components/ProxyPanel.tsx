@@ -15,6 +15,8 @@ import { ALL_FOLDERS } from './accounts/FolderList';
 import { ALL_SOURCES, ProxySourceList } from './ProxySourceList';
 import { ProxySourceDialog } from './ProxySourceDialog';
 import { CentralLeaseDialog } from './CentralLeaseDialog';
+import { DecodoPortsDialog } from './DecodoPortsDialog';
+import type { DecodoPortsResult } from '../services/api';
 import { formatUsageBytes, SourceUsageStrip, useProxiesUsage, useSourceUsage } from './ProxyUsage';
 import { isAndroid } from './accounts/accountModel';
 import { Profile } from '../types/profile';
@@ -47,6 +49,7 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
   // null: closed · 'new': adding one · otherwise the source being edited.
   const [editing, setEditing] = useState<ProxySource | 'new' | null>(null);
   const [leasing, setLeasing] = useState<ProxySource | null>(null);
+  const [addingPorts, setAddingPorts] = useState<ProxySource | null>(null);
   const loadSources = () => fetchProxySources().then(setSources).catch(() => {});
   useEffect(() => { if (active) void loadSources(); }, [active, proxies]);
   const source = sources.find(s => s.id === sourceId) ?? null;
@@ -394,7 +397,11 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
               className="flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-40">
               <Plus className="h-3.5 w-3.5" />Get proxies
             </button>
-          </> : source?.uses_api ? <button onClick={() => void handleSync()} disabled={busy}
+          </> : source?.provider === 'decodo' ? <button onClick={() => setAddingPorts(source)} disabled={busy}
+            title="Adds one proxy per port of a Decodo ISP endpoint, each its own static IP."
+            className="flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-40">
+            <Plus className="h-3.5 w-3.5" />Add ports
+          </button> : source?.uses_api ? <button onClick={() => void handleSync()} disabled={busy}
             title={`Adds the proxies in this Webshare account that aren't in the pool yet. Proxies of ${source.name} come only from its API.`}
             className="flex items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-zinc-200 disabled:opacity-40">
             {isSyncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
@@ -627,6 +634,14 @@ export const ProxyPanel: React.FC<ProxyPanelProps> = ({
           + (r.stopped ? ` Stopped early: ${r.stopped}` : '')
           + (r.added ? ` Online: ${r.online}; offline: ${r.offline}; locations found: ${r.geo_checked}.` : ''),
           { title: 'Proxies from the central server', variant: r.stopped ? 'warning' : 'success' });
+      }} />}
+      {addingPorts && <DecodoPortsDialog source={addingPorts} onClose={() => setAddingPorts(null)} onAdded={async (r: DecodoPortsResult) => {
+        onRefresh();
+        void loadSources();
+        await showAlert(`Added ${r.added} of ${r.requested} ${r.requested === 1 ? 'port' : 'ports'} to ${addingPorts.name}.`
+          + (r.skipped ? ` ${r.skipped} already in the pool ${r.skipped === 1 ? 'was' : 'were'} skipped.` : '')
+          + (r.added ? ` Online: ${r.online}; offline: ${r.offline}; locations found: ${r.geo_checked}.` : ''),
+          { title: 'Decodo ports added', variant: r.added && r.offline ? 'warning' : 'success' });
       }} />}
       {/* Import Modal */}
       {isImportOpen && (

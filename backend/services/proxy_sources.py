@@ -4,8 +4,9 @@ A source is one provider account or one batch of proxies, such as "Webshare resi
 "Manual list". Every pool proxy belongs to exactly one source (`source_id` on the proxy). A
 source sets:
 
-- `provider`: `manual`, `webshare` (its API key can replace proxies), or `central`: proxies leased
-  from the central server this PC is connected to (see central_server). Central sources are SOCKS5.
+- `provider`: `manual`, `webshare` (its API key can replace proxies), `decodo` (Decodo ISP ports,
+  added by port range; see decodo_service), or `central`: proxies leased from the central server
+  this PC is connected to (see central_server). Central sources are SOCKS5.
 
 A source with a provider API key (`uses_api`) gets its proxies only from that API: they are
 synced from the provider, and pasted proxies can't be imported into it.
@@ -32,13 +33,13 @@ from backend.config import DATA_DIR
 from backend.db.runtime import database_for
 
 DEFAULT_ID = "default"
-PROVIDERS = ("manual", "webshare", "central")
+PROVIDERS = ("manual", "webshare", "decodo", "central")
 PROTOCOLS = ("socks5", "http")
 USE_ON = ("both", "pc", "phone")
 MAX_NAME = 60
 MAX_KEY = 200
 LEGACY_KEY_FILE = DATA_DIR / "webshare.json"
-PROVIDER_LABEL = {"manual": "Manual", "webshare": "Webshare", "central": "Central server"}
+PROVIDER_LABEL = {"manual": "Manual", "webshare": "Webshare", "decodo": "Decodo ISP", "central": "Central server"}
 
 _lock = threading.RLock()
 _cache: dict = {"key": None, "sources": []}
@@ -277,7 +278,7 @@ def _validated(changes: dict, current: dict | None, sources: list[dict], has_pro
         raise SourceError("Give the source a name.")
     if "provider" in changes:
         if changes["provider"] not in PROVIDERS:
-            raise SourceError("Choose Manual, Webshare or Central server.")
+            raise SourceError("Choose Manual, Webshare, Decodo ISP or Central server.")
         if has_proxies and changes["provider"] != merged.get("provider") and "central" in (changes["provider"], merged.get("provider")):
             raise SourceError("A source with proxies can't switch to or from the central server. Add a new source instead.")
         merged["provider"] = changes["provider"]

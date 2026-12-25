@@ -19,7 +19,7 @@ from backend.services.proxy_service import (
     limit_of,
     set_account_limit,
 )
-from backend.services import central_server, proxy_check, proxy_sources, proxy_usage, webshare_service
+from backend.services import central_server, decodo_service, proxy_check, proxy_sources, proxy_usage, webshare_service
 
 router = APIRouter(prefix="/api/proxies", tags=["proxies"])
 
@@ -327,6 +327,29 @@ def lease_central_proxies(source_id: str, request: LeaseRequest):
                                                           city=request.city, picked=request.names))
     except central_server.CentralError as exc:
         raise HTTPException(status_code=_central_status(exc), detail=str(exc)) from exc
+
+
+class DecodoPortsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    host: str = Field(default=decodo_service.DEFAULT_HOST, max_length=100)
+    port_from: int
+    port_to: int
+    username: str = Field(max_length=200)
+    password: str = Field(max_length=200)
+
+
+@router.post("/sources/{source_id}/decodo-ports")
+def add_decodo_ports(source_id: str, request: DecodoPortsRequest):
+    """Adds one proxy per port of a Decodo ISP endpoint to a Decodo source, after checking the
+    login through the first new port, then checks the new ones."""
+    if proxy_check.runner.status().get("state") == "running":
+        raise HTTPException(status_code=409, detail="Wait for the proxy check to finish first.")
+    try:
+        result = decodo_service.add_ports(source_id, request.host, request.port_from, request.port_to,
+                                          request.username, request.password)
+    except decodo_service.DecodoError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _with_status(result)
 
 
 class ProxyMove(BaseModel):

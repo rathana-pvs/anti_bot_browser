@@ -2,7 +2,7 @@ export const PROXY_FOLDERS = ['Used', 'Available', 'Poor proxy'] as const;
 
 /** Which accounts a source's proxies may serve. */
 export type ProxyUse = 'both' | 'pc' | 'phone';
-export type ProxyProvider = 'manual' | 'webshare' | 'central';
+export type ProxyProvider = 'manual' | 'webshare' | 'decodo' | 'central';
 export type ProxyProtocol = 'socks5' | 'http';
 
 /** Where a set of proxies comes from: one provider account or one batch. The API key never reaches the page. */
