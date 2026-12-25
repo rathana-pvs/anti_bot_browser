@@ -492,6 +492,7 @@ def _replace_phone_proxy(database, profile_id, proxy_id, previous, client, seria
     if not entry:
         raise AdbError("Selected proxy does not exist.")
     android_devices.ensure_not_rooted(serial)
+    _settle_open_move(database, profile_id, serial)
 
     def reserve():
         if proxy_operations.open_phone_move(database, profile_id):
@@ -508,7 +509,7 @@ def _replace_phone_proxy(database, profile_id, proxy_id, previous, client, seria
             tried = _with_user(client, serial, user_id, lambda: _try_proxy(client, serial, user_id, entry))
         except BaseException:
             proxy_operations.record(database, kind, operation, "needs_review", intent)
-            android_devices.phone_reservations.interrupt(serial, holder)
+            _free_phone_for_review(intent, holder)
             raise
         if not tried.get("applied"):
             with database.transaction():
@@ -524,6 +525,55 @@ def _replace_phone_proxy(database, profile_id, proxy_id, previous, client, seria
     return tried
 
 
+PROXY_REVIEW_NOTE = "A proxy change on the phone didn't finish. Check this account's proxy."
+
+
+def _free_phone_for_review(intent: dict, holder: str) -> None:
+    """A proxy change that stopped part-way leaves only its own Android user's proxy in doubt: each user's
+    companion app keeps its own proxy. That account goes on hold, so no queued job or visit uses it, and
+    the phone is freed so its other users keep working through their jobs. The hold is set first, so the
+    queue never sees the phone free while this account could still be picked."""
+    profile_dir = PROFILES_DIR / intent["profile_id"]
+    try:
+        config = account_store.read(profile_dir)
+    except (OSError, ValueError):
+        config = None
+    if config is not None and not account_hold.on_hold(config):
+        account_hold.hold(config, PROXY_REVIEW_NOTE, datetime.now(timezone.utc))
+        account_store.write(profile_dir, config)
+    android_devices.phone_reservations.release(intent["phone"], holder, include_interrupted=True)
+
+
+def _release_review_hold(profile_id: str) -> None:
+    """Ends the hold `_free_phone_for_review` set, once the proxy is known. A hold the person set stays."""
+    profile_dir = PROFILES_DIR / profile_id
+    try:
+        config = account_store.read(profile_dir)
+    except (OSError, ValueError):
+        return
+    if (account_hold.on_hold(config) or {}).get("note") == PROXY_REVIEW_NOTE:
+        account_hold.release(config, datetime.now(timezone.utc))
+        account_store.write(profile_dir, config)
+
+
+def _settle_open_move(database, profile_id: str, serial: str) -> None:
+    """Before another proxy change, asks the companion app which proxy the unfinished one left, and
+    settles it. The phone is held only for that check."""
+    open_move = proxy_operations.open_phone_move(database, profile_id)
+    if not open_move:
+        return
+    holder = open_move[0]
+    acquired, current = android_devices.hold_for_maintenance(serial, holder, holder.split(":", 1)[1])
+    if not acquired and current.get("holder") != holder:  # a reservation left by an older version is its own
+        raise AdbError(android_devices.busy_message(serial))
+    try:
+        review_proxy_move(serial, holder)
+    except ValueError as exc:
+        raise AdbError(f"{exc} Check the account's proxy on the phone before trying another.") from exc
+    finally:
+        android_devices.phone_reservations.release(serial, holder, include_interrupted=True)
+
+
 def reconcile_proxy_moves():
     database = database_for("accounts", PROFILES_DIR)
     if database is None:
@@ -534,6 +584,12 @@ def reconcile_proxy_moves():
         holder = f"{kind}:{operation}"
         if state == "external_running":
             proxy_operations.record(database, kind, operation, "needs_review", intent, outcome)
+            _free_phone_for_review(intent, holder)
+        elif state == "needs_review":
+            # Older versions kept the whole phone until someone checked it; only this account waits now.
+            # A move that already freed its phone is left alone, so a hold the person lifted stays lifted.
+            if (android_devices.phone_reservations.holder(serial) or {}).get("holder") == holder:
+                _free_phone_for_review(intent, holder)
         elif state == "intent":
             with database.transaction():
                 proxy_service.release_proxy(profile_id)
@@ -582,6 +638,7 @@ def review_proxy_move(serial: str, holder: str):
                 proxy_operations.record(database, kind, operation, "abandoned", intent, {"applied": False})
         else:
             raise ValueError("The companion app could not confirm which proxy the Android user kept.")
+    _release_review_hold(profile_id)
 
 
 def _direct_to_proxy(profile_id: str, proxy_id: str) -> dict:
