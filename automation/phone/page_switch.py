@@ -62,8 +62,12 @@ SHEET_TITLES = ["Switch profile", "Switch profiles", "Your profiles", "Select pr
 PAGE_TAG = re.compile(r"^\s*page\s*([·•.\-].*)?$", re.IGNORECASE)
 PAGE_TAG_BELOW_PX = 160   # 1080-wide px: how far under a row's name its tag can sit
 PAGE_TAG_ACROSS_PX = 300  # and how far across from the name's centre
-# Menu rows only a person has: a Page can't use Marketplace.
+# Menu rows only a person has: Marketplace, though a Page's menu can list it too (The Global Current,
+# December 2026), so it decides only when no Page-only row is on screen.
 PERSON_ONLY_KEYS = {squash("Marketplace")}
+# Menu rows only a Page has: a person's menu says "Creator Dashboard" (December 2026: every Page menu with a
+# Business Dashboard was a Page; some Pages show Creator Dashboard instead).
+PAGE_ONLY_KEYS = {squash("Business Dashboard")}
 PROFILE_READS = 2
 SHEET_READS = 8   # reads of the profile switcher while it loads (about 20 s)
 SWITCH_WAIT_S = 40
@@ -125,6 +129,15 @@ def page_rows(rows: list[Line], lines: list[Line], below: float = PAGE_TAG_BELOW
                    for tag in tags)]
 
 
+def card_pages(rows: list[Line], lines: list[Line], bottom: float) -> list[Line]:
+    """The rows of the person's own card when the switcher tags none as a Page: the card lists the person,
+    their Pages, then "Create Facebook Page", which must close the list at `bottom` (December 2026: Yvonne
+    Stacy's sheet listed The Express Desk with no "Page" chip, and the run skipped her as having no Page)."""
+    closes = any(squash(line.text) == squash("Create Facebook Page") and abs(line.point[1] - bottom) < 1
+                 for line in lines)
+    return list(rows) if closes else []
+
+
 def menu_acting_as(lines: list[Line]) -> str | None:
     """What the account acts as, from the ☰ menu at its top. December 2026: a person's menu has "Create
     Facebook Page" under the name and a "Friends (N online)" row; a Page's has neither, and goes from its
@@ -132,6 +145,8 @@ def menu_acting_as(lines: list[Line]) -> str | None:
     professional mode shows followers and no friends, like a Page. None when the menu is not on screen."""
     if match(lines, CREATE_IN_MENU) or any(FRIENDS_ROW.match(line.text.strip()) for line in lines):
         return "profile"
+    if any(squash(line.text) in PAGE_ONLY_KEYS for line in lines):
+        return "page"
     if any(squash(line.text) in PERSON_ONLY_KEYS for line in lines):
         # Limandau Tanamal, December 2026: a person with a Page whose menu had neither row above, taken for
         # the Page twice. A Page can't use Marketplace; his menu lists it.
@@ -310,11 +325,15 @@ class PageSwitcher(PageCreator):
             dev.snapshot(f"page_switch_no_page_{int(time.time())}")
             return None
         lines, top, menu = opened
-        listed = switcher_rows(lines, self.menu_name, top, sheet_bottom(lines, top, dev.height - dev.pt(0, 80)[1]),
-                               menu, dev.pt(AVATAR_COLUMN_PX, 0)[0])
+        bottom = sheet_bottom(lines, top, dev.height - dev.pt(0, 80)[1])
+        listed = switcher_rows(lines, self.menu_name, top, bottom, menu, dev.pt(AVATAR_COLUMN_PX, 0)[0])
         rows = page_rows(listed, lines, dev.pt(0, PAGE_TAG_BELOW_PX)[1], dev.pt(PAGE_TAG_ACROSS_PX, 0)[0])
+        untagged = not rows
+        if untagged:
+            rows = card_pages(listed, lines, bottom)
         self.log(event="page_switch", step="profiles", current=self.menu_name or None,
-                 listed=[row.text for row in listed][:8], pages=[row.text for row in rows][:8])
+                 listed=[row.text for row in listed][:8], pages=[row.text for row in rows][:8],
+                 untagged=untagged and bool(rows))
         if not rows:
             dev.snapshot(f"page_switch_no_page_{int(time.time())}")
             return None
@@ -370,7 +389,14 @@ async def run_page_switch(device, log: Callable[..., None]) -> dict:
                               reason="The profile switcher lists no Page for this account.")
             else:
                 result.update(stage="confirm", tapped=tapped)
+                person = switcher.person_name
                 kind, header = await switcher.acting_as("confirm")
+                named = switcher.menu_name
+                if (kind != "page" and named and same_name(named, tapped)
+                        and not (person and same_name(named, person))):
+                    # The menu names the Page just tapped, not the person: the switch took, whatever its
+                    # rows suggest.
+                    kind, header = "page", {"kind": "page", "name": named}
                 if kind == "page":
                     device.snapshot("page_switch_done")
                     result.update(status="completed", page="switched", switched=True,

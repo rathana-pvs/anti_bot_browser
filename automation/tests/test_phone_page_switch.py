@@ -6,7 +6,7 @@ import pytest
 
 from phone import flows as flows_module
 from phone.flows import StepFailed
-from phone.page_switch import PageSwitcher, menu_acting_as, page_rows, run_page_switch, sheet_bottom, switcher_rows
+from phone.page_switch import PageSwitcher, card_pages, menu_acting_as, page_rows, run_page_switch, sheet_bottom, switcher_rows
 from phone.screen import Line, personal_header
 from warming_options import normalize_warming_options
 
@@ -426,3 +426,93 @@ def test_the_pages_name_comes_from_the_menu_and_its_profile_is_opened_only_witho
     assert asyncio.run(switcher.page_snapshot())["name"] == "From Profile"
     switcher.menu_name = ""
     assert asyncio.run(switcher.page_snapshot())["name"] == "From Profile" and len(visits) == 2
+
+
+# Yvonne Stacy's menu and switcher, December 2026: her Page, The Express Desk, sits in her card between her
+# row and "Create Facebook Page" with no "Page" chip under it; the run skipped her as having no Page.
+YVONNE_MENU = [
+    Line("11:12", (64.0, 50.0)), Line("Yvonne Stacy", (336.0, 236.0)), Line("Your shortcuts", (188.0, 380.0)),
+    Line("The Expre...", (115.0, 642.0)), Line("Friends (0 online)", (300.0, 780.0)),
+    Line("Creator Dashboard", (315.0, 908.0))]
+YVONNE_SHEET = YVONNE_MENU + [
+    Line("Yvonne Stacy", (350.0, 1149.0)), Line("The Express Desk", (389.0, 1316.0)),
+    Line("Create Facebook Page", (434.0, 1485.0)), Line("Other profiles", (167.0, 1632.0)),
+    Line("Add WhatsApp", (365.0, 1781.0)), Line("Go to Meta Account settings", (540.0, 1952.0)),
+    Line("∞ Meta", (540.0, 2078.0))]
+
+
+def test_a_page_without_a_page_chip_in_the_persons_card_is_switched_into(monkeypatch):
+    dev = SwitchDevice([YVONNE_MENU, YVONNE_SHEET, YVONNE_SHEET])
+    switcher = switcher_on(dev, monkeypatch)
+
+    async def discard(*_, **__):
+        pass
+    switcher.flows = type("F", (), {"wait_for": discard})()
+    assert asyncio.run(switcher.switch_to_first_page()) == "The Express Desk"
+    assert dev.taps[1] == (389.0, 1316.0)   # the Page, never "Add WhatsApp" under "Other profiles"
+
+
+def test_untagged_rows_count_only_in_a_card_that_create_facebook_page_closes():
+    rows = [Line("Second Profile", (389.0, 1316.0))]
+    closed = rows + [Line("Create Facebook Page", (434.0, 1485.0))]
+    assert [row.text for row in card_pages(rows, closed, 1485.0)] == ["Second Profile"]
+    other = rows + [Line("Create new profile or Page", (434.0, 1485.0))]
+    assert card_pages(rows, other, 1485.0) == []
+    assert card_pages(rows, closed, 2194.0) == []   # the list ran to the screen's foot, not to the button
+
+
+# The Global Current's menu, December 2026, right after Daniella Andrea switched into it: a Page whose menu
+# lists Marketplace beside its Business Dashboard. The run took it for the person and called the switch failed.
+TGC_MENU = [
+    Line("4:40", (64.0, 50.0)), Line("9+", (723.0, 204.0)), Line("The Global Current", (389.0, 236.0)),
+    Line("Your shortcuts", (162.0, 380.0)), Line("The Globa...", (115.0, 642.0)),
+    Line("Business Dashboard", (330.0, 782.0)), Line("Marketplace", (259.0, 908.0)), Line("Saved", (201.0, 1034.0)),
+    Line("Memories", (236.0, 1159.0)), Line("Groups", (211.0, 1285.0)), Line("See more", (481.0, 1457.0)),
+    Line("Help and support", (300.0, 1606.0))]
+
+
+def test_a_page_whose_menu_lists_marketplace_is_still_a_page():
+    assert menu_acting_as(TGC_MENU) == "page"
+    # A person's menu with Marketplace and a Creator Dashboard stays the person's (Limandau Tanamal).
+    person = [line for line in TGC_MENU if line.text != "Business Dashboard"] + [Line("Creator Dashboard", (330.0, 782.0))]
+    assert menu_acting_as(person) == "profile"
+
+
+def test_a_menu_naming_the_tapped_page_confirms_the_switch(monkeypatch):
+    answers = ["profile", "profile"]
+
+    async def acting_as(self, step="check", keep_open=False):
+        kind = answers.pop(0)
+        if step == "check":
+            self.person_name = self.menu_name = "Daniella Andrea"
+        else:
+            self.person_name = self.menu_name = "The Global Current"
+        return kind, None
+
+    async def switch_to_first_page(self):
+        return "The Global Current"
+
+    monkeypatch.setattr(flows_module.Flows, "open_feed", nothing)
+    monkeypatch.setattr(PageSwitcher, "acting_as", acting_as)
+    monkeypatch.setattr(PageSwitcher, "switch_to_first_page", switch_to_first_page)
+    monkeypatch.setattr(PageSwitcher, "leave", nothing)
+    result = asyncio.run(run_page_switch(Device(), lambda **_: None))
+    assert result["status"] == "completed" and result["page"] == "switched"
+    assert result["page_name"] == "The Global Current"
+
+
+def test_a_menu_still_naming_the_person_after_the_tap_is_not_a_switch(monkeypatch):
+    answers = ["profile", "profile"]
+
+    async def acting_as(self, step="check", keep_open=False):
+        self.person_name = self.menu_name = "Daniella Andrea"
+        return answers.pop(0), None
+
+    async def switch_to_first_page(self):
+        return "The Global Current"
+
+    monkeypatch.setattr(flows_module.Flows, "open_feed", nothing)
+    monkeypatch.setattr(PageSwitcher, "acting_as", acting_as)
+    monkeypatch.setattr(PageSwitcher, "switch_to_first_page", switch_to_first_page)
+    monkeypatch.setattr(PageSwitcher, "leave", nothing)
+    assert asyncio.run(run_page_switch(Device(), lambda **_: None))["status"] == "failed"
