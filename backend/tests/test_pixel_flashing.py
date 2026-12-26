@@ -346,3 +346,107 @@ def test_import_folder_saves_a_magisk_apk_found_beside_the_images(images):
     magisk_zip(folder / "Magisk.apk")
     result = pixel_images.import_folder(folder)
     assert result["magisk"]["version"] == "31.1" and result["magisk"]["kept_new"]
+
+
+# --- the gallery fix ------------------------------------------------------------------------------
+
+class GalleryPhone(Phone):
+    """A phone whose gallery markers property can be set only as root: through su (after a Magisk flash, or
+    already there) or through ADB root on a build that allows it."""
+
+    def __init__(self, *args, adb_root=False, takes=True, su_from_start=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.prop, self.adb_root_ok, self.adb_is_root, self.takes = "", adb_root, False, takes
+        self.su = su_from_start
+        self.root_changes = []
+
+    def su_path(self, serial):
+        return "/debug_ramdisk/su" if self.su and self.in_android else None
+
+    def adb_root_possible(self, serial):
+        return self.adb_root_ok
+
+    def set_adb_root(self, serial, enabled):
+        self.root_changes.append(enabled)
+        self.adb_is_root = enabled and self.adb_root_ok
+
+    def shell(self, serial, *command, timeout=None):
+        line = " ".join(command)
+        if self.in_android and line == f"getprop {flashing.GALLERY_PROP}":
+            return self.prop + "\n"
+        if self.in_android and line == "id -u":
+            return "0\n" if self.adb_is_root else "2000\n"
+        as_root = (line.startswith("/debug_ramdisk/su -c ") and self.su) or self.adb_is_root
+        if self.in_android and f"setprop {flashing.GALLERY_PROP} false" in line:
+            self.calls.append("setprop as root" if as_root else "setprop refused")
+            if as_root and self.takes:
+                self.prop = "false"
+            return ""
+        return super().shell(serial, line)
+
+
+def gallery(images, phone, bootloader=None, with_pair=True):
+    if with_pair:
+        _, patched = saved_pair(images)
+    bootloader = bootloader or Bootloader(phone)
+    if with_pair:
+        bootloader.patched = patched
+    job = flashing.start_gallery_fix(SERIAL, client=phone, fastboot=bootloader, sleep=lambda _s: None,
+                                     background=False)
+    return job, bootloader
+
+
+def test_a_phone_without_root_is_rooted_for_the_change_and_unrooted_again(images):
+    phone = GalleryPhone()
+    job, bootloader = gallery(images, phone)
+    assert job["state"] == "done" and job["action"] == "gallery" and job["warning"] is None
+    assert phone.prop == "false" and phone.calls.count("setprop as root") == 1
+    assert [part for part, _ in bootloader.flashed] == ["init_boot_a", "init_boot_a"]
+    assert bootloader.flashed[0][1] == bootloader.patched                      # the Magisk patch, then
+    assert flashing.last_flash(SERIAL)["action"] == "unroot" and phone.su is False   # the original back
+    assert phone_reservations.holder(SERIAL) is None
+
+
+def test_a_phone_with_su_is_changed_directly_without_flashing(images):
+    phone = GalleryPhone(su_from_start=True)
+    job, bootloader = gallery(images, phone)
+    assert job["state"] == "done" and phone.prop == "false"
+    assert bootloader.flashed == [] and phone.su is True   # it was rooted before; it is left so
+
+
+def test_a_build_that_allows_adb_root_uses_it_and_turns_it_off_again(images):
+    phone = GalleryPhone(adb_root=True)
+    job, bootloader = gallery(images, phone)
+    assert job["state"] == "done" and phone.prop == "false"
+    assert phone.root_changes == [True, False] and not phone.adb_is_root
+    assert bootloader.flashed == []
+
+
+def test_an_already_fixed_phone_is_left_alone(images):
+    phone = GalleryPhone()
+    phone.prop = "false"
+    job, bootloader = gallery(images, phone)
+    assert job["state"] == "done" and "Already fixed" in job["steps"][0]["text"]
+    assert bootloader.flashed == [] and phone.calls == [] and phone_reservations.holder(SERIAL) is None
+
+
+def test_no_root_and_no_matching_pair_is_refused_before_anything(images):
+    phone = GalleryPhone(product="husky")
+    with pytest.raises(flashing.FlashError, match="no saved image pair matches"):
+        gallery(images, phone, bootloader=Bootloader(phone, product="husky"))
+    assert phone.calls == [] and phone_reservations.holder(SERIAL) is None
+
+
+def test_a_setting_that_does_not_take_fails_but_the_phone_is_still_unrooted(images):
+    phone = GalleryPhone(takes=False)
+    job, bootloader = gallery(images, phone)
+    assert job["state"] == "failed" and "did not take" in job["error"] and "unrooted again" in job["error"]
+    assert len(bootloader.flashed) == 2 and flashing.last_flash(SERIAL)["action"] == "unroot" and phone.su is False
+    assert phone_reservations.holder(SERIAL) is None
+
+
+def test_a_busy_phone_is_not_fixed(images):
+    phone_reservations.acquire(SERIAL, "post:busy")
+    with pytest.raises(flashing.FlashError, match="busy"):
+        gallery(images, GalleryPhone())
+    phone_reservations.release(SERIAL)

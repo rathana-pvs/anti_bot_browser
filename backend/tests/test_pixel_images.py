@@ -117,8 +117,10 @@ def test_match_reads_live_firmware_and_does_not_flash(images):
     assert result["flashing_available"]
     assert result["bootloader_unlocked"]
     assert "getprop ro.build.id" in phone.commands[0]
-    # Besides the firmware, only whether the Magisk app is installed is read.
-    assert phone.commands[1:] == ["pm list packages --user 0 --show-versioncode com.topjohnwu.magisk"]
+    # Besides the firmware, only whether the gallery fix is in place and the Magisk app is installed are read.
+    assert phone.commands[1:] == ["getprop persist.sys.fuse.backup.nextrowid_enabled",
+                                  "pm list packages --user 0 --show-versioncode com.topjohnwu.magisk"]
+    assert result["gallery_fixed"] is False
     assert result["magisk_app"] is None and result["magisk_apk"] is None
     assert phone_reservations.holder(SERIAL) is None
 

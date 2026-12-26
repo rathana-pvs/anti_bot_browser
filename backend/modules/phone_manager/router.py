@@ -63,6 +63,18 @@ def flash_pixel_image(serial: str, pair_id: str, action: str) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/phones/{serial}/gallery-fix")
+def gallery_fix(serial: str) -> dict:
+    """Turns the phone's gallery markers off, so new files and screenshots work for every Android user on a
+    phone with many of them. Roots only if it must, and unroots again. Runs in the background."""
+    try:
+        return flashing.start_gallery_fix(serial)
+    except (flashing.FlashError, AdbError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/pixel-images/flash/{job_id}")
 def pixel_flash_job(job_id: str) -> dict:
     job = flashing.get_job(job_id)

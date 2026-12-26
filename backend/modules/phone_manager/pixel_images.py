@@ -389,7 +389,13 @@ def match_device(serial: str, client: AdbClient | None = None) -> dict:
             signs = client.root_signs(phone)
         except AdbError:
             signs = None
+        from backend.modules.phone_manager.flashing import gallery_fixed
+        try:
+            gallery = gallery_fixed(client, phone)
+        except AdbError:
+            gallery = None
         return {"serial": phone, "device": device, "matching_ids": matches, "reason": reason,
+                "gallery_fixed": gallery,
                 "bootloader_unlocked": device["flash_locked"] == "0", "usb": read["connection"] in (None, "usb"),
                 # Only an `su` is root: the Magisk app alone is installed before rooting, to make the patch.
                 "magisk_root": bool(signs and "su" in signs["reasons"]),

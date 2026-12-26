@@ -52,6 +52,8 @@ export interface PixelImageMatch {
   usb: boolean;
   /** An `su` is on the phone now (the Magisk app alone does not count). */
   magisk_root: boolean;
+  /** The gallery markers are off (Fix gallery is in place); null when the phone could not be asked. */
+  gallery_fixed: boolean | null;
   /** The Magisk app's version code on the phone; null when it is not installed. */
   magisk_app: number | null;
   /** The APK saved here (the phone's copy is saved when newer), or null. */
@@ -60,7 +62,7 @@ export interface PixelImageMatch {
 }
 
 export interface PixelFlashJob {
-  id: string; phone: string; action: 'root' | 'unroot'; pair_id: string;
+  id: string; phone: string; action: 'root' | 'unroot' | 'gallery'; pair_id: string;
   state: 'running' | 'done' | 'failed'; step: string; steps: { at: number; text: string }[];
   error: string | null; warning: string | null; started: number; finished: number | null; rooted: boolean | null;
 }
@@ -80,6 +82,9 @@ async function postJson<T>(path: string, fallback: string): Promise<T> {
 export const flashPixelImage = (serial: string, pairId: string, action: 'root' | 'unroot') =>
   postJson<PixelFlashJob>(`/phones/${encodeURIComponent(serial)}/pixel-images/${encodeURIComponent(pairId)}/${action}`,
     action === 'root' ? 'Could not start rooting' : 'Could not start unrooting');
+/** Turns the phone's gallery markers off (rooting only for the change, then unrooting), in the background. */
+export const startGalleryFix = (serial: string) =>
+  postJson<PixelFlashJob>(`/phones/${encodeURIComponent(serial)}/gallery-fix`, 'Could not start the gallery fix');
 export const fetchPixelFlash = (jobId: string) => get<PixelFlashJob>(`/pixel-images/flash/${encodeURIComponent(jobId)}`, 'Could not read the flash');
 export const fetchBootloaderPhones = () => get<BootloaderPhone[]>('/pixel-images/bootloader', 'Could not list phones in the bootloader');
 export const restoreFromBootloader = (serial: string) =>

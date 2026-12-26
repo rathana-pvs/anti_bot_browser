@@ -3,7 +3,7 @@ import { setVisibleInterval } from '../../services/visibleInterval';
 import { phoneOptions } from '../../utils/phoneOptions';
 import { useEffect, useRef, useState } from 'react';
 import { AndroidDevice } from '../../types/device';
-import { BootloaderPhone, fetchBootloaderPhones, fetchMagiskApk, fetchPixelFlash, fetchPixelImages, flashPixelImage, importPixelImageFolder, MagiskApk, matchPixelImages, PixelFlashJob, PixelImageMatch, PixelImagePair, restoreFromBootloader } from '../../services/phoneManager';
+import { BootloaderPhone, fetchBootloaderPhones, fetchMagiskApk, fetchPixelFlash, fetchPixelImages, flashPixelImage, importPixelImageFolder, MagiskApk, matchPixelImages, PixelFlashJob, PixelImageMatch, PixelImagePair, restoreFromBootloader, startGalleryFix } from '../../services/phoneManager';
 import { pickFolder } from '../../services/pageInfo';
 import { useAppDialog } from '../../components/ui/AppDialogProvider';
 import { Alert } from '../../components/ui/Alert';
@@ -13,6 +13,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Field } from '../../components/ui/Field';
 import { Select } from '../../components/ui/Select';
 import { Spinner } from '../../components/ui/Spinner';
+import { galleryFixState } from './galleryFix';
 
 export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevice[]; refreshKey: number }) {
   const [pairs, setPairs] = useState<PixelImagePair[] | null>(null);
@@ -65,6 +66,26 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
       setFlash(await flashPixelImage(serial, pair.id, action));
     } catch (reason) {
       await showAlert(reason instanceof Error ? reason.message : 'Could not start', { title: 'Nothing was flashed', variant: 'warning' });
+    }
+  };
+
+  // The gallery fix: one setting, which only root may change. Roots only if the phone has no su, and unroots again.
+  const fixGallery = async () => {
+    if (!match) return;
+    const ok = await showConfirm(match.magisk_root
+      ? `Turn the gallery markers off on ${serial}?\n\nThe phone has su, so the setting is changed directly. Nothing is flashed.`
+      : `Fix the gallery on ${serial}?\n\nOn a phone with many Android users, Android runs out of room for its per-user gallery `
+        + 'markers and new photos, videos and screenshots fail for the newest users. One setting turns the markers off, and only root '
+        + 'may change it, so the phone is rooted with the matching Magisk patch, the setting is changed, and the original is flashed '
+        + 'back: it restarts twice and ends unrooted. Its data and accounts stay.'
+        + (match.magisk_app == null && apk ? `\n\nThe phone has no Magisk app: Magisk ${apk.version} is installed on it first.` : '')
+        + '\n\nKeep the USB cable in until it is done. No job can use the phone meanwhile.',
+    { title: 'Fix the gallery?', confirmLabel: 'Fix gallery', variant: 'warning' });
+    if (!ok) return;
+    try {
+      setFlash(await startGalleryFix(serial));
+    } catch (reason) {
+      await showAlert(reason instanceof Error ? reason.message : 'Could not start', { title: 'Nothing was changed', variant: 'warning' });
     }
   };
 
@@ -176,13 +197,15 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     {flash && <div className="space-y-2 rounded-panel border border-border bg-surface p-4 text-xs" aria-live="polite">
       <div className="flex items-center gap-2">
         {flash.state === 'running' && <Spinner label="Flashing" />}
-        <p className="font-medium text-zinc-100">{flash.action === 'root' ? 'Rooting' : 'Unrooting'} {flash.phone}: {flash.step}</p>
+        <p className="font-medium text-zinc-100">{flash.action === 'gallery' ? 'Fixing the gallery on' : flash.action === 'root' ? 'Rooting' : 'Unrooting'} {flash.phone}: {flash.step}</p>
         <Badge variant={flash.state === 'done' ? 'success' : flash.state === 'failed' ? 'danger' : 'info'}>{flash.state}</Badge>
       </div>
       <ol className="list-decimal space-y-0.5 pl-5 text-zinc-400">{flash.steps.map(step => <li key={step.at}>{step.text}</li>)}</ol>
       {flash.error && <Alert variant="warning">{flash.error}</Alert>}
       {flash.warning && <Alert variant="info">{flash.warning}</Alert>}
-      {flash.state === 'done' && !flash.warning && <p className="text-emerald-400">{flash.action === 'root' ? 'Rooted: su is on the phone.' : 'Unrooted: the phone runs the original image.'}</p>}
+      {flash.state === 'done' && !flash.warning && <p className="text-emerald-400">{flash.action === 'gallery'
+        ? 'Gallery fixed: new files and screenshots work for every Android user on this phone.'
+        : flash.action === 'root' ? 'Rooted: su is on the phone.' : 'Unrooted: the phone runs the original image.'}</p>}
       {flash.state !== 'running' && <Button size="sm" variant="ghost" onClick={() => setFlash(null)}>Close</Button>}
     </div>}
     {inBootloader.map(phone => <Alert key={phone.serial} variant="warning">
@@ -194,6 +217,8 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     {match && <div className="space-y-2 rounded-panel border border-border p-4 text-xs text-zinc-300" aria-live="polite">
       <p className="font-medium">{match.device.product || 'Unknown Pixel'} · {match.device.build_id || 'Unknown build'} · Android {match.device.android_version || 'unknown'}</p>
       <p>{match.reason}</p>
+      <GalleryFixRow match={match} serial={serial} busy={flash?.state === 'running'} canRoot={match.magisk_app != null || apkUsable}
+        onFix={() => void fixGallery()} />
       <p className="text-zinc-500">Slot: {match.device.slot || 'unknown'} · Bootloader: {match.device.flash_locked === '0' ? 'unlocked' : match.device.flash_locked === '1' ? 'locked' : 'unknown'} · {match.magisk_root ? 'Rooted (su found)' : 'Not rooted'} · {match.magisk_app != null ? `Magisk app ${(match.magisk_app / 1000).toFixed(1)}` : 'No Magisk app'}{match.usb ? '' : ' · Not on USB'}</p>
     </div>}
     <Alert variant="info">Root and Unroot appear on a pair after Check model and build finds it matches the phone, with an unlocked bootloader, on USB. Only that pair's partition on the phone's active slot is written; data and accounts stay.</Alert>
@@ -234,5 +259,20 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
         {!match.bootloader_unlocked && <span className="text-xs text-amber-400">The bootloader is locked; unlocking it wipes the phone, so it is never done here.</span>}
       </div>}
     </div>)}
+  </div>;
+}
+
+/** Whether the gallery fix is in place on the checked phone, with its button when it is not. */
+function GalleryFixRow({ match, serial, busy, canRoot, onFix }: {
+  match: PixelImageMatch; serial: string; busy: boolean; canRoot: boolean; onFix: () => void;
+}) {
+  const state = galleryFixState(match, serial, canRoot);
+  if (state.kind === 'hidden') return null;
+  if (state.kind === 'fixed') {
+    return <p className="inline-flex items-center gap-1 text-emerald-400"><Check className="h-3.5 w-3.5" aria-hidden="true" />Gallery fixed: markers off</p>;
+  }
+  return <div className="flex flex-wrap items-center gap-2">
+    <span className="text-amber-300">Gallery not fixed: with many Android users, new files and screenshots can fail for the newest users.</span>
+    <Button size="sm" variant="outline" onClick={onFix} disabled={!state.possible || busy} title={state.how}>Fix gallery</Button>
   </div>;
 }

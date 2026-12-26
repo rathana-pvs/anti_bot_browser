@@ -221,7 +221,7 @@ def test_a_phone_out_of_gallery_markers_is_explained(account, monkeypatch):
     with pytest.raises(AdbError) as error:
         android_files.copy_file("profile_020", photo, "a.jpg", client=phone)
     assert str(error.value) == android_files.MARKERS_FULL
-    assert "persist.sys.fuse.backup.nextrowid_enabled" in str(error.value)
+    assert "persist.sys.fuse.backup.nextrowid_enabled" in str(error.value) and "Fix gallery" in str(error.value)
     assert android_files.list_files("profile_020", client=phone)["files"] == []
 
 

@@ -166,8 +166,9 @@ def gallery_cause(log: str) -> str | None:
 _MARKERS_FULL = re.compile(r"Cannot find next row id xattr|extdbnextrowid\d+ not found|setxattr failed: E2BIG")
 MARKERS_FULL = ("The phone's gallery can't take new files for this account. Android ran out of room for its "
                 "per-user gallery markers, which happens on phones with many Android users (about 24 or more), "
-                "so screenshots fail on it too. Fix it once on the phone: set "
-                "persist.sys.fuse.backup.nextrowid_enabled to false (this needs root).")
+                "so screenshots fail on it too. Fix it once on the phone: Phone Manager, Pixel boot images, "
+                "Check model and build, then Fix gallery (it sets persist.sys.fuse.backup.nextrowid_enabled "
+                "to false, rooting only for the change).")
 
 
 def gallery_markers_full(log: str) -> bool:
