@@ -1,3 +1,44 @@
+# Version 3.4.1
+
+- **Switch to Page is accurate.** It switches into a Page that Facebook's
+  profile switcher lists without a "Page" label, instead of skipping the
+  account as having no Page. A Page whose menu lists Marketplace is no
+  longer taken for the person, so a finished switch is no longer reported
+  as failed.
+- **Reels are confirmed more often.** A reel keeps being watched while
+  Facebook retries its upload, a stopped upload is retried once with
+  Facebook's own Try again (the same reel, never a new post), and a reel
+  marked "AI content" is recognised on the profile. An older reel stuck in
+  Facebook's upload queue is discarded before posting and is never taken
+  for this job's reel.
+- **Photos count as posted** once their "Posting..." bar has finished,
+  instead of waiting 3 minutes and ending as uncertain.
+- **Posts without a caption** now post on the phone instead of failing.
+- **The first comment runs in the post's own phone job**, so an account
+  finishes its whole task before the phone moves on. A comment whose send
+  was tapped is never sent twice.
+- **Phone jobs no longer take PC slots**, so PC browsers and phones work
+  through their own lines at the same time.
+- **An unplugged phone's jobs wait** (shown as "phone offline") instead of
+  failing.
+- **An unfinished proxy change holds only its own account**, not the whole
+  phone.
+- **The phone screen times out again** instead of staying on while plugged
+  in. A person watching the phone live still keeps it awake.
+- **Fewer stalls with many phones.** Each phone is read once after it
+  connects instead of every 20 seconds, phone jobs stream at 10 fps, and
+  Page Manager reads every account's Create Page state in one request.
+- A "New reel" screen that is still loading is waited for, and an ignored
+  Create reel tap is tried once more.
+- **Proxies:** Decodo ISP sources, filled by port range.
+- In the queue, shift-click selects the rows shown between the two clicks.
+- **Web access shows the app's version** under Settings → Updates, the same
+  as the desktop app, and warns when the page is from another version (for
+  example an old page still open after an update).
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.0
 
 - **The queue says what a due post is waiting for.** Instead of "Starting
