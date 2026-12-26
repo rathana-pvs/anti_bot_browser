@@ -1,3 +1,12 @@
+# Version 3.4.4
+
+- **Same app as 3.4.3, now built.** The 3.4.3 build stopped on a test that
+  assumed a PC with many CPU threads; the test is fixed and nothing else
+  changed. See 3.4.3 below for what is new.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.3
 
 - **Fix gallery on Pixels.** On a phone with many Android users, new photos,
