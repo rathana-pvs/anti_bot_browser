@@ -1,3 +1,18 @@
+# Version 3.4.2
+
+- **The queue page keeps updating while many phones post.** Phone and PC
+  jobs now run below the app's own priority, so the app still answers its
+  pages when every phone is busy. If a refresh does fail, the queue says
+  "Not updated since ..." instead of quietly showing an old list.
+- **No more jobs at once than the CPU can carry.** PC and phone jobs
+  together are capped at (CPU threads - 2) / 2, 7 on a 16-thread PC, so
+  every job's text reading keeps 2 threads and the app keeps 2 for itself.
+- **A running phone post is no longer marked uncertain** by a late lease
+  check; its confirmed result now lands as published.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.1
 
 - **Switch to Page is accurate.** It switches into a Page that Facebook's
