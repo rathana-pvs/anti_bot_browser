@@ -1,5 +1,9 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
+
+// The release this build belongs to, so web access can tell an old page from the running app.
+const appVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version as string;
 
 const backendTarget = process.env.MANAGER_DEV_BACKEND_URL || 'http://127.0.0.1:3001';
 const backendUrl = new URL(backendTarget);
@@ -12,6 +16,7 @@ const backendHeaders = process.env.MANAGER_API_TOKEN
 
 export default defineConfig({
   plugins: [react()],
+  define: { __APP_VERSION__: JSON.stringify(appVersion) },
   build: {
     target: 'esnext',
   },

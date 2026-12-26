@@ -3,7 +3,7 @@ import { Download, History, RefreshCw } from 'lucide-react';
 import { Input } from './ui/Input';
 import { isDesktopApp } from '../services/desktopEnvironment';
 import { AppUpdateInfo, AppUpdateProgress, checkAppUpdate, downloadAppUpdate,
-  getAppVersion, installAppUpdate, listenToAppUpdateProgress } from '../services/appUpdates';
+  getAppVersion, getRunningVersion, installAppUpdate, listenToAppUpdateProgress, PAGE_VERSION } from '../services/appUpdates';
 
 export function AppUpdates() {
   const [version, setVersion] = useState('');
@@ -16,6 +16,13 @@ export function AppUpdates() {
   const [error, setError] = useState('');
   const [progress, setProgress] = useState<AppUpdateProgress>({ downloaded: 0, total: null });
   const desktop = isDesktopApp();
+  useEffect(() => {
+    if (desktop) return;
+    // Web access has no Tauri side: the backend names the installed version.
+    let disposed = false;
+    getRunningVersion().then(v => { if (!disposed) setVersion(v); }).catch(e => { if (!disposed) setError(String(e)); });
+    return () => { disposed = true; };
+  }, [desktop]);
   useEffect(() => {
     if (!desktop) return;
     let disposed = false;
@@ -49,6 +56,9 @@ export function AppUpdates() {
       <p className="font-medium text-zinc-100">Installed app {version ? `v${version}` : ''}</p>
       <p className="mt-2 leading-5 text-zinc-400">App updates include the interface, backend, and automation. Your profiles, media, queues, and saved settings are preserved.</p>
     </div>
+    {!desktop && version && PAGE_VERSION && version !== PAGE_VERSION && <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 leading-5 text-amber-200">
+      This page is from version {PAGE_VERSION}, but the app runs version {version}. Reload the page; if it stays, run <span className="font-medium">Settings → Setup and repair → Install / update runtime</span> in the desktop app.
+    </p>}
     {!desktop ? <p>Open the desktop app to check for updates.</p> : <>
       <button type="button" disabled={busy !== null} onClick={() => void check()} className="flex items-center gap-2 rounded-lg border border-zinc-700 px-4 py-2 disabled:opacity-50">
         <RefreshCw className={`h-3.5 w-3.5 ${busy === 'checking' ? 'animate-spin' : ''}`} />
