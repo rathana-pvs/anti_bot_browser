@@ -142,7 +142,8 @@ class PhoneDevice:
             self.reader = await asyncio.to_thread(create_reader, requested_device="cpu", threads=threads)
             self.log(event="ocr", threads=threads)
         await asyncio.to_thread(self._wake_into_user)
-        self.session = await android_live.open_session(self.serial, self.client, max_fps=JOB_MAX_FPS)
+        self.session = await android_live.open_session(self.serial, self.client, max_fps=JOB_MAX_FPS,
+                                                     stay_awake=False)
         self.width, self.height = self.session.size["width"], self.session.size["height"]
         self._codec = av.CodecContext.create("h264", "r")
         self._tasks = [asyncio.create_task(self._pump()), asyncio.create_task(self.session.drain_device_messages())]

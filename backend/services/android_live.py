@@ -103,15 +103,32 @@ def parse_codec_meta(data: bytes) -> dict:
     return {"codec": "h264", "width": width, "height": height}
 
 
-def server_command(scid: int, max_fps: int = 30) -> list[str]:
-    return [
+def server_command(scid: int, max_fps: int = 30, stay_awake: bool = True) -> list[str]:
+    command = [
         f"CLASSPATH={DEVICE_JAR}", "app_process", "/", "com.genymobile.scrcpy.Server", SCRCPY_VERSION,
         f"scid={scid:08x}", "log_level=info", "tunnel_forward=true", "audio=false", "control=true",
         "video_codec=h264", f"max_size={MAX_SIZE}", "video_bit_rate=4000000", f"max_fps={int(max_fps)}",
         "clipboard_autosync=false", "cleanup=true", "power_on=true",
-        # A sleeping phone streams black. Android honours this only while plugged in; cleanup restores the setting.
-        "stay_awake=true",
     ]
+    # A sleeping phone streams black, so a person's view keeps it awake. Android honours this only while
+    # plugged in, and cleanup puts back the value it saw at start: a stream started before an earlier one
+    # had put its value back takes "always on" as the phone's own and leaves the screen on for good.
+    # A phone job wakes the screen itself (PhoneDevice.keep_awake), so it streams without this.
+    if stay_awake:
+        command.append("stay_awake=true")
+    return command
+
+
+STAY_ON_SETTING = "stay_on_while_plugged_in"
+
+
+def clear_stay_awake(client: AdbClient, serial: str) -> None:
+    """Turns off "stay awake while plugged in" left on by an earlier stream, so the screen times out again."""
+    try:
+        if client.setting(serial, "global", STAY_ON_SETTING) not in (None, "0"):
+            client.put_setting(serial, "global", STAY_ON_SETTING, "0")
+    except AdbError:
+        pass  # the job wakes the screen itself either way
 
 
 def _verify_bundled_server() -> None:
@@ -140,16 +157,19 @@ class LiveSession:
     device_name: str = ""
     size: dict | None = None
     max_fps: int = 30
+    stay_awake: bool = True
     _stderr: list[str] = field(default_factory=list)
 
     async def start(self) -> None:
         # Switching users does not restart the idle timer, so the phone can sleep just as the stream starts.
         await asyncio.to_thread(self.client.wake_screen, self.serial)
+        if not self.stay_awake:
+            await asyncio.to_thread(clear_stay_awake, self.client, self.serial)
         await asyncio.to_thread(_ensure_server_on_phone, self.client, self.serial)
         self.port = await asyncio.to_thread(self.client.forward, self.serial, f"localabstract:scrcpy_{self.scid:08x}")
         transport = await asyncio.to_thread(self.client.transport_args, self.serial)
         self.process = await asyncio.create_subprocess_exec(
-            self.client.binary, *transport, "shell", *server_command(self.scid, self.max_fps),
+            self.client.binary, *transport, "shell", *server_command(self.scid, self.max_fps, self.stay_awake),
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         asyncio.create_task(self._collect_output())
         try:
@@ -229,9 +249,11 @@ class LiveSession:
 _sessions: dict[str, LiveSession] = {}
 
 
-async def open_session(serial: str, client: AdbClient | None = None, max_fps: int = 30) -> LiveSession:
+async def open_session(serial: str, client: AdbClient | None = None, max_fps: int = 30,
+                       stay_awake: bool = True) -> LiveSession:
     """Start a live session, replacing any earlier one on the same phone. A person's view streams at
-    30 fps; a phone job asks for fewer frames (`max_fps`), as it only judges still screens."""
+    30 fps and keeps the screen awake; a phone job asks for fewer frames (`max_fps`), as it only judges
+    still screens, and wakes the screen itself (`stay_awake=False`)."""
     validate_serial(serial)
     serial = canonical_serial(serial)
     client = client or AdbClient()
@@ -240,7 +262,7 @@ async def open_session(serial: str, client: AdbClient | None = None, max_fps: in
     previous = _sessions.pop(serial, None)
     if previous:
         await previous.close()
-    session = LiveSession(serial, client, max_fps=max_fps)
+    session = LiveSession(serial, client, max_fps=max_fps, stay_awake=stay_awake)
     _sessions[serial] = session
     try:
         await session.start()

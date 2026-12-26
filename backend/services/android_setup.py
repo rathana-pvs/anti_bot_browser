@@ -229,6 +229,8 @@ def _phone_settings(ctx: _Context) -> None:
     wanted = ((ctx.user_id, "secure", "location_mode", "0"),
               # Short, to spare the screen; a job wakes it again if a long wait outlasts this.
               (ctx.user_id, "system", "screen_off_timeout", SCREEN_OFF_TIMEOUT_MS),
+              # Off, or the timeout above never applies while the phone charges.
+              (None, "global", "stay_on_while_plugged_in", "0"),
               (None, "global", "wifi_scan_always_enabled", "0"),
               (None, "global", "ble_scan_always_enabled", "0"))
     for user_id, namespace, key, value in wanted:

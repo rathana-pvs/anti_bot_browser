@@ -165,6 +165,36 @@ def test_stream_keeps_the_phone_awake():
     assert "stay_awake=true" in android_live.server_command(1)
 
 
+def test_job_stream_leaves_stay_awake_alone():
+    assert not any(arg.startswith("stay_awake") for arg in android_live.server_command(1, 5, stay_awake=False))
+
+
+class _StayOnPhone:
+    def __init__(self, value):
+        self.value, self.puts = value, []
+
+    def setting(self, _serial, namespace, key, user_id=None):
+        assert (namespace, key, user_id) == ("global", "stay_on_while_plugged_in", None)
+        return self.value
+
+    def put_setting(self, _serial, namespace, key, value, user_id=None):
+        self.puts.append((namespace, key, value))
+        self.value = value
+
+
+def test_leftover_stay_awake_is_turned_off():
+    phone = _StayOnPhone("7")
+    android_live.clear_stay_awake(phone, "serial")
+    assert phone.puts == [("global", "stay_on_while_plugged_in", "0")]
+
+
+def test_stay_awake_already_off_is_not_written():
+    for value in ("0", None):
+        phone = _StayOnPhone(value)
+        android_live.clear_stay_awake(phone, "serial")
+        assert phone.puts == []
+
+
 def test_viewer_hears_only_when_the_screen_changes(monkeypatch):
     # The last reading is an error the watcher does not catch, which ends its loop.
     readings = iter([True, False, False, AdbError("slow"), None, True, RuntimeError("done")])

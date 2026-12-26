@@ -267,6 +267,7 @@ def test_setup_runs_every_step_then_gets_facebook_ready(phone):
     assert (11, FACEBOOK, "android.permission.READ_MEDIA_IMAGES") in phone.granted
     assert (11, FACEBOOK, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED") in phone.granted
     assert phone.settings[(11, "system", "screen_off_timeout")] == "300000"
+    assert phone.settings[(None, "global", "stay_on_while_plugged_in")] == "0"
     assert phone.settings[(11, "secure", "user_setup_complete")] == "1"
     assert android_ownership.role_of(json.loads(phone.files[android_ownership.PHONE_FILE])) == "primary"
     assert phone.get_ready_runs == ["profile_020"]  # Facebook's first screens, in the background
