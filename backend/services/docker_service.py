@@ -446,6 +446,10 @@ def _claim_container_start_admission() -> dict:
         return {"allowed": True, "reason": "admission_granted"}
     return {"allowed": False, "reason": snapshot["runtime"]["admission_reason"]}
 
+# Niceness of automation workers: they still use every idle CPU but yield it to the backend.
+AUTOMATION_WORKER_NICE = 10
+
+
 def automation_worker_env() -> dict:
     scheduler_cfg = get_scheduler_config()
     # Phone jobs take no PC slot, so up to the CPU cap of jobs may each load an OCR model.
@@ -458,6 +462,9 @@ def automation_worker_env() -> dict:
     env["AUTOMATION_OCR_ENGINE"] = OCR_RUNTIME["engine"]
     env["AUTOMATION_OCR_THREADS"] = str(threads)
     env["AUTOMATION_OCR_DEVICE"] = OCR_RUNTIME["device"]
+    # Workers run below the backend's priority (automation/engine/process_priority.py): with many
+    # jobs at once their OCR took every CPU, and the backend could not answer the app's pages.
+    env["AUTOMATION_WORKER_NICE"] = str(AUTOMATION_WORKER_NICE)
     return env
 
 

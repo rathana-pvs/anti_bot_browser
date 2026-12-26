@@ -103,5 +103,5 @@ def test_backend_workers_receive_resolved_root(tmp_path, monkeypatch):
     from backend.services import docker_service
     monkeypatch.setenv('AUTOMAT_FB_ROOT', 'relative/runtime')
     monkeypatch.setattr(docker_service, 'ROOT_DIR', tmp_path)
-    monkeypatch.setattr(docker_service, 'get_scheduler_config', lambda: {'max_total_automation_tasks': 2})
+    monkeypatch.setattr(docker_service, 'get_scheduler_config', lambda: {'max_total_automation_tasks': 2, 'max_cpu_jobs': 2})
     assert docker_service.automation_worker_env()['AUTOMAT_FB_ROOT'] == str(tmp_path)

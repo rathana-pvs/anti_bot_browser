@@ -233,3 +233,9 @@ def test_cloud_credential_is_not_inherited_by_automation(monkeypatch):
     from backend.services.docker_service import automation_worker_env
     monkeypatch.setenv('WORKER_CREDENTIAL', 'private-cloud-secret')
     assert 'WORKER_CREDENTIAL' not in automation_worker_env()
+
+
+def test_automation_workers_are_asked_to_run_below_the_backend():
+    from backend.services.docker_service import AUTOMATION_WORKER_NICE, automation_worker_env
+    assert automation_worker_env()['AUTOMATION_WORKER_NICE'] == str(AUTOMATION_WORKER_NICE)
+    assert AUTOMATION_WORKER_NICE > 0

@@ -17,6 +17,11 @@ warnings.filterwarnings("ignore", message=".*torch.quantize_per_tensor.*")
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 sys.path.insert(1, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+# Below the backend's priority, before any import starts a thread (see process_priority).
+from engine.process_priority import lower_own_priority
+
+lower_own_priority()
+
 from tasks.facebook_warming import FacebookWarmingTask
 from tasks.facebook_post import FacebookPostTask
 from tasks.facebook_reel import FacebookReelTask

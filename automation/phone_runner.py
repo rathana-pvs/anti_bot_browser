@@ -28,6 +28,11 @@ AUTOMATION = Path(__file__).resolve().parent
 sys.path.insert(0, str(AUTOMATION))
 sys.path.insert(1, str(AUTOMATION.parent))  # backend.services: adb, scrcpy and the companion app
 
+# Below the backend's priority, before any import starts a thread (see process_priority).
+from engine.process_priority import lower_own_priority  # noqa: E402
+
+lower_own_priority()
+
 from engine.resource_signal import read_signal, read_yield  # noqa: E402
 from engine.runtime_paths import runtime_root  # noqa: E402
 from phone.device import PhoneDevice  # noqa: E402

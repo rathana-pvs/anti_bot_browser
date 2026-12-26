@@ -91,6 +91,10 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
   const { showConfirm, showPrompt, showToast } = useAppDialog();
   const [queueData, setQueueData] = useState<QueueDataResponse | null>(null);
   const [loaded, setLoaded] = useState(false);
+  // When the list last came back, and whether the newest try failed: a busy backend let the page show
+  // an old list for minutes with no sign that it was old.
+  const [refreshedAt, setRefreshedAt] = useState<number | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [typeFilter, setTypeFilter] = useState<QueueTypeFilter>('all');
   const [chosenBatch, setBatchFilter] = useState<string | null>(null);
   const batches = useMemo(() => [...(queueData?.batches || [])].sort((a, b) =>
@@ -129,8 +133,11 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
   const loadQueue = useCallback(async () => {
     try {
       setQueueData(await fetchQueue(finishedDays));
+      setRefreshedAt(Date.now());
+      setRefreshFailed(false);
     } catch (err) {
       console.error('Failed to load queue:', err);
+      setRefreshFailed(true);
     } finally {
       setLoaded(true);
     }
@@ -548,6 +555,11 @@ export const PostingQueuePanel: React.FC<PostingQueuePanelProps> = ({ active = t
         </span>}
         {filtersActive && <button type="button" className="text-xs text-blue-400 hover:text-blue-300" onClick={() => { setTypeFilter('all'); setBatchFilter(ALL_BATCHES); setSearch(''); setAccountFilter(null); setDateFilter('all'); }}>Clear filters</button>}
         <div className="ml-auto flex items-center gap-3">
+          {refreshFailed && refreshedAt !== null && <span className="inline-flex items-center gap-1 text-xs text-amber-300"
+            title="The app is busy and did not answer in time. The list refreshes again on its own.">
+            <AlertTriangle className="h-3.5 w-3.5" />
+            Not updated since {new Date(refreshedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          </span>}
           <span className="text-xs text-zinc-400">
             {remaining.length > 0
               ? <>{remaining.length} left{lastScheduled ? <> · last at {new Date(lastScheduled.scheduled_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</> : null}</>
