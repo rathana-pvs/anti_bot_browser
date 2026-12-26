@@ -1804,10 +1804,14 @@ def _recover_stale_queue_executions_locked(reason: str, container_statuses: dict
 def queue_attempt_still_active(execution: dict) -> bool:
     record = active_automation_tasks.get(execution.get("profile_id"))
     lease_id = (execution.get("scheduler_lease") or {}).get("lease_id")
+    # A phone job opens no browser container and its record holds no container owner token: the
+    # execution id and lease id fence it. Without this, a late heartbeat made every running phone
+    # post look dead, and recovery marked it uncertain while the phone was still posting.
     if (not record or not lease_id
             or record.get("queue_execution_id") != execution.get("execution_id")
             or (record.get("scheduler_lease") or {}).get("lease_id") != lease_id
-            or record.get("container_owner_token") != execution.get("container_owner_token")):
+            or (record.get("surface") != "phone"
+                and record.get("container_owner_token") != execution.get("container_owner_token"))):
         return False
     task = _queue_execution_tasks.get(execution.get("execution_id"))
     proc = record.get("process")
@@ -1907,12 +1911,17 @@ def replan_overdue_posts():
         print(f"[Queue Dispatcher] Could not re-plan overdue items: {error}")
 
 
+def _cpu_room(reservations: dict, config: dict) -> bool:
+    """Whether one more job (PC or phone) fits under the CPU cap in this dispatcher pass."""
+    return reservations.get("cpu_jobs", 0) < config.get("max_cpu_jobs", float("inf"))
+
+
 def _reserve_dispatch_slot(reservations: dict, kind: str, profile_id: str, config: dict, workload: str = 'post') -> bool:
     """Reserve capacity inside one dispatcher pass before async claims can run."""
     if profile_id in reservations["profiles"]:
         return False
     # Preparing and posting share one pool of job slots.
-    if reservations["total"] >= config["max_total_automation_tasks"]:
+    if reservations["total"] >= config["max_total_automation_tasks"] or not _cpu_room(reservations, config):
         return False
     key = "publishers" if kind == "publisher" else "preparers"
     work_key = 'live' if workload == 'live' else 'posts'
@@ -1921,6 +1930,7 @@ def _reserve_dispatch_slot(reservations: dict, kind: str, profile_id: str, confi
         return False
     reservations["profiles"].add(profile_id)
     reservations["total"] += 1
+    reservations["cpu_jobs"] = reservations.get("cpu_jobs", 0) + 1
     reservations[key] += 1
     if kind == 'publisher':
         reservations[work_key] = reservations.get(work_key, 0) + 1
@@ -1993,6 +2003,8 @@ async def dispatch_pending_queue():
             'live': initial_slots.get('live', 0),
             # Preparations started in this pass, before the queue shows them.
             'new_preparations': 0,
+            # PC and phone jobs together, against the CPU cap.
+            'cpu_jobs': initial_slots["total"] + initial_slots.get("phones", 0),
         }
 
         from backend.services import auto_warming
@@ -2087,12 +2099,14 @@ async def dispatch_pending_queue():
                     continue
                 phone_slot = "preparer" if standalone_warming else "publisher"
                 # A phone job takes none of this PC's slots: only its account being busy holds it back.
-                if pid in reservations["profiles"] or not can_acquire_scheduler_slot(
-                        current_q, active_in_memory_scheduler_leases(), phone_slot, pid, scheduler_cfg,
-                        device="phone")["allowed"]:
+                if (pid in reservations["profiles"] or not _cpu_room(reservations, scheduler_cfg)
+                        or not can_acquire_scheduler_slot(
+                            current_q, active_in_memory_scheduler_leases(), phone_slot, pid, scheduler_cfg,
+                            device="phone")["allowed"]):
                     continue
                 reservations["profiles"].add(pid)
                 reservations["phones"].add(serial)
+                reservations["cpu_jobs"] = reservations.get("cpu_jobs", 0) + 1
                 print(f"[Queue Dispatcher] Claiming phone slot for {exec_id} on profile {pid}...")
                 asyncio.create_task(_run_dispatched_queue_task(exec_id, phone_slot))
                 queue_stale = True
@@ -2130,6 +2144,7 @@ async def dispatch_pending_queue():
                 if not admission["allowed"]:
                     reservations["profiles"].discard(pid)
                     reservations["total"] -= 1
+                    reservations["cpu_jobs"] -= 1
                     reservations["publishers" if slot_kind == "publisher" else "preparers"] -= 1
                     if slot_kind == 'publisher':
                         reservations['live' if workload == 'live' else 'posts'] -= 1

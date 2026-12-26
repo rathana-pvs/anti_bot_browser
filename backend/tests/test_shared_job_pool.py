@@ -78,3 +78,22 @@ def test_a_claimed_phone_lease_says_it_is_a_phone():
     claim = claim_execution_lease({}, execution, "lease-1", "owner", config=config(1),
                                   additional_leases=[lease("A", "publisher")], now_ms=NOW, device="phone")
     assert claim["claimed"] and execution["scheduler_lease"]["device"] == "phone"
+
+
+def phone_lease(profile_id):
+    return {**lease(profile_id, "publisher"), "device": "phone"}
+
+
+def test_phone_jobs_count_toward_the_cpu_cap():
+    # Phones take no PC slot, but each runs OCR on this PC: 7 phones fill a cap of 7.
+    phones = [phone_lease(f"P{i}") for i in range(7)]
+    cfg = config(7, max_cpu_jobs=7)
+    assert can_acquire_scheduler_slot({}, phones, "publisher", "Q", cfg, NOW, device="phone")["reason"] == "cpu_capacity_reached"
+    assert can_acquire_scheduler_slot({}, phones, "publisher", "B", cfg, NOW)["reason"] == "cpu_capacity_reached"
+    assert can_acquire_scheduler_slot({}, phones[:6], "publisher", "Q", cfg, NOW, device="phone")["allowed"] is True
+
+
+def test_phones_still_take_no_pc_slot_under_the_cpu_cap():
+    cfg = config(1, max_cpu_jobs=7)
+    leases = [lease("A", "publisher"), phone_lease("P1")]
+    assert can_acquire_scheduler_slot({}, leases, "publisher", "P2", cfg, NOW, device="phone")["allowed"] is True

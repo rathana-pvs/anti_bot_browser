@@ -1,4 +1,4 @@
-from backend.services.resource_service import recommended_ocr_threads, recommended_resource_mode
+from backend.services.resource_service import cpu_job_cap, recommended_ocr_threads, recommended_resource_mode
 
 
 def test_24_gb_and_16_threads_recommends_medium():
@@ -26,3 +26,12 @@ def test_ocr_threads_share_the_cpu_between_parallel_jobs_from_2_to_4_each():
     assert [recommended_ocr_threads(20, jobs) for jobs in (1, 4, 6, 8, 10, 13)] == [4, 4, 3, 2, 2, 2]
     assert [recommended_ocr_threads(16, jobs) for jobs in (1, 4, 6, 8, 16)] == [4, 4, 2, 2, 2]
     assert recommended_ocr_threads(0, 0) == 2
+
+
+def test_cpu_job_cap_keeps_two_threads_free_and_two_ocr_threads_per_job():
+    assert cpu_job_cap(16) == 7
+    assert cpu_job_cap(12) == 5
+    assert cpu_job_cap(8) == 3
+    assert cpu_job_cap(4) == 1
+    assert cpu_job_cap(2) == 1  # never zero: the queue still runs one job at a time
+    assert recommended_ocr_threads(16, cpu_job_cap(16)) == 2

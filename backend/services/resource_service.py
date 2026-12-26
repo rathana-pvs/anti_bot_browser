@@ -43,6 +43,19 @@ def recommended_resource_mode(total_memory_gb: float, cpu_threads: int) -> str:
     cpu_rank = 0 if cpu_threads < 12 else (1 if cpu_threads < 16 else 2)
     return RANK_MODE[min(memory_rank, cpu_rank)]
 
+# CPU threads kept free for the manager, video decoding and adb, whatever the job limit says.
+RESERVED_CPU_THREADS = 2
+# Each job's OCR model gets at least this many threads (`recommended_ocr_threads`).
+MIN_OCR_THREADS_PER_JOB = 2
+
+
+def cpu_job_cap(cpu_threads: int) -> int:
+    """How many jobs (PC and phone together) may run at once: every job keeps its minimum OCR
+    threads and the reserved threads stay free, so a busy queue cannot starve the manager."""
+    threads = max(1, int(cpu_threads) if cpu_threads else 1)
+    return max(1, (threads - RESERVED_CPU_THREADS) // MIN_OCR_THREADS_PER_JOB)
+
+
 def recommended_ocr_threads(cpu_threads: int, max_active_tasks: int) -> int:
     threads = max(1, int(cpu_threads) if cpu_threads else 1)
     tasks = max(1, int(max_active_tasks) if max_active_tasks else 1)

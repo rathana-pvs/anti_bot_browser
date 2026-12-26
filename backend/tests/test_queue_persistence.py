@@ -262,3 +262,14 @@ def test_queue_list_limits_finished_history_but_keeps_jobs_that_need_the_user(tm
     active_only = queue_router.queue_snapshot(finished_days=0)
     assert "recent_posted" not in {item["execution_id"] for item in active_only["executions"]}
     assert queue_router.get_execution_details("old_posted")["stage_history"] == [{"stage": "published"}]
+
+
+def test_dispatch_reservations_count_phone_jobs_against_the_cpu_cap():
+    # 6 phones are already working: one PC job fits under a cap of 7, a second does not.
+    config = {"max_publishers": 4, "max_preparers": 4, "max_total_automation_tasks": 4, "max_cpu_jobs": 7}
+    reservations = {"profiles": set(), "publishers": 0, "preparers": 0, "total": 0, "cpu_jobs": 6}
+
+    assert automation_service._reserve_dispatch_slot(reservations, "publisher", "p1", config)
+    assert reservations["cpu_jobs"] == 7
+    assert not automation_service._reserve_dispatch_slot(reservations, "preparer", "p2", config)
+    assert not automation_service._cpu_room(reservations, config)

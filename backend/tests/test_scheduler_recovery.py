@@ -114,3 +114,37 @@ def test_ownership_loss_terminates_worker_before_recovery_can_release_attempt(at
     record['process'].returncode = -15
     svc.recover_stale_queue_executions()
     assert persisted()['status'] == 'failed_before_publish'
+
+
+def phone_worker(execution, **changes):
+    # As android_jobs builds it: no container owner token, no process until the runner starts.
+    return dict(
+        profile_id=execution['profile_id'], queue_execution_id=execution['execution_id'],
+        scheduler_lease=deepcopy(execution['scheduler_lease']), status='running',
+        current_stage='publish_clicked', result=None, process=None, lifecycle_active=True,
+        last_activity_at=datetime.now(timezone.utc).isoformat(), surface='phone', **changes,
+    )
+
+
+def test_late_heartbeat_does_not_mark_a_running_phone_post_uncertain(attempt):
+    # The phone runner is still posting: its result must still be able to land as published.
+    svc.active_automation_tasks['profile-13'] = phone_worker(attempt)
+    svc.recover_stale_queue_executions('dispatcher_stale_lease')
+    assert persisted() == attempt
+    assert queue_service.persist_queue_execution_stage('exec-13', 'publish_clicked', lease_id='lease-13')
+
+
+@pytest.mark.parametrize('field', ['queue_execution_id', 'scheduler_lease'])
+def test_another_phone_attempt_cannot_protect_an_expired_lease(attempt, field):
+    record = phone_worker(attempt)
+    record[field] = {'lease_id': 'another'} if field == 'scheduler_lease' else 'another'
+    svc.active_automation_tasks['profile-13'] = record
+    svc.recover_stale_queue_executions()
+    assert persisted()['scheduler_lease'] is None
+
+
+def test_finished_phone_runner_is_still_recovered(attempt):
+    svc.active_automation_tasks['profile-13'] = phone_worker(attempt, ended_at='now') | {'status': 'completed',
+                                                                                         'lifecycle_active': False}
+    svc.recover_stale_queue_executions()
+    assert persisted()['scheduler_lease'] is None

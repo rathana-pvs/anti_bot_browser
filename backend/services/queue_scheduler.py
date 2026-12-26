@@ -186,6 +186,9 @@ def can_acquire_scheduler_slot(
     snapshot = scheduler_snapshot(queue, additional_leases, config, now_ms)
     if any(l.get("profile_id") == profile_id for l in snapshot["leases"]):
         return {"allowed": False, "reason": "profile_busy", "snapshot": snapshot}
+    # Every job, on a phone or a PC browser, runs its OCR on this PC's CPU: together they stay within the cap.
+    if len(snapshot["leases"]) >= config.get("max_cpu_jobs", float("inf")):
+        return {"allowed": False, "reason": "cpu_capacity_reached", "snapshot": snapshot}
     if device == "phone":
         return {"allowed": True, "reason": "slot_available", "snapshot": snapshot}
     # Preparation and posting draw from the same job slots.

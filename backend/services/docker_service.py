@@ -19,6 +19,7 @@ from backend.config import (
 )
 from backend.services.resource_service import (
     settings_manager,
+    cpu_job_cap,
     recommended_ocr_threads,
     resource_admission_decision,
 )
@@ -349,13 +350,16 @@ def get_scheduler_config() -> dict:
         else:
             limits.update(max_post_publishers=decision.max_publishers,
                           max_live_publishers=decision.max_publishers)
+    # PC and phone jobs together never pass the CPU cap; no PC limit may exceed it either.
+    cpu_cap = cpu_job_cap(CPU_THREADS)
     return {
-        "max_publishers": limits["max_publishers"],
-        "max_post_publishers": limits.get('max_post_publishers', limits['max_publishers']),
-        "max_live_publishers": limits.get('max_live_publishers', limits['max_publishers']),
-        "max_preparers": limits["max_preparers"],
-        "max_total_automation_tasks": limits["max_total_automation_tasks"],
+        "max_publishers": min(cpu_cap, limits["max_publishers"]),
+        "max_post_publishers": min(cpu_cap, limits.get('max_post_publishers', limits['max_publishers'])),
+        "max_live_publishers": min(cpu_cap, limits.get('max_live_publishers', limits['max_publishers'])),
+        "max_preparers": min(cpu_cap, limits["max_preparers"]),
+        "max_total_automation_tasks": min(cpu_cap, limits["max_total_automation_tasks"]),
         "max_active_profile_containers": limits["max_active_profile_containers"],
+        "max_cpu_jobs": cpu_cap,
         "lease_ttl_ms": 60000,
         "heartbeat_interval_ms": 15000,
     }
@@ -399,7 +403,7 @@ def resource_mode_snapshot() -> dict:
         "recommended_mode": 'auto',
         "limits": {
             **scheduler_cfg,
-            "ocr_threads_per_worker": recommended_ocr_threads(CPU_THREADS, scheduler_cfg["max_total_automation_tasks"]),
+            "ocr_threads_per_worker": recommended_ocr_threads(CPU_THREADS, scheduler_cfg["max_cpu_jobs"]),
         },
         "hardware": {
             "total_memory_gb": round(TOTAL_MEMORY_GB, 1),
@@ -444,7 +448,8 @@ def _claim_container_start_admission() -> dict:
 
 def automation_worker_env() -> dict:
     scheduler_cfg = get_scheduler_config()
-    threads = recommended_ocr_threads(CPU_THREADS, scheduler_cfg["max_total_automation_tasks"])
+    # Phone jobs take no PC slot, so up to the CPU cap of jobs may each load an OCR model.
+    threads = recommended_ocr_threads(CPU_THREADS, scheduler_cfg["max_cpu_jobs"])
     env = os.environ.copy()
     # Cloud service credentials are not needed by browser automation subprocesses.
     env.pop("WORKER_CREDENTIAL", None)
