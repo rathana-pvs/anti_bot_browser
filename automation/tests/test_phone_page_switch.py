@@ -147,6 +147,32 @@ def test_a_person_without_a_friends_row_still_opens_the_switcher(monkeypatch):
     assert switcher.switcher_arrow(PAGE_MENU) is None
 
 
+# Supusepa Matung's menu, December 2026: the tab bar above a "Menu" title pushes the top card down, the name
+# below where the band used to end (340), with a Page icon badged "3" and the ∨ beside it. Five runs stopped
+# with "no profile switcher in the menu".
+TAB_BAR_MENU = [Line("3:19", (60.0, 53.0)), Line("9+", (301.0, 142.0)), Line("Menu", (134.0, 283.0)),
+                Line("Q", (997.0, 283.0)), Line("Supusepa Matung", (377.0, 474.0)), Line("3", (840.0, 440.0)),
+                Line("V", (956.0, 474.0)), Line("Your shortcuts", (188.0, 622.0)), Line("MediaSp...", (120.0, 892.0)),
+                Line("Groups", (222.0, 1006.0)), Line("Memories", (246.0, 1163.0)), Line("Saved", (211.0, 1321.0)),
+                Line("Reels", (207.0, 1478.0)), Line("Marketplace", (266.0, 1636.0)), Line("See more", (538.0, 1789.0)),
+                Line("Help and support", (306.0, 1950.0))]
+
+
+def test_a_menu_under_the_tab_bar_names_the_person_and_finds_the_switcher(monkeypatch):
+    assert menu_acting_as(TAB_BAR_MENU) == "profile"
+    switcher = switcher_on(SwitchDevice([TAB_BAR_MENU]), monkeypatch)
+    switcher.note_menu_name(TAB_BAR_MENU)
+    assert switcher.menu_name == "Supusepa Matung"   # not "Your shortcuts" or a shortcut's label
+    assert switcher.switcher_arrow(TAB_BAR_MENU) == (956.0, 474.0)   # the ∨ OCR read, not the Page icon at 842
+
+
+def test_the_name_band_stops_at_your_shortcuts():
+    from phone.page_create import menu_profile_name
+    below = [Line("Menu", (134.0, 283.0)), Line("Your shortcuts", (188.0, 622.0)), Line("Groups", (222.0, 1006.0))]
+    assert menu_profile_name(below, 180, 340, 150, 782) == ""   # no name in the card: nothing below the heading
+    assert menu_profile_name(PAGE_MENU, 180, 340, 150, 782) == "Local Report"
+
+
 def test_a_page_verdict_is_read_again_and_a_late_person_row_wins(monkeypatch):
     """The menu first read while loading looks like a Page's; read once more, it shows the Friends row."""
     loading = [line for line in PERSON_MENU if line.text not in ("Create Facebook Page", "Friends (0 online)")]
@@ -290,6 +316,54 @@ def test_a_person_who_already_has_a_page_opens_the_switcher_from_the_name_row(mo
     assert switcher.menu_name == "Antionette Millie"   # not the Page icon's "NEWS" beside it
     assert dev.taps[0] == (842, 236.0)   # the ∨ on the name row
     assert dev.taps[1] == (341.0, 1517.0)   # JZX Gazette, not the logo or the dimmed menu
+
+
+# Munthe Tapilatu, December 2026: the tap on the Page's quick-switch icon switched straight into the Page and
+# Facebook showed this instead of the switcher. The run waited for profile rows and called it a failure.
+PAGE_INTRO_SCREEN = [Line("3:27", (85.0, 60.0)), Line("Skip", (1010.0, 182.0)),
+                     Line("Introducing Feed specifically for", (540.0, 1093.0)), Line("FirstLight Media", (540.0, 1162.0)),
+                     Line("Interact as your Page within a dedicated space", (540.0, 1240.0)),
+                     Line("that's separate from your profile.", (540.0, 1292.0)),
+                     Line("Back", (115.0, 2249.0)), Line("Next", (622.0, 2249.0))]
+FEED = [Line("facebook", (300.0, 160.0)), Line("What's on your mind?", (500.0, 300.0))]
+
+
+def test_a_menu_title_layout_without_a_read_arrow_aims_at_the_right_edge(monkeypatch):
+    unread = [line for line in TAB_BAR_MENU if line.text != "V"]   # OCR missed the ∨ (profile_396, second run)
+    switcher = switcher_on(SwitchDevice([unread]), monkeypatch)
+    assert switcher.switcher_arrow(unread) == (960, 474.0)   # not the Page icon's badge at 842
+    assert switcher.switcher_arrow(LIMANDAU_MENU) == (842, 234.0)   # no "Menu" title: as before
+
+
+def test_the_page_intro_names_its_page():
+    from phone.page_switch import page_intro
+    assert page_intro(PAGE_INTRO_SCREEN) == "FirstLight Media"
+    assert page_intro([Line("Introducing Feed specifically for DailyVox", (540.0, 1093.0))]) == "DailyVox"
+    assert page_intro([Line("Interact as your Page within a dedicated", (540.0, 1240.0))]) == ""
+    assert page_intro(FEED) is None
+    assert page_intro(TAB_BAR_MENU) is None
+
+
+def test_a_tap_that_lands_on_the_page_intro_is_a_switch_and_skips_it(monkeypatch):
+    dev = SwitchDevice([TAB_BAR_MENU, PAGE_INTRO_SCREEN, FEED])
+    switcher = switcher_on(dev, monkeypatch)
+    assert asyncio.run(switcher.switch_to_first_page()) == "FirstLight Media"
+    assert dev.taps == [(956.0, 474.0), (1010.0, 182.0)]   # the ∨, then Skip: no profile row guessed
+
+
+def test_the_page_intro_after_a_switcher_row_is_skipped(monkeypatch):
+    sheet = [Line("Switch profile", (540.0, 1300.0)), Line("Supusepa Matung", (300.0, 1450.0)),
+             Line("MediaSpot", (300.0, 1600.0)), Line("Page", (300.0, 1650.0)),
+             Line("Create new profile or Page", (300.0, 1800.0))]
+    dev = SwitchDevice([TAB_BAR_MENU, sheet, sheet, PAGE_INTRO_SCREEN, PAGE_INTRO_SCREEN, FEED])
+    switcher = switcher_on(dev, monkeypatch)
+
+    class Flows:
+        async def wait_for(self, *_args, **_kwargs):
+            return None
+    switcher.flows = Flows()
+    assert asyncio.run(switcher.switch_to_first_page()) == "MediaSpot"
+    assert dev.taps[-1] == (1010.0, 182.0)   # Skip on the intro
 
 
 def test_a_page_menu_has_no_switcher_arrow_to_guess(monkeypatch):

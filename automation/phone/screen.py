@@ -384,12 +384,55 @@ def location_prompt(lines: list[Line]) -> tuple[str, str, Point | None] | None:
     return "location prompt", "back", None
 
 
+# The screen Facebook shows after an account switches into a Page (Munthe Tapilatu, December 2026: "Introducing
+# Feed specifically for FirstLight Media", "Interact as your Page within a dedicated space…", Skip, Back, Next).
+# It can still be up when a later job opens Facebook (DailyVox, December 2026: the post failed on it).
+PAGE_INTRO = "Introducing Feed specifically for"
+PAGE_INTRO_HINT = "Interact as your Page"
+PAGE_INTRO_NAME_BELOW_PX = 120   # 1080-wide px: how far under the heading its second line (the Page) can sit
+
+
+def page_intro(lines: list[Line], below: float = PAGE_INTRO_NAME_BELOW_PX) -> str | None:
+    """The Page named by Facebook's "Introducing Feed specifically for <Page>" screen: "" when the screen
+    shows but OCR missed the name, None when it is not on screen."""
+    for line in lines:
+        if squash(PAGE_INTRO) not in squash(line.text):
+            continue
+        rest = re.split(r"specifically\s+for", line.text, maxsplit=1, flags=re.IGNORECASE)[-1].strip(" .:")
+        if rest and squash(rest) != squash(line.text):
+            return rest
+        under = sorted((other for other in lines if 0 < other.point[1] - line.point[1] <= below
+                        and squash(PAGE_INTRO_HINT) not in squash(other.text)), key=lambda other: other.point[1])
+        return under[0].text.strip() if under else ""
+    return "" if match(lines, PAGE_INTRO_HINT) else None
+
+
+# A Page profile's small "Reel" button beside "Live" under its tabs (The Daily Dispatch, December 2026), in place
+# of the "Create reel" button: OCR may read the button's icon as a character before the word.
+_CHIP = r"^(\S\s+)?{}$"
+CHIP_ROW_PX = 40   # 1080-wide px: how far apart the two buttons' centres can sit up and down
+
+
+def profile_reel_chip(lines: list[Line], row: float = CHIP_ROW_PX) -> Point | None:
+    """The profile's "Reel" button, told from the "Reels" tab by its "Live" neighbour on the same row."""
+    reel = re.compile(_CHIP.format("Reel"), re.IGNORECASE)
+    live = re.compile(_CHIP.format("Live"), re.IGNORECASE)
+    for line in lines:
+        if reel.match(line.text.strip()) and any(live.match(other.text.strip()) and abs(other.point[1] - line.point[1]) <= row
+                                                 for other in lines):
+            return line.point
+    return None
+
+
 def interruption(lines: list[Line]) -> tuple[str, str, Point | None] | None:
     """A known pop-up and how to close it: (kind, "tap" or "back", point). Permission prompts are
     answered the privacy-preserving way."""
     location = location_prompt(lines)
     if location:
         return location
+    if page_intro(lines) is not None:
+        skip = match(lines, "Skip", exact=True)
+        return ("page feed intro", "tap", skip) if skip else ("page feed intro", "back", None)
     for wanted in ("Don't allow", "Don’t allow"):
         point = match(lines, wanted)
         if point and (match(lines, "Allow Facebook") or match(lines, "notifications")):

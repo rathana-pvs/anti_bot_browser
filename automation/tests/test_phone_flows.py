@@ -2577,3 +2577,93 @@ def test_a_location_prompt_is_always_refused():
     assert interruption(on("Allow location access", "Allow", "Continue")) == ("location prompt", "back", None)
     # A post that only mentions a location is no prompt.
     assert interruption(on("If you'll be voting in a new location", "Change state")) is None
+
+
+class PostingScreenFixTests(unittest.TestCase):
+    """Four posting failures of December 2026's batch: each a Facebook screen the flow did not know."""
+
+    FEED = [("facebook", 100), ("What's on your mind?", 200)]
+
+    def test_a_feed_prompt_split_by_a_floating_button_still_counts_as_the_feed(self):
+        # profile_580: Facebook's round Home button over the box; OCR read "What's on your" and "d?".
+        device = FakeDevice([lines(("facebook", 100), ("What's on your", 200), ("d?", 200), ("Stories", 300))])
+        flows = Flows(device, lambda **e: None)
+        run(flows.discard_until_feed())
+        self.assertFalse([a for a in device.actions if a[0] in ("tap", "key", "swipe")])
+        self.assertIsNotNone(flows_module.feed_prompt(flows.feed_lines))
+
+    def test_the_reel_button_beside_live_is_found_and_the_reels_tab_is_not(self):
+        chip_row = lines(("All", 90), ("Reels", 90), ("Reel", 230), ("Live", 230))
+        self.assertEqual(screen.profile_reel_chip(chip_row), (100.0, 230.0))
+        self.assertEqual(screen.profile_reel_chip(lines(("D Reel", 230), ("Live", 232))), (100.0, 230.0))
+        self.assertIsNone(screen.profile_reel_chip(lines(("Reels", 90), ("Live", 90))))
+        self.assertIsNone(screen.profile_reel_chip(lines(("Reel", 230), ("Groups", 230))))
+        self.assertIsNone(screen.profile_reel_chip(lines(("Reel", 230), ("Live", 400))))
+
+    def test_create_reel_taps_the_profiles_reel_button_when_there_is_no_create_reel(self):
+        # The Daily Dispatch: the Page profile shows "Reel" and "Live" under its tabs, no "Create reel".
+        profile = lines(("The Daily Dispatch", 500), ("followers", 560), ("All", 650), ("Reels", 650),
+                        ("Reel", 760), ("Live", 760), ("Manage posts", 900))
+        device = FakeDevice([profile])
+        flows = Flows(device, lambda **e: None)
+        picked = []
+
+        async def tap_picture():
+            return None
+
+        async def pick(retap=None):
+            picked.append(retap)
+
+        with patch.object(flows, "_tap_profile_picture", tap_picture), patch.object(flows, "_pick_reel", pick):
+            run(flows._compose_from_create_reel())
+        self.assertEqual([a[1] for a in device.actions if a[0] == "tap"], [(100.0, 760.0)])
+        self.assertEqual(picked, [None])   # never tapped again by a plain "Reel" match, which takes the Reels tab
+        self.assertFalse(any(a[0] == "swipe" for a in device.actions))
+
+    def processing_device(self, ready_at):
+        """The picker, the editor, then Facebook's "Processing" over the editor until `ready_at` s, then the
+        "New reel" composer with its caption field."""
+        processing = [*toolbar("Next"), Line("Processing", (130.0, 615.0))]
+        composer = [Line("New reel", (296.0, 100.0)), Line("Add a caption...", (100.0, 574.0)), *toolbar("Share now")]
+
+        class Processing(FakeDevice):
+            async def read(self):
+                self.t += 0.3
+                if self.screens:
+                    return self.screens.pop(0)
+                return composer if self.t >= ready_at else processing
+
+        device = Processing([lines(("Gallery", 280)), toolbar("Next")])
+        device.images = [toolbar_image()]
+        return device
+
+    def test_processing_after_next_is_waited_out_without_tapping_next_again(self):
+        # profile_402: "Processing" stayed up past the 10 s wait; Next was tapped twice more and the job failed.
+        device = self.processing_device(ready_at=150)
+        run(Flows(device, lambda **e: None)._pick_reel())
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)   # the gallery cell, then Next once
+        self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
+
+    def test_processing_that_never_ends_fails_without_posting(self):
+        device = self.processing_device(ready_at=10_000)
+        with self.assertRaisesRegex(StepFailed, "still processing"):
+            run(Flows(device, lambda **e: None)._pick_reel())
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)
+        self.assertTrue(any(a[0] == "snapshot" and a[1].startswith("fail_reel_processing") for a in device.actions))
+
+    INTRO = [Line("4:43", (60.0, 30.0)), Line("Skip", (540.0, 97.0)),
+             Line("Introducing Feed specifically for", (288.0, 583.0)), Line("DailyVox", (288.0, 620.0)),
+             Line("Interact as your Page within a dedicated", (288.0, 661.0)), Line("Back", (61.0, 1199.0)),
+             Line("Next", (331.0, 1199.0))]
+
+    def test_the_page_intro_is_a_known_pop_up_closed_with_skip(self):
+        self.assertEqual(screen.interruption(self.INTRO), ("page feed intro", "tap", (540.0, 97.0)))
+        no_skip = [line for line in self.INTRO if line.text != "Skip"]
+        self.assertEqual(screen.interruption(no_skip), ("page feed intro", "back", None))
+        self.assertEqual(screen.page_intro(self.INTRO), "DailyVox")
+
+    def test_posting_skips_the_page_intro_on_the_way_to_the_feed(self):
+        # DailyVox (profile_500): the intro was still up when the post opened Facebook, and the job failed on it.
+        device = FakeDevice([self.INTRO, lines(*self.FEED)])
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual([a for a in device.actions if a[0] in ("tap", "key")], [("tap", (540.0, 97.0))])

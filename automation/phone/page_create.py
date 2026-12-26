@@ -179,7 +179,15 @@ def pages_screen_as_page(lines: list[Line]) -> bool:
 def menu_name_line(lines: list[Line], top: float, bottom: float, left: float, right: float) -> Line | None:
     """The line naming the profile in use in the menu's top card, or None when no line there reads as a name.
     The leftmost: the name starts right after the picture, and the card can show a Page's round icon to its
-    right whose logo OCR reads as words ("NEWS"), a little higher than the name (December 2026)."""
+    right whose logo OCR reads as words ("NEWS"), a little higher than the name (December 2026).
+
+    The band reaches down to the "Your shortcuts" heading below the card when that is lower than `bottom`:
+    the layout with the tab bar above a "Menu" title puts the card lower (Supusepa Matung, December 2026:
+    name at 474 px of 1080, below the 340 the band used to end at, so no name and no ∨ were found)."""
+    shortcuts = next((line.point[1] for line in lines if line.text.strip().lower() == "your shortcuts"
+                      and line.point[1] > top), None)
+    if shortcuts is not None:
+        bottom = max(bottom, shortcuts)
     row = sorted((line for line in lines if top < line.point[1] < bottom and left < line.point[0] < right
                   and len(re.findall(r"[^\W\d_]", line.text)) >= 2 and not match([line], CREATE_IN_MENU)),
                  key=lambda line: (line.point[0], line.point[1]))

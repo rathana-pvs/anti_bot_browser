@@ -41,6 +41,9 @@ def _should_paste(text: str) -> bool:
     return random.random() < 0.20
 
 FEED_PROMPT = "What's on your mind?"
+# The prompt's start alone: a floating button over the box can split OCR's read in two (profile_580, December
+# 2026: "What's on your" and "d?" under Facebook's round Home button, so the feed was never recognised).
+FEED_PROMPT_START = "What's on your"
 # A Page's composer once a photo is picked; it shows POST right there, with no Next.
 PHOTO_PROMPT = "Say something about this photo"
 # The same composer for a video that is not 9:16: it would post as a plain video, not a reel, so
@@ -52,11 +55,24 @@ COMMENT_WAITS = (30, 25, 25)
 REEL_COMMENT_WAITS = (30, 60, 120, 120)
 # A "New reel" composer can spin for a while before its caption field draws (a long or large video).
 REEL_COMPOSER_LOAD_S = 60
+# How long Facebook's "Processing" dialog after the reel editor's Next may stay up. Slow phones took over two
+# minutes (profile_402, December 2026); Next is never tapped again meanwhile.
+REEL_PROCESSING_S = 240
 
 
 def _reel_composer_shown(lines: list[Line]) -> bool:
     """A reel composer with its empty caption field: the step after the editor, or in place of it."""
     return any(match(lines, prompt) for prompt in REEL_CAPTION_PROMPTS)
+
+
+def feed_prompt(lines: list[Line]) -> Point | None:
+    """The feed's "What's on your mind?" box, also when OCR read only its start."""
+    return match(lines, FEED_PROMPT) or match(lines, FEED_PROMPT_START)
+
+
+def _reel_processing(lines: list[Line]) -> bool:
+    """Facebook's "Processing" dialog over the reel editor, after its Next."""
+    return bool(match(lines, "Processing", whole=True))
 
 
 def _reel_composer_loading(lines: list[Line]) -> bool:
@@ -640,7 +656,7 @@ class Flows:
                 await dev.settle(timeout=2.0)
                 continue
             if screen.feed_bar(lines) and not match(lines, "New post"):
-                if match(lines, FEED_PROMPT):
+                if feed_prompt(lines):
                     self.feed_lines = lines
                     return
                 home = None
@@ -681,7 +697,7 @@ class Flows:
             await dev.key(KEY_BACK)
             await dev.sleep(0.8)
         lines = await dev.read()  # the last pass may have just reached the top
-        if screen.feed_bar(lines) and match(lines, FEED_PROMPT):
+        if screen.feed_bar(lines) and feed_prompt(lines):
             self.feed_lines = lines
             return
         self.check_account(lines)
@@ -845,7 +861,7 @@ class Flows:
         dev = self.device
         await self._tap_profile_picture()
         _, _, lines = await self.wait_for("profile", ["Create reel", "followers", "All", "Posts"], timeout=15)
-        button = match(lines, "Create reel")
+        button = self._create_reel_button(lines)
         # The profile reopens where it was last scrolled to, so it is scrolled up to its header first. A new
         # Page's "Finish setting up your Page" card can push the button below the screen, so from the header
         # (its followers line) it is looked for further down.
@@ -855,19 +871,31 @@ class Flows:
             await self.scroll(dev.pt(540, 700), dev.pt(540, 1900))
             await dev.settle(timeout=2.0)
             lines = await dev.read()
-            button = match(lines, "Create reel")
+            button = self._create_reel_button(lines)
         for _ in range(PROFILE_TAB_SCROLLS):
             if button:
                 break
             self.log(event="route", step="create reel", action="scroll down")
             await self.scroll(dev.pt(540, 1700), dev.pt(540, 1150))
             await dev.settle(timeout=2.0)
-            button = match(await dev.read(), "Create reel")
+            lines = await dev.read()
+            button = self._create_reel_button(lines)
         if not button:
             dev.snapshot(f"fail_create_reel_{int(time.time())}")
             raise StepFailed("create reel: the button was not found on the profile")
         await dev.tap(button)
-        await self._pick_reel(retap="Create reel")
+        # The small "Reel" button is not tapped again: a plain "Reel" match would take the "Reels" tab.
+        await self._pick_reel(retap="Create reel" if match(lines, "Create reel") else None)
+
+    def _create_reel_button(self, lines: list[Line]) -> Point | None:
+        """The profile's "Create reel" button, or the small "Reel" button beside "Live" some Pages show instead."""
+        button = match(lines, "Create reel")
+        if button:
+            return button
+        chip = screen.profile_reel_chip(lines, self.device.pt(0, screen.CHIP_ROW_PX)[1])
+        if chip:
+            self.log(event="route", step="create reel", button="Reel beside Live")
+        return chip
 
     async def _pick_reel(self, retap: str | None = None) -> None:
         """From the reel picker: the newest video, then Next, to the composer. Facebook may skip the editor
@@ -926,6 +954,9 @@ class Flows:
                 after = await dev.read()
                 if _reel_composer_shown(after):
                     return  # it opened just as the wait ran out
+                if _reel_processing(after):
+                    await self._wait_processing()
+                    return
                 if _reel_composer_loading(after):
                     await self._wait_loading_composer()
                     return
@@ -996,6 +1027,25 @@ class Flows:
             await dev.sleep(0.6)
         dev.snapshot(f"fail_reel_editor_{int(time.time())}")
         raise StepFailed(f"reel editor: no step-forward button appeared; screen shows {texts(lines)}")
+
+    async def _wait_processing(self) -> None:
+        """Facebook's "Processing" dialog after the editor's Next: waited out, then the caption field. Nothing is
+        tapped meanwhile, as a second Next does nothing useful and the composer comes on its own."""
+        dev = self.device
+        self.log(event="reel editor", state="processing", action="wait")
+        deadline = dev.now() + REEL_PROCESSING_S
+        while dev.now() < deadline:
+            await dev.sleep(2)
+            lines = await dev.read()
+            if _reel_composer_shown(lines):
+                return
+            if not _reel_processing(lines):
+                break
+        else:
+            dev.snapshot(f"fail_reel_processing_{int(time.time())}")
+            raise StepFailed(f"reel editor: Facebook was still processing the video after {REEL_PROCESSING_S} s; "
+                             "nothing was posted")
+        await self.wait_for("composer with media", REEL_CAPTION_PROMPTS, timeout=REEL_COMPOSER_LOAD_S)
 
     async def _wait_loading_composer(self) -> list[Line]:
         """The "New reel" composer is up but still loading: its caption field is waited for. Nothing is tapped,

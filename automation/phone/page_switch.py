@@ -26,7 +26,8 @@ from phone.device import KEY_BACK, KEY_HOME, PhoneError
 from phone.flows import AccountBlocked, Flows, StepFailed
 from phone.page_create import (CREATE_IN_MENU, MENU_NAME_LEFT_PX, MENU_NAME_ROW_PX, SEE_ALL_PROFILES, SWITCH_OFFER,
                                SWITCHED, SWITCHER_ARROW_X, PageCreator, menu_closed, menu_name_line, same_name)
-from phone.screen import Line, feed_bar, match, page_header, personal_header, same_screen, squash, texts
+from phone.screen import (PAGE_INTRO, Line, feed_bar, match, page_header, page_intro, personal_header, same_screen, squash,
+                          texts)
 
 # Rows of the profile switcher that are never a Page to switch into.
 NOT_A_PROFILE = [
@@ -71,6 +72,22 @@ PAGE_ONLY_KEYS = {squash("Business Dashboard")}
 PROFILE_READS = 2
 SHEET_READS = 8   # reads of the profile switcher while it loads (about 20 s)
 SWITCH_WAIT_S = 40
+# The ∨ that opens the profile switcher, as OCR reads it on the name's row. The layout with the tab bar above a
+# "Menu" title (December 2026) has it near the right edge, and SWITCHER_ARROW_X is then the Page's round
+# quick-switch icon instead, which switches straight into the Page.
+ARROW_TEXTS = {"v", "∨", "⌄", "˅", "﹀"}
+ARROW_ROW_PX = 60   # 1080-wide px: how far above or below the name's centre the ∨ can sit
+# 1080-wide px: the ∨ in the layout with a "Menu" title above the top card, where OCR can miss it (Supusepa
+# Matung, December 2026: ∨ at 956-967 on every phone seen; a tap at SWITCHER_ARROW_X hit the Page icon's badge).
+MENU_TITLE_ARROW_X = 960
+INTRO_SKIPS = 3
+
+
+def arrow_on_row(lines: list[Line], y: float, left: float, tolerance: float) -> Line | None:
+    """The rightmost ∨ OCR read on the row at height `y`, right of `left`; None when it read none."""
+    arrows = [line for line in lines if line.text.strip().lower() in ARROW_TEXTS
+              and abs(line.point[1] - y) <= tolerance and line.point[0] > left]
+    return max(arrows, key=lambda line: line.point[0]) if arrows else None
 
 
 def menu_leftover(line: Line, menu: list[Line], tolerance: float = MENU_LEFTOVER_PX) -> bool:
@@ -161,6 +178,7 @@ class PageSwitcher(PageCreator):
 
     person_name = ""                            # the person's name, from the check's menu
     open_menu_lines: list[Line] | None = None   # the check's menu, left open for the switcher
+    intro_page: str | None = None               # the Page a tap switched straight into ("" unnamed), if any
 
     def __init__(self, flows: Flows):  # noqa: D107 - the parent's checks are for a Page name and category
         self.flows, self.dev, self.log = flows, flows.device, flows.log
@@ -170,18 +188,43 @@ class PageSwitcher(PageCreator):
         self.menu_name = ""
         self.person_name = ""
         self.open_menu_lines = None
+        self.intro_page = None
 
     def switcher_arrow(self, lines: list[Line]) -> tuple[float, float] | None:
         """The ∨ beside the person's name. Create Page looks for it only in a menu with a Friends row; here
         any menu `menu_acting_as` calls the person's will do (Limandau Tanamal, December 2026: no Friends row,
         Marketplace instead, and the run stopped with the ∨ on screen)."""
-        arrow = super().switcher_arrow(lines)
-        if arrow is not None or menu_acting_as(lines) != "profile":
-            return arrow
         dev = self.dev
-        name = menu_name_line(lines, dev.pt(0, MENU_NAME_ROW_PX[0])[1], dev.pt(0, MENU_NAME_ROW_PX[1])[1],
-                              dev.pt(MENU_NAME_LEFT_PX, 0)[0], dev.pt(SWITCHER_ARROW_X - 60, 0)[0])
-        return None if name is None else (dev.pt(SWITCHER_ARROW_X, 0)[0], name.point[1])
+        arrow = super().switcher_arrow(lines)
+        if arrow is None and menu_acting_as(lines) == "profile":
+            name = menu_name_line(lines, dev.pt(0, MENU_NAME_ROW_PX[0])[1], dev.pt(0, MENU_NAME_ROW_PX[1])[1],
+                                  dev.pt(MENU_NAME_LEFT_PX, 0)[0], dev.pt(SWITCHER_ARROW_X - 60, 0)[0])
+            arrow = None if name is None else (dev.pt(SWITCHER_ARROW_X, 0)[0], name.point[1])
+        if arrow is None:
+            return None
+        # Aim at the ∨ itself when OCR read it on that row: at SWITCHER_ARROW_X some layouts show the Page's
+        # quick-switch icon, not the ∨.
+        seen = arrow_on_row(lines, arrow[1], dev.pt(MENU_NAME_LEFT_PX, 0)[0], dev.pt(0, ARROW_ROW_PX)[1])
+        if seen is not None:
+            return seen.point
+        if any(line.text.strip() == "Menu" and line.point[1] < arrow[1] for line in lines):
+            return dev.pt(MENU_TITLE_ARROW_X, 0)[0], arrow[1]
+        return arrow
+
+    async def skip_intro(self, lines: list[Line]) -> None:
+        """Past Facebook's Feed intro for the Page just switched into: Skip, else Back, until it is gone."""
+        dev = self.dev
+        for _ in range(INTRO_SKIPS):
+            if page_intro(lines) is None:
+                return
+            skip = match(lines, "Skip", exact=True)
+            self.log(event="page_switch", step="page intro", tap="Skip" if skip else "Back")
+            if skip:
+                await dev.tap(skip)
+            else:
+                await dev.key(KEY_BACK)
+            await dev.settle(quiet=1.0, timeout=3.0)
+            lines = await dev.read()
 
     async def close_menu(self) -> None:
         """Back to the feed from the open ☰ menu: one Back, then a read that the feed shows. The full way back
@@ -287,6 +330,15 @@ class PageSwitcher(PageCreator):
         for attempt in range(1, SHEET_READS + 1):
             await dev.settle(quiet=1.0, timeout=4.0 if attempt == 1 else 2.0)
             lines = await dev.read()
+            intro = page_intro(lines)
+            if intro is not None:
+                # The tap switched straight into the Page (its quick-switch icon), not opened the switcher.
+                self.log(event="page_switch", step="switcher", note="the tap switched into the Page: its Feed intro shows",
+                         page=intro or None)
+                dev.snapshot("page_switch_page_intro")
+                self.intro_page = intro
+                await self.skip_intro(lines)
+                return None
             if same_screen(menu, lines, tolerance=dev.pt(0, MENU_LEFTOVER_PX)[1]):
                 continue
             changed = True
@@ -320,7 +372,10 @@ class PageSwitcher(PageCreator):
     async def switch_to_first_page(self) -> str | None:
         """Taps the first row the switcher tags as a Page. Returns its name, or None when it tags none."""
         flows, dev = self.flows, self.dev
+        self.intro_page = None
         opened = await self.open_switcher()
+        if self.intro_page is not None:
+            return self.intro_page or "the Page"
         if opened is None:
             dev.snapshot(f"page_switch_no_page_{int(time.time())}")
             return None
@@ -347,11 +402,12 @@ class PageSwitcher(PageCreator):
             self.log(event="page_switch", step="confirm", tap=offer)
             await dev.tap(match(offer_lines, offer, exact=True))
         try:
-            await flows.wait_for("switching", SWITCHED + ["What's on your mind?", "facebook"], timeout=SWITCH_WAIT_S,
-                                 evidence=False)
+            await flows.wait_for("switching", SWITCHED + ["What's on your mind?", "facebook", PAGE_INTRO],
+                                 timeout=SWITCH_WAIT_S, evidence=False)
         except StepFailed:
             pass
         await dev.settle(quiet=1.0, timeout=5.0)
+        await self.skip_intro(await dev.read())
         return row.text.strip()
 
     async def leave(self) -> None:
