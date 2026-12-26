@@ -1,3 +1,22 @@
+# Version 3.4.3
+
+- **Fix gallery on Pixels.** On a phone with many Android users, new photos,
+  videos and screenshots could fail for the newest users. Phone Manager →
+  Pixel boot images now shows whether the gallery fix is in place and offers
+  **Fix gallery**: through su when the phone has it, otherwise by rooting with
+  the matching image pair, changing the one setting and flashing the original
+  back. The phone ends unrooted and keeps its data and accounts.
+- **Fewer phone posts fail on unfamiliar Facebook screens.** Posting now
+  copes with a feed box half-hidden by a floating button, a Page's small
+  "Reel" button in place of "Create reel", and a long "Processing" step after
+  the reel editor. Switch to Page handles the "Introducing Feed" screen and
+  the menu layout with a "Menu" title.
+- **The main window no longer floods a slow backend with reloads** while the
+  live update stream is unavailable.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.2
 
 - **The queue page keeps updating while many phones post.** Phone and PC
