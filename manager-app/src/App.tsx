@@ -62,6 +62,7 @@ import { AccountTab, clearableFailures, phoneOf, useQueueExecutions } from './co
 import { fetchSetupStatus, isDesktopApp, SetupSnapshot } from './services/setup';
 import { useAppDialog } from './components/ui/AppDialogProvider';
 import { setVisibleInterval } from './services/visibleInterval';
+import { createRefreshGate } from './services/refreshGate';
 import { MiniStatus } from './components/mini/MiniStatus';
 import { useStatusPanel } from './components/mini/useStatusPanel';
 import { liveTargetOf, useLiveWindows } from './components/live/liveWindows';
@@ -218,22 +219,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (setupStatus !== null || !backendReady) return;
-    let loading = false;
-    let lastRefresh = 0;
-    let deferred = false;
-    const refresh = async () => {
-      if (!isModalOpenRef.current && !loading) {
-        loading = true;
-        deferred = false;
-        try { await loadData(); } finally { loading = false; lastRefresh = Date.now(); }
-      } else {
-        deferred = true;
-      }
-    };
-    const stream = watchDatabase(['accounts'], ['accounts', 'proxies', 'devices'], refresh);
-    const stopPolling = setVisibleInterval(() => {
-      if (deferred || !stream.live() || Date.now() - lastRefresh >= 15000) void refresh();
-    }, 3000);
+    // Without a live stream (accounts not in the database yet) this falls back to a
+    // reload every 15 s, never every tick: each reload costs the backend seconds.
+    const gate = createRefreshGate(loadData, () => isModalOpenRef.current);
+    const stream = watchDatabase(['accounts'], ['accounts', 'proxies', 'devices'], gate.changed);
+    const stopPolling = setVisibleInterval(() => { void gate.tick(); }, 3000);
     return () => { stream.close(); stopPolling(); };
   }, [setupStatus, backendReady]);
 
