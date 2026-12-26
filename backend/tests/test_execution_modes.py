@@ -193,6 +193,8 @@ def test_settings_endpoint_recomputes_limits_and_rejects_partial_invalid_update(
     monkeypatch.setattr(adaptive_runtime.host_pressure, 'sample', lambda **_: sample())
     monkeypatch.setattr(adaptive_runtime, '_running_leases', lambda: [])
     monkeypatch.setattr(docker_service, 'count_running_profile_containers', lambda: 0)
+    # The limits are capped by CPU threads: pinned, so a small CI runner gets the same limits as this PC.
+    monkeypatch.setattr(docker_service, 'CPU_THREADS', 16)
     monkeypatch.setattr(settings, 'shared_ocr_worker_snapshot', lambda: {'status': 'ready'})
     for mode in ('auto', 'extreme', 'custom'):
         result = settings.update_resource_mode({'mode': mode, 'max_parallel': 6, 'max_posts': 3, 'max_live': 2})
