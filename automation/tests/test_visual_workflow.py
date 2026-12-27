@@ -1463,43 +1463,75 @@ class ReelEntryFlowTests(unittest.TestCase):
 
     def test_all_templates_share_one_composer_budget(self):
         for template in ("t1", "t2", "t3"):
-            for typed, budget in ((False, 120.0), (True, 160.0)):
+            for typed in (False, True):
                 with self.subTest(template=template, typed=typed):
                     task = self.make_task()
                     task.reel_template_id = template
                     task._reel_caption_typed = typed
                     task._video_composer_started_at = 1000.0
                     with patch("tasks.facebook_reel.time.monotonic", return_value=1115.0):
-                        self.assertEqual(task._remaining_video_composer_wait(), budget - 115.0)
-                    with patch("tasks.facebook_reel.time.monotonic", return_value=1161.0):
+                        self.assertEqual(task._remaining_video_composer_wait(), 5.0)
+                    with patch("tasks.facebook_reel.time.monotonic", return_value=1121.0):
                         self.assertEqual(task._remaining_video_composer_wait(), 0.0)
 
-    def test_caption_entry_does_not_reset_or_pause_shared_clock(self):
+    def test_caption_entry_and_review_pause_shared_clock(self):
+        # profile_031: a 107 s paced caption used up the whole 120 s budget.
+        for method in ("type", "paste"):
+            with self.subTest(method=method):
+                task = self.make_task()
+                task.log = Mock()
+                task.caption = "Caption while the video processes"
+                task.human = Mock()
+                task.paste_text = Mock()
+                task._video_composer_started_at = 1000.0
+                task.composer_entry.plans = {("caption", task.caption): Mock(method=method)}
+                task._wait_for_target = Mock(return_value=("ready", (290, 310), task.client.screenshot()))
+                clock = iter([1030.0, 1137.0])
+                with patch("tasks.facebook_reel.time.monotonic", side_effect=lambda: next(clock, 1137.0)):
+                    status, _ = task._enter_reel_caption(15.0)
+                self.assertEqual(status, "entered")
+                self.assertEqual(task._video_composer_started_at, 1107.0)
+                with patch("tasks.facebook_reel.time.monotonic", return_value=1137.0):
+                    self.assertEqual(task._remaining_video_composer_wait(), 90.0)
+
+    def test_failed_caption_entry_still_resumes_shared_clock(self):
         task = self.make_task()
         task.log = Mock()
-        task.caption = "Caption while the video processes"
-        task.human = Mock()
-        task.paste_text = Mock()
+        task.caption = "Caption"
         task._video_composer_started_at = 1000.0
-        task.composer_entry.plans = {("caption", task.caption): Mock(method="type")}
         task._wait_for_target = Mock(return_value=("ready", (290, 310), task.client.screenshot()))
-        with patch("tasks.facebook_reel.time.monotonic", return_value=1110.0):
-            status, _ = task._enter_reel_caption(15.0)
-            self.assertEqual(status, "entered")
-            self.assertEqual(task._video_composer_started_at, 1000.0)
-            self.assertEqual(task._remaining_video_composer_wait(), 50.0)
+        task._enter_and_review_reel_caption = Mock(side_effect=RuntimeError("boom"))
+        clock = iter([1030.0, 1050.0])
+        with patch("tasks.facebook_reel.time.monotonic", side_effect=lambda: next(clock)):
+            with self.assertRaises(RuntimeError):
+                task._enter_reel_caption(15.0)
+        self.assertEqual(task._video_composer_started_at, 1020.0)
 
-    def test_expired_shared_budget_stops_final_post_detection(self):
+    def test_expired_shared_budget_still_takes_one_look_for_ready_post(self):
         task = self.make_task()
         task.log = Mock()
         task._video_composer_started_at = 1000.0
         task._screen = None
-        task._wait_for_target = Mock()
+        task._direct_next_share_flow = False
+        task._wait_for_target = Mock(return_value=("ready", (376, 981), None))
+        task._fail = Mock(return_value=False)
+        with patch("tasks.facebook_reel.time.monotonic", return_value=1161.0):
+            self.assertIsNone(task._step_wait_publish_ready())
+        self.assertEqual(task._wait_for_target.call_args.kwargs["timeout"], task.FINAL_POST_MIN_CHECK)
+        self.assertEqual(task._publish_button, (376, 981))
+        task._fail.assert_not_called()
+
+    def test_expired_shared_budget_without_post_is_composer_timeout(self):
+        task = self.make_task()
+        task.log = Mock()
+        task._video_composer_started_at = 1000.0
+        task._screen = None
+        task._wait_for_target = Mock(return_value=("timeout", None, None))
         task._fail = Mock(return_value=False)
         with patch("tasks.facebook_reel.time.monotonic", return_value=1161.0):
             self.assertFalse(task._step_wait_publish_ready())
-        task._wait_for_target.assert_not_called()
         self.assertEqual(task._fail.call_args.args[0], "reel_composer_timeout")
+        self.assertFalse(hasattr(task, "_publish_button"))
 
     def test_final_post_timeout_still_stops_without_publishing(self):
         task = self.make_task()
@@ -1513,7 +1545,7 @@ class ReelEntryFlowTests(unittest.TestCase):
 
     def test_final_post_uses_only_remaining_shared_time(self):
         for template in ("t1", "t2", "t3"):
-            for typed, expected in ((True, 50.0), (False, 10.0)):
+            for typed, expected in ((True, 10.0), (False, 10.0)):
                 with self.subTest(template=template, typed=typed):
                     task = self.make_task()
                     task.log = Mock()

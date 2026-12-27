@@ -35,7 +35,9 @@ from .base_task import BaseTask
 
 class FacebookReelTask(BaseTask):
     VIDEO_COMPOSER_WAIT_TIMEOUT = 120.0
-    TYPED_CAPTION_WAIT_EXTRA = 40.0
+    # A composer that is already ready gets one look for Post even when the
+    # Facebook-side budget ran out during the last transition.
+    FINAL_POST_MIN_CHECK = 5.0
     POST_CLICK_VERIFICATION_TIMEOUT = 90.0
     POST_CONFIRMATION_POPUP_TIMEOUT = 30.0
     PROFILE_POST_LOADING_TIMEOUT = 15.0
@@ -285,14 +287,9 @@ class FacebookReelTask(BaseTask):
         self.capture_evidence(code, screen, error_code=code, message=message)
         return self.set_outcome("failed_after_publish", code, message=message)
 
-    def _video_composer_wait_budget(self) -> float:
-        return self.VIDEO_COMPOSER_WAIT_TIMEOUT + (
-            self.TYPED_CAPTION_WAIT_EXTRA if getattr(self, '_reel_caption_typed', False) else 0.0
-        )
-
     def _remaining_video_composer_wait(self, requested: float | None = None) -> float:
-        """Return time left in the shared upload, caption and Post budget."""
-        budget = self._video_composer_wait_budget()
+        """Return Facebook-side time left for upload processing and Post readiness."""
+        budget = self.VIDEO_COMPOSER_WAIT_TIMEOUT
         started_at = getattr(self, "_video_composer_started_at", None)
         if started_at is None:
             return budget if requested is None else requested
@@ -303,7 +300,7 @@ class FacebookReelTask(BaseTask):
         return remaining if requested is None else min(requested, remaining)
 
     def _video_composer_timeout(self, screen=None) -> bool:
-        limit = self._video_composer_wait_budget()
+        limit = self.VIDEO_COMPOSER_WAIT_TIMEOUT
         return self._fail(
             "reel_composer_timeout",
             f"The video upload composer did not become ready within {limit:g} seconds; stopping this profile so the next profile can run.",
@@ -1315,6 +1312,16 @@ class FacebookReelTask(BaseTask):
         # replaced by caption text. Final-composer recognition uses this to
         # distinguish the direct layout from older Next/Edit flows.
         self._reel_description_target = tuple(description)
+        # Paced entry and review are our own work, not Facebook readiness:
+        # they have their own deadline and must not consume the composer clock.
+        paused_at = time.monotonic()
+        try:
+            return self._enter_and_review_reel_caption(description)
+        finally:
+            if getattr(self, "_video_composer_started_at", None) is not None:
+                self._video_composer_started_at += time.monotonic() - paused_at
+
+    def _enter_and_review_reel_caption(self, description) -> tuple[str, object | None]:
         entry = self.composer_entry.enter(
             self.caption, description,
             empty_confirmed=lambda: self._find_reel_description_target(False, require_placeholder=True) is not None,
@@ -1998,8 +2005,8 @@ class FacebookReelTask(BaseTask):
         if not self.attach_file_gtk(container_path, chooser_window=chooser_window):
             return self._fail("file_chooser_failed", "The Reel file chooser could not be completed safely.")
 
-        # One shared clock includes caption entry/review and final Post readiness.
-        # Typing adds 40 seconds to the total; it never resets the clock.
+        # One shared clock measures Facebook-side readiness (processing, layout
+        # transitions, final Post). Caption entry and review pause it.
         self._video_composer_started_at = time.monotonic()
         self._reel_caption_entered = False
         self._reel_caption_typed = False
@@ -2173,13 +2180,11 @@ class FacebookReelTask(BaseTask):
 
     def _step_wait_publish_ready(self):
         self._requires_review = False
-        publish_timeout = self._remaining_video_composer_wait()
+        publish_timeout = max(self._remaining_video_composer_wait(), self.FINAL_POST_MIN_CHECK)
         self.log(
             "INFO",
             f"Waiting up to {publish_timeout:g} seconds for enabled Post / Publish action (remaining shared composer time).",
         )
-        if publish_timeout <= 0:
-            return self._video_composer_timeout(self._screen)
         publish_status, publish_button, self._screen = self._wait_for_target(
             self._find_stable_reel_publish_action,
             timeout=publish_timeout,
