@@ -1,3 +1,13 @@
+# Version 3.4.6
+
+- **Pause batch works while jobs are running.** Pausing a busy batch could
+  silently undo itself a moment later, because a running job saved an older
+  copy of the queue over it, so new posts kept starting. A pause, an edit or
+  a retry now stays put. Includes everything in 3.4.5.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.5
 
 - **Phone queues no longer stall between posts.** With many phones connected,
