@@ -53,8 +53,17 @@ class PhoneProxyUnavailable(RuntimeError):
     """No eligible pool proxy has room for the new phone account."""
 
 
+_shared_client: AdbClient | None = None
+
+
 def _client() -> AdbClient:
-    return AdbClient()
+    """One client for the whole backend, so its phone list is shared. A new client per call listed every
+    phone (one adb call each) before its first command: with many phones connected, the queue's checks
+    took minutes and phones sat idle with posts waiting."""
+    global _shared_client
+    if _shared_client is None:
+        _shared_client = AdbClient()
+    return _shared_client
 
 
 def load_store() -> dict[str, Any]:
@@ -987,30 +996,81 @@ def adb_root_active(serial: str, client: AdbClient | None = None) -> bool:
         return False
 
 
-_ROOT_CACHE_S = 10.0
+# After a job's claim finds ADB running as root, the queue leaves that phone alone this long, then lets the
+# next claim ask again. Root only comes on through Phone Manager (which holds the phone's reservation the
+# whole time) or by hand with the queue stopped, so nothing asks the phone about root except a claim.
+_ROOT_CACHE_S = 60.0
 _root_cache: dict[str, tuple[float, bool]] = {}
 
 
-def phone_rooted(serial: str | None) -> bool:
-    """`adb_root_active`, remembered for a few seconds, for the scheduler and the queue's wait reasons,
-    which ask about every waiting item. Reserving the phone (`hold_for_job`) always asks the phone."""
-    serial = canonical_serial(serial or "")
-    if not serial:
-        return False
-    now = time.monotonic()
-    cached = _root_cache.get(serial)
-    if cached and now - cached[0] < _ROOT_CACHE_S:
-        return cached[1]
-    try:
-        rooted = adb_root_active(serial)
-    except Exception:  # no ADB here at all: nothing to wait for
-        rooted = False
-    _root_cache[serial] = (now, rooted)
+def _check_root(serial: str, client: AdbClient | None = None) -> bool:
+    """Asks the phone (one `id`) and remembers the answer for `phone_rooted`."""
+    rooted = adb_root_active(serial, client)
+    _root_cache[canonical_serial(serial)] = (time.monotonic(), rooted)
     return rooted
 
 
-OFFLINE_MESSAGE = "The phone is not connected; the job waits until it is back"
+def phone_rooted(serial: str | None) -> bool:
+    """Whether the last real root check (a job's claim, a switch) found ADB running as root, within the
+    last minute. Never asks the phone: the scheduler and the queue's wait reasons call this for every
+    waiting item. `hold_for_job` and `ensure_not_rooted` always ask, so the rule itself never relies on it."""
+    serial = canonical_serial(serial or "")
+    if not serial:
+        return False
+    cached = _root_cache.get(serial)
+    return bool(cached and cached[1] and time.monotonic() - cached[0] < _ROOT_CACHE_S)
+
+
+OFFLINE_MESSAGE = ("The phone is not connected; the job waits for it, and is skipped if the phone is still away "
+                   "when the rest of the batch is done")
+_OFFLINE_CACHE_S = 10.0
 _offline_cache: dict[str, tuple[float, bool]] = {}
+# When each phone was first seen disconnected (monotonic); a phone seen connected leaves it.
+_offline_since: dict[str, float] = {}
+# One `adb devices` answers the connection check for every phone, shared for a few seconds.
+_LISTING_CACHE_S = 5.0
+_listing: tuple[float, list] | None = None
+_listing_lock = threading.Lock()
+
+
+def _note_connection(serial: str, offline: bool, now: float | None = None) -> None:
+    if offline:
+        _offline_since.setdefault(serial, time.monotonic() if now is None else now)
+    else:
+        _offline_since.pop(serial, None)
+
+
+def _list_phones(client) -> list:
+    """Every phone ADB lists, by its hardware serial, from one `adb devices -l`. Only a wireless name
+    this PC doesn't know yet needs the full listing, which asks each phone for its serial."""
+    known = load_store()["devices"]
+    raw_devices = getattr(client, "raw_devices", None)
+    if raw_devices is None:
+        return client.devices()
+    listed = []
+    for device in raw_devices():
+        endpoint = device["serial"]
+        identity = canonical_serial(endpoint, devices=known)
+        if identity == endpoint and endpoint not in known:
+            identity = wifi_endpoint_serial(endpoint) or endpoint
+            if device["state"] == "device" and identity == endpoint and device.get("connection") == "wifi":
+                return client.devices()
+        listed.append({**device, "serial": identity})
+    return listed
+
+
+def _recent_devices() -> list:
+    global _listing
+    with _listing_lock:  # callers at the same moment wait for one listing and share it
+        if _listing is not None and time.monotonic() - _listing[0] < _LISTING_CACHE_S:
+            return _listing[1]
+        devices = _list_phones(_client())
+        now = time.monotonic()
+        _listing = (now, devices)
+        ready = {device["serial"] for device in devices if device["state"] == "device"}
+        for serial in load_store()["devices"]:
+            _note_connection(serial, serial not in ready, now)
+        return devices
 
 
 def phone_connected_now(serial: str, client: AdbClient | None = None) -> bool | None:
@@ -1018,7 +1078,7 @@ def phone_connected_now(serial: str, client: AdbClient | None = None) -> bool | 
     known = load_store()["devices"]  # read once, not once per listed phone
     serial = canonical_serial(serial, devices=known)
     try:
-        devices = (client or _client()).devices()
+        devices = client.devices() if client else _recent_devices()
     except Exception:  # no ADB here, or a client that can't list phones: nothing to wait for
         return None
     return any(canonical_serial(device["serial"], devices=known) == serial and device["state"] == "device"
@@ -1026,23 +1086,35 @@ def phone_connected_now(serial: str, client: AdbClient | None = None) -> bool | 
 
 
 def phone_offline(serial: str | None) -> bool:
-    """The phone is unplugged or not authorised (ADB answers, but not for it), remembered for a few seconds
-    like `phone_rooted`. Its queued jobs wait instead of failing on the first adb call."""
+    """The phone is unplugged or not authorised (ADB answers, but not for it), remembered for a few seconds.
+    Its queued jobs wait instead of failing on the first adb call. ADB itself not answering is not offline."""
     serial = canonical_serial(serial or "")
     if not serial:
         return False
     now = time.monotonic()
     cached = _offline_cache.get(serial)
-    if cached and now - cached[0] < _ROOT_CACHE_S:
+    if cached and now - cached[0] < _OFFLINE_CACHE_S:
         return cached[1]
-    offline = phone_connected_now(serial) is False
+    connected = phone_connected_now(serial)
+    offline = connected is False
+    if connected is not None:
+        _note_connection(serial, offline, now)
     _offline_cache[serial] = (now, offline)
     return offline
 
 
+def offline_for_s(serial: str | None) -> float:
+    """How long the phone has been seen disconnected without a break; 0 when it is connected or unknown."""
+    serial = canonical_serial(serial or "")
+    if not serial or not phone_offline(serial):
+        return 0.0
+    since = _offline_since.get(serial)
+    return max(0.0, time.monotonic() - since) if since is not None else 0.0
+
+
 def ensure_not_rooted(serial: str, client: AdbClient | None = None) -> None:
     """The rule: no Android user is used while ADB runs as root."""
-    if adb_root_active(serial, client):
+    if _check_root(serial, client):
         raise PhoneRooted(ROOT_MESSAGE)
 
 
@@ -1056,11 +1128,15 @@ def hold_for_job(serial: str, holder: str, profile_id: str | None = None) -> boo
     its users by hand, ADB runs as root, or the phone is not connected, so the job waits instead of
     failing part-way."""
     serial = canonical_serial(serial)
-    if phone_connected_now(serial) is False:
+    connected = phone_connected_now(serial)
+    if connected is False:
         _offline_cache[serial] = (time.monotonic(), True)
+        _note_connection(serial, True)
         return False
     _offline_cache.pop(serial, None)
-    if adb_root_active(serial):
+    if connected:
+        _note_connection(serial, False)
+    if _check_root(serial):  # the one root check a queued job gets, always asked
         return False
     with _store_lock:
         if _switching(serial):

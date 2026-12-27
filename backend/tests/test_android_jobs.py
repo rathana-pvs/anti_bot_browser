@@ -382,6 +382,10 @@ def test_a_phone_that_could_not_open_fails_the_visit_without_running(world, monk
     assert android_devices.job_on(RUNTIME["device_serial"]) is None
 
 
+# Taken at import, before the autouse fixture swaps in its stand-in.
+REAL_PHONE_CONNECTED_NOW = android_devices.phone_connected_now
+
+
 def test_auto_visits_only_use_a_set_up_idle_connected_primary_phone(monkeypatch):
     serial = RUNTIME["device_serial"]
     config = {"runtime": RUNTIME, "android_setup": {"state": "done"}}
@@ -393,6 +397,7 @@ def test_auto_visits_only_use_a_set_up_idle_connected_primary_phone(monkeypatch)
         def devices(self):
             return self.connected
     monkeypatch.setattr(android_devices, "_client", Client)
+    monkeypatch.setattr(android_devices, "phone_connected_now", REAL_PHONE_CONNECTED_NOW)
     monkeypatch.setattr(android_devices, "load_store", lambda: store)
     monkeypatch.setattr(android_jobs.android_live, "_sessions", {})
     assert android_jobs.can_take_auto_visit(config)
@@ -407,6 +412,7 @@ def test_auto_visits_only_use_a_set_up_idle_connected_primary_phone(monkeypatch)
     assert not android_jobs.can_take_auto_visit(config)
     store["devices"][serial]["role"] = "primary"
     Client.connected = [{"serial": serial, "state": "offline"}]
+    monkeypatch.setattr(android_devices, "_listing", None)  # the shared phone list is read again
     assert not android_jobs.can_take_auto_visit(config)
 
 

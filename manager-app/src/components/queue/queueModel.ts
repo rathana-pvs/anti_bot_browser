@@ -51,6 +51,7 @@ const formatClock = (seconds = 0) => `${Math.floor(seconds / 60)}:${String(Math.
 /** One plain-language line that explains the row without opening it. */
 export function describe(item: QueueExecutionItem): string {
   if (item.status === 'skipped_auth_required') return item.error || 'Facebook requires login or verification before this account can post.';
+  if (item.status === 'skipped_phone_offline') return 'Skipped · the phone was not connected when the rest of the batch finished.';
   if (item.status === 'failed_after_publish') return 'Post was clicked but not found afterwards. Check before retrying.';
   if (UNCERTAIN_STATUSES.has(item.status)) return item.post_type === 'live'
     ? 'Broadcast outcome unknown. Confirm it ended.'
@@ -145,7 +146,7 @@ export function waitText(item: QueueExecutionItem): string | null {
     case 'prepared': return 'Warm-up done · waiting for a publishing slot';
     case 'paused': return 'Batch paused · starts after you resume it';
     case 'phone_rooted': return 'Waiting · ADB on the phone runs as root; turn off Rooted debugging';
-    case 'phone_offline': return 'Waiting · the phone is not connected; plug it in or reconnect ADB';
+    case 'phone_offline': return 'Waiting · the phone is not connected; if it is still away when the rest of the batch is done, this job is skipped';
     default: return null;
   }
 }

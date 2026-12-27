@@ -55,6 +55,9 @@ def phones_not_rooted(monkeypatch):
     # unless the test says so.
     monkeypatch.setattr(android_devices, "phone_connected_now", lambda serial, client=None: None)
     monkeypatch.setattr(android_devices, "_offline_cache", {})
+    monkeypatch.setattr(android_devices, "_listing", None)
+    monkeypatch.setattr(android_devices, "_offline_since", {})
+    monkeypatch.setattr(android_devices, "_shared_client", None)
 
 
 @pytest.fixture(autouse=True)

@@ -7,7 +7,7 @@ export interface StageView { stage: AccountStage; reason: string; health?: Accou
 const HISTORY_KIND: Record<string, string> = { warming: 'Warm-up', reel: 'Reel', photo: 'Photo', video: 'Feed video', text: 'Text post', live: 'Live' };
 const HISTORY_STATUS: Record<string, string> = {
   skipped_auth_required: 'Facebook asked to log in', skipped_personal_profile: 'Personal profile was showing',
-  skipped_session_unverified: 'Session not verified', failed_before_publish: 'Failed before posting', failed: 'Failed',
+  skipped_session_unverified: 'Session not verified', skipped_phone_offline: 'Phone was not connected', failed_before_publish: 'Failed before posting', failed: 'Failed',
   uncertain: 'Not confirmed', needs_review: 'Needs review', failed_after_publish: 'Clicked but not found', published: 'Posted', completed: 'Finished',
 };
 

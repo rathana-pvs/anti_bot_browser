@@ -22,7 +22,6 @@ from pathlib import Path
 from automation.warming_options import normalize_warming_options
 from backend.config import AUTOMATION_PYTHON, AUTOMATION_RUNNER, PROFILES_DIR, ROOT_DIR, SHARED_MEDIA_DIR
 from backend.services import account_hold, android_devices, android_live, android_network
-from backend.services.adb_client import AdbError
 from backend.services.android_devices import ANDROID_RUNTIME, read_profile_runtime
 from backend.services.queue_safety import PHONE_CHECKPOINT_ERROR as PHONE_BLOCKED_ERROR, apply_warming_result
 from backend.services.queue_scheduler import release_execution_lease
@@ -111,11 +110,8 @@ def can_take_auto_visit(config: dict) -> bool:
         return False
     if (android_devices.load_store()["devices"].get(serial) or {}).get("role") == "secondary":
         return False
-    try:
-        return any(android_devices.canonical_serial(device["serial"]) == serial and device["state"] == "device"
-                   for device in android_devices._client().devices())
-    except AdbError:
-        return False
+    # The shared phone list, not a listing of its own that asks every phone for its serial.
+    return android_devices.phone_connected_now(serial) is True
 
 
 def media_path(post: dict) -> Path | None:

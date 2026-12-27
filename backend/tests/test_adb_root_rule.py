@@ -11,6 +11,9 @@ from backend.services import android_devices
 from backend.services.adb_client import AdbError
 from backend.tests.test_phone_manager_capture import USB, FakePhone, no_progress
 
+# Taken at import, before the autouse fixture swaps in its stand-in.
+_real_phone_connected_now = android_devices.phone_connected_now
+
 REAL_ROOT_CHECK = android_devices.adb_root_active  # conftest turns it off for every other test
 
 
@@ -95,6 +98,7 @@ def test_a_capture_on_an_already_rooted_phone_does_not_start_users_afterwards(tm
 def test_posts_and_warming_wait_in_the_queue_while_the_phone_is_rooted(phone, monkeypatch):
     from backend.services import android_jobs, queue_eta
     config = {"runtime": {"kind": "android_user", "device_serial": USB, "android_user_id": 10}}
+    assert not android_devices.hold_for_job(USB, "post:e1")  # the claim asks the phone and finds root
     assert queue_eta._phone_rooted(config) is True
     assert queue_eta._phone_rooted({"runtime": {}}) is False  # a PC account never waits for root
     assert android_jobs._wait_message(USB).startswith("ADB on the phone runs as root")
@@ -103,13 +107,19 @@ def test_posts_and_warming_wait_in_the_queue_while_the_phone_is_rooted(phone, mo
     assert android_jobs.can_take_auto_visit(config) is False
 
 
-def test_the_root_state_is_remembered_for_a_few_seconds(phone, monkeypatch):
-    assert android_devices.phone_rooted(USB) is True
+def test_only_a_claim_asks_about_root_and_the_queue_remembers_its_answer(phone, monkeypatch):
+    asked = []
+    real_shell = phone.shell
+    phone.shell = lambda serial, *command, timeout=None: asked.append(command) or real_shell(serial, *command)
+    assert android_devices.phone_rooted(USB) is False and asked == []  # waiting items never ask the phone
+    assert not android_devices.hold_for_job(USB, "post:e1")
+    assert asked == [("id",)]
     phone.root = False
-    assert android_devices.phone_rooted(USB) is True  # remembered
+    assert android_devices.phone_rooted(USB) is True and asked == [("id",)]  # remembered, not asked again
     clock = android_devices.time.monotonic() + android_devices._ROOT_CACHE_S + 1
     monkeypatch.setattr(android_devices.time, "monotonic", lambda: clock)
-    assert android_devices.phone_rooted(USB) is False
+    assert android_devices.phone_rooted(USB) is False  # the next claim may ask again
+    assert android_devices.hold_for_job(USB, "post:e1")
 
 
 def test_an_unplugged_phone_is_not_reserved_and_its_job_waits(monkeypatch):
@@ -127,3 +137,20 @@ def test_a_connected_phone_is_reserved(monkeypatch):
     monkeypatch.setattr(android_devices, "phone_connected_now", lambda serial, client=None: True)
     assert android_devices.hold_for_job("1A211FDF6002DN", "post:x", "profile_1") is True
     assert android_devices.phone_offline("1A211FDF6002DN") is False
+
+
+def test_one_phone_list_answers_the_connection_check_for_every_phone(monkeypatch):
+    listed = []
+
+    class Phones:
+        def devices(self):
+            listed.append(1)
+            return [{"serial": "PHONEA1", "state": "device"}, {"serial": "PHONEB2", "state": "offline"}]
+    monkeypatch.setattr(android_devices, "phone_connected_now", _real_phone_connected_now)
+    monkeypatch.setattr(android_devices, "_client", lambda: Phones())
+    monkeypatch.setattr(android_devices, "canonical_serial", lambda serial, devices=None: serial)
+    monkeypatch.setattr(android_devices, "load_store", lambda: {"devices": {}})
+    assert android_devices.phone_offline("PHONEA1") is False
+    assert android_devices.phone_offline("PHONEB2") is True
+    assert android_devices.phone_offline("PHONEC3") is True
+    assert len(listed) == 1

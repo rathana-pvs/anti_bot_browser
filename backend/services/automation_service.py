@@ -81,7 +81,7 @@ from backend.services import container_lifecycle as lifecycle
 from backend.services import network_recovery
 from backend.services.publication_recovery import apply_published_result, recover_completed_publication
 from backend.services.android_devices import ensure_not_android
-from backend.services import android_devices, android_jobs
+from backend.services import android_devices, android_jobs, phone_offline_skip
 
 # Brain CLI wrapper
 def run_brain_cli(args: list[str]) -> dict:
@@ -1983,6 +1983,12 @@ async def dispatch_pending_queue():
         await asyncio.to_thread(replan_overdue_posts)
         scheduler_cfg = get_scheduler_config()
         queue_snapshot = await asyncio.to_thread(load_recent_queue)
+        try:
+            # Jobs left only on a phone that stayed disconnected end with their batch (phone_offline_skip).
+            if await asyncio.to_thread(phone_offline_skip.skip_jobs_on_disconnected_phones, queue_snapshot):
+                queue_snapshot = await asyncio.to_thread(load_recent_queue)
+        except Exception as err:  # never stops the pass; tried again on the next one
+            print(f"[Queue Dispatcher] Could not skip jobs on disconnected phones: {err}")
         # Auto warming visits always come after every post that is due, and a
         # prepared account posts before another account starts preparing.
         due_executions = sorted(ordered_due_executions(queue_snapshot, time.time() * 1000),

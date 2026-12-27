@@ -63,7 +63,7 @@ def _fake_adb(tmp_path, body):
     script.write_text("#!/bin/sh\n" + body + "\n")
     script.chmod(0o755)
     client = adb_client.AdbClient(binary=str(script))
-    client._transports = {}
+    client._transports, client._transports_at = {}, float("inf")  # listed, and never listed again
     return client
 
 
@@ -162,6 +162,52 @@ def test_other_adb_failures_are_not_retried(monkeypatch):
     with pytest.raises(adb_client.AdbError, match="Killed"):
         client.shell("PIXEL", "pm", "list", "users")
     assert sum(args[-3:] == ["pm", "list", "users"] for args in calls) == 1
+
+
+TWO_PHONES = """List of devices attached
+PIXELA device usb:1 transport_id:3
+PIXELB device usb:2 transport_id:4
+"""
+
+
+def _two_phone_answer(args):
+    if args == ["devices", "-l"]:
+        return TWO_PHONES
+    if args[-1] == "ro.serialno":
+        return args[1]
+    return "ok"
+
+
+def test_commands_reuse_the_phone_list_instead_of_listing_every_phone_each_time(monkeypatch):
+    client, calls = _recording_client(monkeypatch, _two_phone_answer)
+    for _ in range(5):
+        client.shell("PIXELA", "id")
+        client.shell("PIXELB", "id")
+    assert sum(args == ["devices", "-l"] for args in calls) == 1
+    assert sum(args[-1] == "ro.serialno" for args in calls) == 2
+
+
+def test_the_phone_list_is_read_again_once_it_is_old(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(adb_client.time, "monotonic", lambda: clock[0])
+    client, calls = _recording_client(monkeypatch, _two_phone_answer)
+    client.shell("PIXELA", "id")
+    clock[0] += adb_client.TRANSPORTS_MAX_AGE_S + 1
+    client.shell("PIXELA", "id")
+    assert sum(args == ["devices", "-l"] for args in calls) == 2
+
+
+def test_a_phone_missing_from_the_list_is_looked_for_again_but_not_on_every_command(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(adb_client.time, "monotonic", lambda: clock[0])
+    client, calls = _recording_client(monkeypatch, _two_phone_answer)
+    client.shell("PIXELA", "id")
+    client.shell("NEWPHONE", "id")  # just listed: no second listing yet
+    assert sum(args == ["devices", "-l"] for args in calls) == 1
+    clock[0] += adb_client.UNKNOWN_SERIAL_RELIST_S + 1
+    client.shell("NEWPHONE", "id")
+    assert sum(args == ["devices", "-l"] for args in calls) == 2
+    assert calls[-1] == ["-s", "NEWPHONE", "shell", "id"]
 
 
 def test_grant_media_grants_the_reel_pickers_permission_too(monkeypatch):

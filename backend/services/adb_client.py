@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -468,6 +469,11 @@ def _describe(args: list[str], limit: int = 160) -> str:
 # adb names more than one connection with this serial (a phone re-plugged before the old connection
 # closed), or a remembered connection id has gone away. Both are cured by listing devices again.
 _STALE_TRANSPORT_MARKERS = ("more than one device", "no device with transport id")
+# How long a client trusts its phone list before listing again. Listing asks every connected phone for its
+# hardware serial, one adb call each, so listing before every command flooded the PC with adb processes.
+TRANSPORTS_MAX_AGE_S = 30.0
+# A phone missing from the list may have just been plugged in: list again, but not more often than this.
+UNKNOWN_SERIAL_RELIST_S = 2.0
 
 
 class AdbClient:
@@ -475,6 +481,8 @@ class AdbClient:
         self.binary = binary or adb_path()
         self.timeout = timeout
         self._transports = None
+        self._transports_at = 0.0
+        self._transports_lock = threading.Lock()
 
     def _run(self, args: list[str], timeout: float | None = None) -> str:
         if args[:1] != ["-s"]:
@@ -511,6 +519,10 @@ class AdbClient:
     def shell(self, serial: str, *command: str, timeout: float | None = None) -> str:
         return self._run(["-s", validate_serial(serial), "shell", *command], timeout)
 
+    def raw_devices(self) -> list[dict]:
+        """`adb devices -l` as ADB names the phones: one quick command that asks no phone anything."""
+        return parse_devices(self._run(["devices", "-l"]))
+
     def devices(self) -> list[dict]:
         """One hardware identity per phone; USB wins when both transports are online."""
         raw = parse_devices(self._run(["devices", "-l"]))
@@ -545,15 +557,28 @@ class AdbClient:
             device = {key: value for key, value in chosen.items() if key not in {"target", "transport_id"}}
             result.append({**device, "serial": identity, "aliases": aliases})
         self._transports = transports
+        self._transports_at = time.monotonic()
         return result
 
     def transport_args(self, serial: str) -> list[str]:
         """The adb arguments that pick this phone's live connection: `-s <serial>`, or `-t <id>` while
         adb lists the serial more than once."""
         validate_serial(serial)
-        if self._transports is None:
-            self.devices()
-        return list(self._transports.get(serial, self._transports.get(canonical_serial(serial), ["-s", serial])))
+        if self._transports_stale(serial):
+            with self._transports_lock:  # one listing for every thread that needs it at once
+                if self._transports_stale(serial):
+                    self.devices()
+        transports = self._transports or {}
+        return list(transports.get(serial, transports.get(canonical_serial(serial), ["-s", serial])))
+
+    def _transports_stale(self, serial: str) -> bool:
+        transports = self._transports
+        if transports is None:
+            return True
+        age = time.monotonic() - self._transports_at
+        if age > TRANSPORTS_MAX_AGE_S:
+            return True
+        return serial not in transports and canonical_serial(serial) not in transports and age > UNKNOWN_SERIAL_RELIST_S
 
     def properties(self, serial: str) -> dict:
         names = ("ro.product.manufacturer", "ro.product.model", "ro.build.version.release", "ro.build.version.sdk")
