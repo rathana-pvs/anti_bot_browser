@@ -1,3 +1,20 @@
+# Version 3.4.5
+
+- **Phone queues no longer stall between posts.** With many phones connected,
+  the queue spent minutes checking each phone before starting the next post,
+  so phones sat idle and nothing showed as running. Those checks now take a
+  fraction of a second, and a phone that finishes gets its next post right
+  away.
+- **A disconnected phone no longer posts at the wrong time.** If a phone drops
+  off during a batch (a flat battery, a loose cable), its posts wait while the
+  rest of the batch runs. Once everything else is done and the phone has been
+  away for 10 minutes, its posts are marked **Skipped – phone not connected**,
+  so plugging it back in the next morning starts nothing. **Re-run** still
+  posts any of them.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.4
 
 - **Same app as 3.4.3, now built.** The 3.4.3 build stopped on a test that
