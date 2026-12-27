@@ -852,16 +852,17 @@ async def _execute_queue_preparation_inner(execution_id: str):
         task_record["scheduler_lease"] = None
         task_record["ended_at"] = datetime.now(timezone.utc).isoformat()
 
-        queue = load_queue_for(execution_id)
-        match = find_queue_execution(queue, execution_id)
-        if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
-            match["execution"]["status"] = "failed_before_publish"
-            match["execution"]["stage"] = "failed_before_publish"
-            match["execution"]["preparation_status"] = "failed"
-            match["execution"]["error"] = f"Container startup failed: {error}"
-            match["execution"]["ended_at"] = task_record["ended_at"]
-            release_execution_lease(match["execution"], lease_id)
-            save_posting_queue(queue)
+        with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+            queue = load_queue_for(execution_id)
+            match = find_queue_execution(queue, execution_id)
+            if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+                match["execution"]["status"] = "failed_before_publish"
+                match["execution"]["stage"] = "failed_before_publish"
+                match["execution"]["preparation_status"] = "failed"
+                match["execution"]["error"] = f"Container startup failed: {error}"
+                match["execution"]["ended_at"] = task_record["ended_at"]
+                release_execution_lease(match["execution"], lease_id)
+                save_posting_queue(queue)
 
         try:
             await stop_profile_container_after_report(profile_id)
@@ -969,33 +970,37 @@ async def _execute_queue_preparation_inner(execution_id: str):
 
     task_record["status"] = reported_status if reported_status and reported_status.startswith("skipped_") else "failed"
 
-    updated_queue = load_queue_for(execution_id)
-    match = find_queue_execution(updated_queue, execution_id)
-    if match and (match["execution"].get("scheduler_lease") or {}).get("lease_id") == lease_id:
-        ex = match["execution"]
-        ex["ended_at"] = ended_at
-        ex["preparation_telemetry"] = res.get("telemetry") or None
-        ex['preparation_evidence_dir'] = res.get('evidence_dir')
-        ex['evidence_dir'] = res.get('evidence_dir')
-        if res.get("facebook_identity") in ("page", "personal"):
-            ex["facebook_identity"] = res["facebook_identity"]
-        ex['logs'] = res.get('logs') or task_record['logs']
+    saved = False
+    with _QUEUE_IO_LOCK:  # read and save as one step; what follows may wait, so it runs after
+        updated_queue = load_queue_for(execution_id)
+        match = find_queue_execution(updated_queue, execution_id)
+        if match and (match["execution"].get("scheduler_lease") or {}).get("lease_id") == lease_id:
+            ex = match["execution"]
+            ex["ended_at"] = ended_at
+            ex["preparation_telemetry"] = res.get("telemetry") or None
+            ex['preparation_evidence_dir'] = res.get('evidence_dir')
+            ex['evidence_dir'] = res.get('evidence_dir')
+            if res.get("facebook_identity") in ("page", "personal"):
+                ex["facebook_identity"] = res["facebook_identity"]
+            ex['logs'] = res.get('logs') or task_record['logs']
 
-        if reported_status and reported_status.startswith("skipped_"):
-            ex["status"] = reported_status
-            ex["stage"] = reported_status
-            ex["preparation_status"] = "skipped"
-            ex["error"] = res.get("error") or None
-        elif has_publication_evidence(ex):
-            apply_interrupted_execution_recovery(ex)
-        else:
-            ex["status"] = "failed_before_publish"
-            ex["stage"] = "failed_before_publish"
-            ex["preparation_status"] = "failed"
-            ex["error"] = res.get("error") or f"Preparation did not provide a safely committed completion result (exit code {code})"
+            if reported_status and reported_status.startswith("skipped_"):
+                ex["status"] = reported_status
+                ex["stage"] = reported_status
+                ex["preparation_status"] = "skipped"
+                ex["error"] = res.get("error") or None
+            elif has_publication_evidence(ex):
+                apply_interrupted_execution_recovery(ex)
+            else:
+                ex["status"] = "failed_before_publish"
+                ex["stage"] = "failed_before_publish"
+                ex["preparation_status"] = "failed"
+                ex["error"] = res.get("error") or f"Preparation did not provide a safely committed completion result (exit code {code})"
 
-        release_execution_lease(ex, lease_id)
-        save_posting_queue(updated_queue)
+            release_execution_lease(ex, lease_id)
+            save_posting_queue(updated_queue)
+            saved = True
+    if saved:
 
         if ex['status'] != 'ready':
             try:
@@ -1017,23 +1022,24 @@ def _hand_auto_visit_to_post(profile_id, token, visit_id, result) -> bool:
     target_id = request.get("handoff_to")
     if not (target_id and result.get("success")):
         return False
-    queue = load_queue_for(target_id)
-    target = find_queue_execution(queue, target_id)
-    if not target or target["execution"].get("profile_id") != profile_id or target["execution"].get("status") != "pending":
-        return False
-    from backend.services.adaptive_runtime import handoff_seconds
-    seconds = handoff_seconds(PREPARATION_HANDOFF_SECONDS)
-    if not lifecycle.handoff(profile_id, token, seconds, execution_id=target_id):
-        return False
-    execution = target["execution"]
-    now = datetime.now(timezone.utc).isoformat()
-    if execution.get("preparation_status") == "pending":
-        execution.update(status="ready", stage="ready", preparation_status="ready", preparation_ended_at=now)
-    execution["container_handoff_expires_at"] = datetime.fromtimestamp(time.time() + seconds, tz=timezone.utc).isoformat()
-    execution.setdefault("stage_history", []).append({"stage": execution["stage"], "timestamp": now,
-                                                      "reason": "warmed_by_auto_visit", "visit_id": visit_id})
-    execution["stage_updated_at"] = now
-    save_posting_queue(queue)
+    with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+        queue = load_queue_for(target_id)
+        target = find_queue_execution(queue, target_id)
+        if not target or target["execution"].get("profile_id") != profile_id or target["execution"].get("status") != "pending":
+            return False
+        from backend.services.adaptive_runtime import handoff_seconds
+        seconds = handoff_seconds(PREPARATION_HANDOFF_SECONDS)
+        if not lifecycle.handoff(profile_id, token, seconds, execution_id=target_id):
+            return False
+        execution = target["execution"]
+        now = datetime.now(timezone.utc).isoformat()
+        if execution.get("preparation_status") == "pending":
+            execution.update(status="ready", stage="ready", preparation_status="ready", preparation_ended_at=now)
+        execution["container_handoff_expires_at"] = datetime.fromtimestamp(time.time() + seconds, tz=timezone.utc).isoformat()
+        execution.setdefault("stage_history", []).append({"stage": execution["stage"], "timestamp": now,
+                                                          "reason": "warmed_by_auto_visit", "visit_id": visit_id})
+        execution["stage_updated_at"] = now
+        save_posting_queue(queue)
     return True
 
 
@@ -1053,17 +1059,18 @@ async def _run_owned_queue(execution_id, action, *args, preparation=False):
         if not preparation and profile_id and match and match["post"].get("type") == "warming":
             hold = _hand_auto_visit_to_post(profile_id, token, execution_id, result)
         if preparation and result.get("success") and profile_id:
-            prepared_queue = load_queue_for(execution_id)
-            prepared = find_queue_execution(prepared_queue, execution_id)
-            if prepared and prepared["execution"].get("status") == "ready":
-                from backend.services.adaptive_runtime import handoff_seconds
-                handoff_for = handoff_seconds(PREPARATION_HANDOFF_SECONDS)
-                hold = lifecycle.handoff(profile_id, token, handoff_for)
-                if hold:
-                    prepared['execution']['container_handoff_expires_at'] = datetime.fromtimestamp(
-                        time.time() + handoff_for, tz=timezone.utc,
-                    ).isoformat()
-                    save_posting_queue(prepared_queue)
+            with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+                prepared_queue = load_queue_for(execution_id)
+                prepared = find_queue_execution(prepared_queue, execution_id)
+                if prepared and prepared["execution"].get("status") == "ready":
+                    from backend.services.adaptive_runtime import handoff_seconds
+                    handoff_for = handoff_seconds(PREPARATION_HANDOFF_SECONDS)
+                    hold = lifecycle.handoff(profile_id, token, handoff_for)
+                    if hold:
+                        prepared['execution']['container_handoff_expires_at'] = datetime.fromtimestamp(
+                            time.time() + handoff_for, tz=timezone.utc,
+                        ).isoformat()
+                        save_posting_queue(prepared_queue)
         return result
     except asyncio.CancelledError:
         cancelled = True
@@ -1081,28 +1088,29 @@ async def _run_owned_queue(execution_id, action, *args, preparation=False):
                     print(f"Container cleanup failed for {profile_id}: {error}")
         finally:
             if cancelled:
-                queue = load_queue_for(execution_id)
-                interrupted = find_queue_execution(queue, execution_id)
-                if interrupted:
-                    ex = interrupted["execution"]
-                    if ex.get("container_owner_token") == token and (
-                        ex.get("status") in ("running", "preparing")
-                        or (preparation and ex.get('status') == 'ready')
-                    ):
-                        apply_interrupted_execution_recovery(ex)
-                        if ex["status"] == "failed_before_publish" or interrupted["post"].get("type") == "warming":
-                            ex["status"] = ex["stage"] = "cancelled"
-                        ex["stage_history"][-1]["reason"] = "user_cancel_all"
-                        lease_id = (ex.get("scheduler_lease") or {}).get("lease_id")
-                        if lease_id:
-                            release_execution_lease(ex, lease_id)
-                        if not save_posting_queue(queue):
-                            print(f"Could not persist cancellation result for {execution_id}")
-                    record = active_automation_tasks.get(profile_id)
-                    if record and record.get("container_owner_token") == token:
-                        record["status"] = ex.get("status", "stopped")
-                        record["ended_at"] = datetime.now(timezone.utc).isoformat()
-                        record["scheduler_lease"] = None
+                with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+                    queue = load_queue_for(execution_id)
+                    interrupted = find_queue_execution(queue, execution_id)
+                    if interrupted:
+                        ex = interrupted["execution"]
+                        if ex.get("container_owner_token") == token and (
+                            ex.get("status") in ("running", "preparing")
+                            or (preparation and ex.get('status') == 'ready')
+                        ):
+                            apply_interrupted_execution_recovery(ex)
+                            if ex["status"] == "failed_before_publish" or interrupted["post"].get("type") == "warming":
+                                ex["status"] = ex["stage"] = "cancelled"
+                            ex["stage_history"][-1]["reason"] = "user_cancel_all"
+                            lease_id = (ex.get("scheduler_lease") or {}).get("lease_id")
+                            if lease_id:
+                                release_execution_lease(ex, lease_id)
+                            if not save_posting_queue(queue):
+                                print(f"Could not persist cancellation result for {execution_id}")
+                        record = active_automation_tasks.get(profile_id)
+                        if record and record.get("container_owner_token") == token:
+                            record["status"] = ex.get("status", "stopped")
+                            record["ended_at"] = datetime.now(timezone.utc).isoformat()
+                            record["scheduler_lease"] = None
             _queue_execution_tasks.pop(execution_id, None)
             lifecycle.OWNER_TOKEN.reset(context_token)
 
@@ -1124,13 +1132,14 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     if target_post.get("type") == "warming" and (target_post.get("warming_options") or {}).get("add_email"):
         # Update email has only a phone flow so far; never let it fall through to a plain PC warm-up.
         reason = "Update email runs on phone accounts only for now."
-        queue = load_queue_for(execution_id)
-        match = find_queue_execution(queue, execution_id)
-        if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
-            match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
-                                      ended_at=datetime.now(timezone.utc).isoformat())
-            release_execution_lease(match["execution"], lease_id)
-            save_posting_queue(queue)
+        with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+            queue = load_queue_for(execution_id)
+            match = find_queue_execution(queue, execution_id)
+            if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+                match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
+                                          ended_at=datetime.now(timezone.utc).isoformat())
+                release_execution_lease(match["execution"], lease_id)
+                save_posting_queue(queue)
         from backend.services import email_update
         email_update.record_result(profile_id, execution_id, "skipped_unsupported", None, reason)
         asyncio.create_task(_delayed_dispatch(100))
@@ -1139,13 +1148,14 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     if target_post.get("type") == "warming" and (target_post.get("warming_options") or {}).get("create_page"):
         # Create Page has only a phone flow; never let it fall through to a plain PC warm-up.
         reason = "Create Page runs on phone accounts only."
-        queue = load_queue_for(execution_id)
-        match = find_queue_execution(queue, execution_id)
-        if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
-            match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
-                                      ended_at=datetime.now(timezone.utc).isoformat())
-            release_execution_lease(match["execution"], lease_id)
-            save_posting_queue(queue)
+        with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+            queue = load_queue_for(execution_id)
+            match = find_queue_execution(queue, execution_id)
+            if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+                match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
+                                          ended_at=datetime.now(timezone.utc).isoformat())
+                release_execution_lease(match["execution"], lease_id)
+                save_posting_queue(queue)
         from backend.services import page_create
         page_create.record_result(profile_id, execution_id, "skipped_unsupported", None, reason)
         asyncio.create_task(_delayed_dispatch(100))
@@ -1154,13 +1164,14 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     if target_post.get("type") == "warming" and (target_post.get("warming_options") or {}).get("switch_page"):
         # Switch to Page has only a phone flow; never let it fall through to a plain PC warm-up.
         reason = "Switch to Page runs on phone accounts only."
-        queue = load_queue_for(execution_id)
-        match = find_queue_execution(queue, execution_id)
-        if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
-            match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
-                                      ended_at=datetime.now(timezone.utc).isoformat())
-            release_execution_lease(match["execution"], lease_id)
-            save_posting_queue(queue)
+        with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+            queue = load_queue_for(execution_id)
+            match = find_queue_execution(queue, execution_id)
+            if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+                match["execution"].update(status="skipped_unsupported", stage="skipped_unsupported", error=reason,
+                                          ended_at=datetime.now(timezone.utc).isoformat())
+                release_execution_lease(match["execution"], lease_id)
+                save_posting_queue(queue)
         asyncio.create_task(_delayed_dispatch(100))
         return {"success": False, "status": "skipped_unsupported", "error": reason}
 
@@ -1176,11 +1187,12 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     brain_pin = await asyncio.to_thread(resolve_brain_pin, brain_id) if brain_id else None
     if brain_pin:
         args.extend(["--brain-version", brain_pin["directory"]])
-        pin_q = load_queue_for(execution_id)
-        pin_m = find_queue_execution(pin_q, execution_id)
-        if pin_m and pin_m["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
-            pin_m["execution"]["brain"] = brain_pin
-            save_posting_queue(pin_q)
+        with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+            pin_q = load_queue_for(execution_id)
+            pin_m = find_queue_execution(pin_q, execution_id)
+            if pin_m and pin_m["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+                pin_m["execution"]["brain"] = brain_pin
+                save_posting_queue(pin_q)
 
     fill_page = task_type == "warming" and normalize_warming_options(target_post.get("warming_options"))["page_info"]
     if fill_page:
@@ -1192,15 +1204,16 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
             already_filled = isinstance(error, page_info.AlreadyFilled)
             status = "completed" if already_filled else "failed_before_publish"
             failure = None if already_filled else f"Page info: {error}"
-            queue = load_queue_for(execution_id)
-            match = find_queue_execution(queue, execution_id)
-            if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
-                match["execution"].update(status=status, stage=status, error=failure,
-                                          ended_at=datetime.now(timezone.utc).isoformat())
-                if already_filled:
-                    match["execution"]["logs"] = [str(error)]
-                release_execution_lease(match["execution"], lease_id)
-                save_posting_queue(queue)
+            with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+                queue = load_queue_for(execution_id)
+                match = find_queue_execution(queue, execution_id)
+                if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+                    match["execution"].update(status=status, stage=status, error=failure,
+                                              ended_at=datetime.now(timezone.utc).isoformat())
+                    if already_filled:
+                        match["execution"]["logs"] = [str(error)]
+                    release_execution_lease(match["execution"], lease_id)
+                    save_posting_queue(queue)
             page_info.record_result(profile_id, execution_id, status, None, None if already_filled else str(error))
             asyncio.create_task(_delayed_dispatch(100))
             if already_filled:
@@ -1249,15 +1262,16 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
         task_record["error"] = str(error)
         task_record["ended_at"] = datetime.now(timezone.utc).isoformat()
 
-        queue = load_queue_for(execution_id)
-        match = find_queue_execution(queue, execution_id)
-        if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
-            match["execution"]["status"] = "failed_before_publish"
-            match["execution"]["stage"] = "failed_before_publish"
-            match["execution"]["error"] = f"Container startup failed: {error}"
-            match["execution"]["ended_at"] = task_record["ended_at"]
-            release_execution_lease(match["execution"], lease_id)
-            save_posting_queue(queue)
+        with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+            queue = load_queue_for(execution_id)
+            match = find_queue_execution(queue, execution_id)
+            if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+                match["execution"]["status"] = "failed_before_publish"
+                match["execution"]["stage"] = "failed_before_publish"
+                match["execution"]["error"] = f"Container startup failed: {error}"
+                match["execution"]["ended_at"] = task_record["ended_at"]
+                release_execution_lease(match["execution"], lease_id)
+                save_posting_queue(queue)
         if fill_page:
             from backend.services import page_info
             page_info.record_result(profile_id, execution_id, "failed_before_publish", None,
@@ -1343,63 +1357,67 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
 
     task_record["status"] = final_status
 
-    updated_queue = load_queue_for(execution_id)
-    match = find_queue_execution(updated_queue, execution_id)
-    if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
-        ex = match["execution"]
-        ex["ended_at"] = ended_at
-        ex["stage"] = stage or ("published" if reported_status == "published" else "unknown")
+    saved = False
+    with _QUEUE_IO_LOCK:  # read and save as one step; what follows may wait, so it runs after
+        updated_queue = load_queue_for(execution_id)
+        match = find_queue_execution(updated_queue, execution_id)
+        if match and match["execution"].get("scheduler_lease", {}).get("lease_id") == lease_id:
+            ex = match["execution"]
+            ex["ended_at"] = ended_at
+            ex["stage"] = stage or ("published" if reported_status == "published" else "unknown")
 
-        if isinstance(res.get("stage_history"), list):
-            ex["stage_history"] = res["stage_history"]
-        if res.get("brain") or task_record.get("brain"):
-            ex["brain"] = res.get("brain") or task_record.get("brain")
+            if isinstance(res.get("stage_history"), list):
+                ex["stage_history"] = res["stage_history"]
+            if res.get("brain") or task_record.get("brain"):
+                ex["brain"] = res.get("brain") or task_record.get("brain")
 
-        if task_type == "warming" and code == 0 and reported_status == "completed":
-            ex["status"] = "completed"
-            ex["stage"] = "completed"
-            ex["error"] = None
-            apply_warming_result(ex, res)
-            from backend.services import facebook_page
-            facebook_page.record_from_result(profile_id, res, execution_id)
-        elif reported_status and reported_status.startswith("skipped_"):
-            ex["status"] = reported_status
-            ex["stage"] = reported_status
-            ex["error"] = res.get("error") or None
-        elif reported_status == "published":
-            apply_published_result(ex, res, task_type, ended_at)
-        elif reported_status == "failed_after_publish":
-            ex["status"] = "failed_after_publish"
-            ex["stage"] = "failed_after_publish"
-            ex["error"] = res.get("error") or "Publication was not found during post-result verification"
-        elif reported_status in ("needs_review", "uncertain") or code == 2 or reached_publish:
-            ex["status"] = "needs_review" if reported_status == "needs_review" else "uncertain"
-            ex["error"] = res.get("error") or "Publication requires operator review or could not be visually confirmed"
-        else:
-            ex["retry_count"] = (ex.get("retry_count") or 0) + 1
-            ex["status"] = "failed_before_publish"
-            ex["error"] = res.get("error") or (
-                "Runner exited without a confirmed published outcome"
-                if code == 0 else f"Runner exited with exit code {code}"
-            )
+            if task_type == "warming" and code == 0 and reported_status == "completed":
+                ex["status"] = "completed"
+                ex["stage"] = "completed"
+                ex["error"] = None
+                apply_warming_result(ex, res)
+                from backend.services import facebook_page
+                facebook_page.record_from_result(profile_id, res, execution_id)
+            elif reported_status and reported_status.startswith("skipped_"):
+                ex["status"] = reported_status
+                ex["stage"] = reported_status
+                ex["error"] = res.get("error") or None
+            elif reported_status == "published":
+                apply_published_result(ex, res, task_type, ended_at)
+            elif reported_status == "failed_after_publish":
+                ex["status"] = "failed_after_publish"
+                ex["stage"] = "failed_after_publish"
+                ex["error"] = res.get("error") or "Publication was not found during post-result verification"
+            elif reported_status in ("needs_review", "uncertain") or code == 2 or reached_publish:
+                ex["status"] = "needs_review" if reported_status == "needs_review" else "uncertain"
+                ex["error"] = res.get("error") or "Publication requires operator review or could not be visually confirmed"
+            else:
+                ex["retry_count"] = (ex.get("retry_count") or 0) + 1
+                ex["status"] = "failed_before_publish"
+                ex["error"] = res.get("error") or (
+                    "Runner exited without a confirmed published outcome"
+                    if code == 0 else f"Runner exited with exit code {code}"
+                )
 
-        if res.get("evidence_dir"):
-            ex["evidence_dir"] = res["evidence_dir"]
-        if res.get("telemetry"):
-            ex["telemetry"] = res["telemetry"]
-        if res.get("facebook_identity") in ("page", "personal"):
-            ex["facebook_identity"] = res["facebook_identity"]
-        if fill_page:
-            from backend.services import page_info
-            ex["page_info_fields"] = res.get("fields") or {}
-            page_info.record_result(profile_id, execution_id, ex["status"], res, ex.get("error"))
+            if res.get("evidence_dir"):
+                ex["evidence_dir"] = res["evidence_dir"]
+            if res.get("telemetry"):
+                ex["telemetry"] = res["telemetry"]
+            if res.get("facebook_identity") in ("page", "personal"):
+                ex["facebook_identity"] = res["facebook_identity"]
+            if fill_page:
+                from backend.services import page_info
+                ex["page_info_fields"] = res.get("fields") or {}
+                page_info.record_result(profile_id, execution_id, ex["status"], res, ex.get("error"))
 
-        ex["logs"] = [l["message"] for l in task_record["logs"]]
-        network_recovery.refresh_recovery(ex, target_post.get("type"), time.time())
-        release_execution_lease(ex, lease_id)
-        if repair_identity_verification_skip(ex):
-            task_record["status"] = ex["status"]
-        save_posting_queue(updated_queue)
+            ex["logs"] = [l["message"] for l in task_record["logs"]]
+            network_recovery.refresh_recovery(ex, target_post.get("type"), time.time())
+            release_execution_lease(ex, lease_id)
+            if repair_identity_verification_skip(ex):
+                task_record["status"] = ex["status"]
+            save_posting_queue(updated_queue)
+            saved = True
+    if saved:
 
         cleanup = None
         cleanup_error = None
@@ -1414,19 +1432,20 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
             except Exception as error:
                 cleanup_error = str(error)
 
-        cleanup_q = load_queue_for(execution_id)
-        cl_match = find_queue_execution(cleanup_q, execution_id)
-        if cl_match and handing_off:
-            cl_match["execution"]["automation_container_owned"] = False
-            save_posting_queue(cleanup_q)
-        elif cl_match:
-            cl_match["execution"]["container_stopped_at"] = datetime.now(timezone.utc).isoformat() if (cleanup and cleanup.get("stopped")) else None
-            cl_match["execution"]["container_cleanup"] = cleanup
-            cl_match["execution"]["container_cleanup_error"] = cleanup_error
-            if cleanup:
+        with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+            cleanup_q = load_queue_for(execution_id)
+            cl_match = find_queue_execution(cleanup_q, execution_id)
+            if cl_match and handing_off:
                 cl_match["execution"]["automation_container_owned"] = False
-                cl_match["execution"]["container_handoff_expires_at"] = None
-            save_posting_queue(cleanup_q)
+                save_posting_queue(cleanup_q)
+            elif cl_match:
+                cl_match["execution"]["container_stopped_at"] = datetime.now(timezone.utc).isoformat() if (cleanup and cleanup.get("stopped")) else None
+                cl_match["execution"]["container_cleanup"] = cleanup
+                cl_match["execution"]["container_cleanup_error"] = cleanup_error
+                if cleanup:
+                    cl_match["execution"]["automation_container_owned"] = False
+                    cl_match["execution"]["container_handoff_expires_at"] = None
+                save_posting_queue(cleanup_q)
 
         asyncio.create_task(_delayed_dispatch(100))
         return {"success": ex["status"] in ("published", "completed"), "status": ex["status"], "code": code}
@@ -1438,65 +1457,66 @@ async def execute_queue_item(execution_id: str, scheduler_kind: str = "publisher
     return await _run_owned_queue(execution_id, _execute_queue_item_inner, scheduler_kind)
 
 async def _execute_queue_comment_retry_inner(execution_id: str, start_admission_claimed: bool = False):
-    queue = load_queue_for(execution_id)
-    match = find_queue_execution(queue, execution_id)
-    if not match:
-        raise RuntimeError("Execution not found")
+    with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+        queue = load_queue_for(execution_id)
+        match = find_queue_execution(queue, execution_id)
+        if not match:
+            raise RuntimeError("Execution not found")
 
-    comment_text = match["execution"].get("first_comment") or match["post"].get("first_comment") or ""
-    if not can_retry_first_comment(match["execution"], comment_text):
-        raise RuntimeError("Comment retry is allowed only after a definite pre-submission input failure")
+        comment_text = match["execution"].get("first_comment") or match["post"].get("first_comment") or ""
+        if not can_retry_first_comment(match["execution"], comment_text):
+            raise RuntimeError("Comment retry is allowed only after a definite pre-submission input failure")
 
-    profile_id = match["execution"]["profile_id"]
-    if android_jobs.phone_of(profile_id):  # runs as a phone follow-up when the phone is free
-        result = android_jobs.request_comment_retry(execution_id)
-        asyncio.create_task(_delayed_dispatch(100))
-        return result
-    existing = active_automation_tasks.get(profile_id)
-    if is_task_process_active(existing):
-        raise RuntimeError(f"Automation is already running for profile '{profile_id}'")
+        profile_id = match["execution"]["profile_id"]
+        if android_jobs.phone_of(profile_id):  # runs as a phone follow-up when the phone is free
+            result = android_jobs.request_comment_retry(execution_id)
+            asyncio.create_task(_delayed_dispatch(100))
+            return result
+        existing = active_automation_tasks.get(profile_id)
+        if is_task_process_active(existing):
+            raise RuntimeError(f"Automation is already running for profile '{profile_id}'")
 
-    scheduler_cfg = get_scheduler_config()
-    slot_check = can_acquire_scheduler_slot(
-        queue, active_in_memory_scheduler_leases(), "publisher", profile_id, scheduler_cfg
-    )
-    if not slot_check["allowed"]:
-        err = RuntimeError(f"Scheduler capacity unavailable: {slot_check['reason']}")
-        err.statusCode = 409
-        raise err
-
-    if get_container_status(profile_id) != "running" and count_running_profile_containers() >= scheduler_cfg["max_active_profile_containers"]:
-        err = RuntimeError("The active profile-container limit has been reached.")
-        err.statusCode = 409
-        raise err
-
-    if get_container_status(profile_id) != "running" and not start_admission_claimed:
-        admission = claim_container_start_admission()
-        if not admission["allowed"]:
-            err = RuntimeError(f"Container start delayed: {admission['reason']}.")
+        scheduler_cfg = get_scheduler_config()
+        slot_check = can_acquire_scheduler_slot(
+            queue, active_in_memory_scheduler_leases(), "publisher", profile_id, scheduler_cfg
+        )
+        if not slot_check["allowed"]:
+            err = RuntimeError(f"Scheduler capacity unavailable: {slot_check['reason']}")
             err.statusCode = 409
             raise err
 
-    now_ms = time.time() * 1000
-    now_iso = datetime.now(timezone.utc).isoformat()
-    lease = {
-        "lease_id": str(uuid.uuid4()),
-        "owner_id": MANAGER_INSTANCE_ID,
-        "kind": "publisher",
-        "profile_id": profile_id,
-        "claimed_at": now_iso,
-        "heartbeat_at": now_iso,
-        "expires_at": datetime.fromtimestamp((now_ms + scheduler_cfg["lease_ttl_ms"]) / 1000, tz=timezone.utc).isoformat(),
-    }
-    lifecycle.acquire(profile_id, execution_id, lifecycle.OWNER_TOKEN.get())
-    match["execution"]["comment_retry_status"] = "running"
-    match["execution"]["comment_retry_started_at"] = now_iso
-    match["execution"]["first_comment_note"] = None
-    match["execution"]["automation_container_owned"] = True
-    match["execution"]["container_owner_schema"] = 1
-    match["execution"]["container_owner_token"] = lifecycle.OWNER_TOKEN.get()
-    match["execution"]["container_handoff_expires_at"] = None
-    save_posting_queue(queue)
+        if get_container_status(profile_id) != "running" and count_running_profile_containers() >= scheduler_cfg["max_active_profile_containers"]:
+            err = RuntimeError("The active profile-container limit has been reached.")
+            err.statusCode = 409
+            raise err
+
+        if get_container_status(profile_id) != "running" and not start_admission_claimed:
+            admission = claim_container_start_admission()
+            if not admission["allowed"]:
+                err = RuntimeError(f"Container start delayed: {admission['reason']}.")
+                err.statusCode = 409
+                raise err
+
+        now_ms = time.time() * 1000
+        now_iso = datetime.now(timezone.utc).isoformat()
+        lease = {
+            "lease_id": str(uuid.uuid4()),
+            "owner_id": MANAGER_INSTANCE_ID,
+            "kind": "publisher",
+            "profile_id": profile_id,
+            "claimed_at": now_iso,
+            "heartbeat_at": now_iso,
+            "expires_at": datetime.fromtimestamp((now_ms + scheduler_cfg["lease_ttl_ms"]) / 1000, tz=timezone.utc).isoformat(),
+        }
+        lifecycle.acquire(profile_id, execution_id, lifecycle.OWNER_TOKEN.get())
+        match["execution"]["comment_retry_status"] = "running"
+        match["execution"]["comment_retry_started_at"] = now_iso
+        match["execution"]["first_comment_note"] = None
+        match["execution"]["automation_container_owned"] = True
+        match["execution"]["container_owner_schema"] = 1
+        match["execution"]["container_owner_token"] = lifecycle.OWNER_TOKEN.get()
+        match["execution"]["container_handoff_expires_at"] = None
+        save_posting_queue(queue)
 
     task_record = {
         "profile_id": profile_id,
@@ -1524,13 +1544,14 @@ async def _execute_queue_comment_retry_inner(execution_id: str, start_admission_
         task_record["lifecycle_active"] = False
         task_record["status"] = "failed"
         task_record["error"] = str(error)
-        failed_q = load_queue_for(execution_id)
-        failed_m = find_queue_execution(failed_q, execution_id)
-        if failed_m:
-            failed_m["execution"]["comment_retry_status"] = "failed_to_start"
-            failed_m["execution"]["comment_retry_ended_at"] = datetime.now(timezone.utc).isoformat()
-            failed_m["execution"]["first_comment_note"] = f"Comment retry could not start: {error}"
-            save_posting_queue(failed_q)
+        with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+            failed_q = load_queue_for(execution_id)
+            failed_m = find_queue_execution(failed_q, execution_id)
+            if failed_m:
+                failed_m["execution"]["comment_retry_status"] = "failed_to_start"
+                failed_m["execution"]["comment_retry_ended_at"] = datetime.now(timezone.utc).isoformat()
+                failed_m["execution"]["first_comment_note"] = f"Comment retry could not start: {error}"
+                save_posting_queue(failed_q)
         try:
             await stop_profile_container_after_report(profile_id)
         except Exception:
@@ -1583,16 +1604,17 @@ async def _execute_queue_comment_retry_inner(execution_id: str, start_admission_
     task_record["scheduler_lease"] = None
     task_record["status"] = "completed" if code == 0 else (task_record.get("result", {}).get("status") or "failed")
 
-    up_q = load_queue_for(execution_id)
-    up_m = find_queue_execution(up_q, execution_id)
-    if up_m:
-        apply_comment_retry_result(up_m["execution"], task_record.get("result") or {}, ended_at)
-        up_m["execution"]["first_comment_note"] = None if code == 0 else (task_record.get("result", {}).get("error") or f"Comment retry exited with code {code}")
-        up_m["execution"]["logs"] = [
-            *execution_logs(up_m["execution"]),
-            *[f"[Comment retry] {entry['message']}" for entry in task_record["logs"]],
-        ][-500:]
-        save_posting_queue(up_q)
+    with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
+        up_q = load_queue_for(execution_id)
+        up_m = find_queue_execution(up_q, execution_id)
+        if up_m:
+            apply_comment_retry_result(up_m["execution"], task_record.get("result") or {}, ended_at)
+            up_m["execution"]["first_comment_note"] = None if code == 0 else (task_record.get("result", {}).get("error") or f"Comment retry exited with code {code}")
+            up_m["execution"]["logs"] = [
+                *execution_logs(up_m["execution"]),
+                *[f"[Comment retry] {entry['message']}" for entry in task_record["logs"]],
+            ][-500:]
+            save_posting_queue(up_q)
 
     try:
         await stop_profile_container_after_report(profile_id)

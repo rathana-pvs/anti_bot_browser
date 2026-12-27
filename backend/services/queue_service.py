@@ -396,7 +396,12 @@ def with_queue_claim_lock(callback):
 
         content = json.dumps({"owner_id": MANAGER_INSTANCE_ID, "pid": os.getpid()}).encode("utf-8")
         os.write(fd, content)
-        return callback()
+        # The file lock only keeps out other claims. Writers in this process (lease heartbeats, a phone
+        # job's stage and result) read and save the queue under _QUEUE_IO_LOCK; without it a change made
+        # here (a pause, an edit, a retry) could be saved between their read and their save, and their
+        # older copy would then wipe it.
+        with _QUEUE_IO_LOCK:
+            return callback()
     finally:
         if fd is not None:
             try:
@@ -425,6 +430,11 @@ def persist_queue_execution_stage(execution_id: str, stage: str, timestamp: str 
     if database := database_for("queue", QUEUE_FILE):
         with _QUEUE_IO_LOCK:
             return sql_queue.persist_stage(database, execution_id, stage, timestamp, lease_id)
+    with _QUEUE_IO_LOCK:  # read and save as one step, so no other change is written over
+        return _persist_stage_locked(execution_id, stage, timestamp, lease_id)
+
+
+def _persist_stage_locked(execution_id: str, stage: str, timestamp: str, lease_id: str | None) -> bool:
     queue = load_posting_queue()
     match = find_queue_execution(queue, execution_id)
     if not match:

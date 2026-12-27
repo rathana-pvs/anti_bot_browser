@@ -25,7 +25,7 @@ from backend.services import account_hold, android_devices, android_live, androi
 from backend.services.android_devices import ANDROID_RUNTIME, read_profile_runtime
 from backend.services.queue_safety import PHONE_CHECKPOINT_ERROR as PHONE_BLOCKED_ERROR, apply_warming_result
 from backend.services.queue_scheduler import release_execution_lease
-from backend.services.queue_service import (execution_logs, find_queue_execution, load_posting_queue,
+from backend.services.queue_service import (_QUEUE_IO_LOCK, execution_logs, find_queue_execution, load_posting_queue,
                                             load_queue_for, load_recent_queue,
                                             persist_queue_execution_stage, save_posting_queue)
 from backend.stores import accounts as account_store
@@ -141,7 +141,13 @@ def unsupported_reason(post: dict) -> str | None:
 
 
 def _update(execution_id: str, lease_id: str | None, change) -> dict | None:
-    """Applies `change` to the execution when this attempt still owns it; returns the execution."""
+    """Applies `change` to the execution when this attempt still owns it; returns the execution.
+    Read and saved under the queue lock, so a change saved meanwhile (a pause, an edit) is kept."""
+    with _QUEUE_IO_LOCK:
+        return _update_locked(execution_id, lease_id, change)
+
+
+def _update_locked(execution_id: str, lease_id: str | None, change) -> dict | None:
     queue = load_queue_for(execution_id)
     match = find_queue_execution(queue, execution_id)
     if not match:
@@ -584,9 +590,7 @@ def _start_comments(claimed: list[tuple[dict, dict, dict]]) -> list[str]:
     return [execution["execution_id"] for execution, _, _ in claimed]
 
 
-def _claim_comments(active_profiles: set[str], queue: dict | None) -> list[tuple[dict, dict, dict]]:
-    """Reserves the phone for every due comment whose phone and account are free; saves the queue."""
-    queue = load_recent_queue() if queue is None else queue
+def _due_and_save(queue: dict) -> list:
     due = due_comments(queue, time.time())
     changed = False
     for batch in queue.get("daily_batches", []):
@@ -596,6 +600,17 @@ def _claim_comments(active_profiles: set[str], queue: dict | None) -> list[tuple
                     changed = True
     if changed:
         save_posting_queue(queue)
+    return due
+
+
+def _claim_comments(active_profiles: set[str], queue: dict | None) -> list[tuple[dict, dict, dict]]:
+    """Reserves the phone for every due comment whose phone and account are free; saves the queue."""
+    if queue is None:
+        with _QUEUE_IO_LOCK:  # a fresh copy, saved before anyone else writes
+            queue = load_recent_queue()
+            due = _due_and_save(queue)
+    else:
+        due = _due_and_save(queue)
     started = []
     for execution, post in due:
         profile_id = execution["profile_id"]
@@ -614,13 +629,14 @@ def _claim_comments(active_profiles: set[str], queue: dict | None) -> list[tuple
 
 def request_comment_retry(execution_id: str) -> dict:
     """The queue's Retry for a phone comment that was not found: queue it again, any post age."""
-    queue = load_posting_queue()
-    match = find_queue_execution(queue, execution_id)
-    if not match or match["execution"].get("first_comment_status") != "failed_input_not_found":
-        raise RuntimeError("Comment retry is allowed only after the post was not found")
-    match["execution"].update(first_comment_status=COMMENT_PENDING, phone_comment_due_at=None,
-                              phone_comment_any_age=True, first_comment_note=None)
-    save_posting_queue(queue)
+    with _QUEUE_IO_LOCK:
+        queue = load_posting_queue()
+        match = find_queue_execution(queue, execution_id)
+        if not match or match["execution"].get("first_comment_status") != "failed_input_not_found":
+            raise RuntimeError("Comment retry is allowed only after the post was not found")
+        match["execution"].update(first_comment_status=COMMENT_PENDING, phone_comment_due_at=None,
+                                  phone_comment_any_age=True, first_comment_note=None)
+        save_posting_queue(queue)
     return {"success": True, "status": COMMENT_PENDING}
 
 
@@ -642,8 +658,9 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
         android_devices.release_job(serial, holder)
         return
     _comments_running.add(execution_id)
-    execution.update(first_comment_status=COMMENT_RUNNING, comment_retry_started_at=now_iso())
-    save_posting_queue(queue)
+    started = {"first_comment_status": COMMENT_RUNNING, "comment_retry_started_at": now_iso()}
+    execution.update(started)
+    _update(execution_id, None, lambda fresh: fresh.update(started))  # on a fresh copy, under the lock
     record = {"profile_id": profile_id, "task": "comment", "status": "running", "started_at": now_iso(),
               "ended_at": None, "logs": [], "result": None, "error": None, "process": None,
               "queue_execution_id": execution_id, "last_activity_at": now_iso(), "surface": "phone"}
