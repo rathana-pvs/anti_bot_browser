@@ -352,8 +352,14 @@ def post_age_minutes(text: str) -> int | None:
     return number if unit.startswith("m") else number * 60 if unit.startswith("h") else number * 24 * 60
 
 
+# Facebook's logged-out screens. The newer one (Erika Marguerite, December 2026: "Join Facebook", Get started,
+# "I already have a profile"; its window is ...loggedout.FbExperimentalLoggedOutBloksActivity) has no "Log in".
+LOGGED_OUT_WINDOW = ".loggedout."
+
+
 def logged_out(lines: list[Line]) -> bool:
-    return bool(match(lines, "Log in", exact=True) and match(lines, "Create new account"))
+    return bool((match(lines, "Log in", exact=True) and match(lines, "Create new account"))
+                or (match(lines, "Join Facebook") and match(lines, "I already have a profile")))
 
 
 # Facebook asks the account to prove who it is. "Confirm identity" came with a Not now under it (Caroline

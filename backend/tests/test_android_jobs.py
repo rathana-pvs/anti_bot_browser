@@ -412,6 +412,19 @@ def test_an_identity_check_before_the_tap_says_so(world, monkeypatch):
     assert held == [android_jobs.IDENTITY_HOLD_NOTE]
 
 
+def test_a_logged_out_phone_shows_facebook_s_own_words_and_says_logged_out(world, monkeypatch):
+    held = []
+    reason = ("Facebook is logged out on this phone; it shows ['Join Facebook', 'Get started', "
+              "'I already have a profile']. Log this account in again on the phone.")
+    runner(monkeypatch, world, [], {"status": "blocked", "reason": reason, "account_blocked": True,
+                                    "account_block": "logged_out"})
+    monkeypatch.setattr(android_jobs, "put_on_hold", lambda pid, note: held.append(note))
+    asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    ex = execution(world)
+    assert ex["status"] == "skipped_auth_required" and ex["error"] == reason
+    assert held == [android_jobs.LOGGED_OUT_HOLD_NOTE]
+
+
 def test_a_logout_keeps_the_general_note(world, monkeypatch):
     held = []
     runner(monkeypatch, world, [], {"status": "blocked", "reason": "logged out", "account_blocked": True})

@@ -163,6 +163,7 @@ def _update_locked(execution_id: str, lease_id: str | None, change) -> dict | No
 
 PHONE_BLOCKED_NOTE = "Facebook logged out or stopped this account on the phone"
 IDENTITY_HOLD_NOTE = "Facebook asks this account to confirm its identity on the phone"
+LOGGED_OUT_HOLD_NOTE = "Facebook is logged out on the phone: log this account in again"
 IDENTITY_AFTER_TAP_ERROR = ("Facebook asks this account to confirm its identity. It came up after Share now, so check the "
                             "Page for the post before posting it again; then confirm the identity in the Facebook app "
                             "on the phone.")
@@ -172,9 +173,10 @@ IDENTITY_VERIFICATION = "identity_verification_required"  # the runner's `accoun
 def hold_blocked(profile_id: str, result: dict) -> dict:
     """Holds a stopped account with a note that says why; returns the fields that mark the job with it, which
     account health reads (an identity check shows as identity verification, never as a logout)."""
-    identity = result.get("account_block") == IDENTITY_VERIFICATION
-    put_on_hold(profile_id, IDENTITY_HOLD_NOTE if identity else PHONE_BLOCKED_NOTE)
-    return {"account_block": IDENTITY_VERIFICATION} if identity else {}
+    block = result.get("account_block")
+    put_on_hold(profile_id, {IDENTITY_VERIFICATION: IDENTITY_HOLD_NOTE, "logged_out": LOGGED_OUT_HOLD_NOTE}.get(block,
+                                                                                                          PHONE_BLOCKED_NOTE))
+    return {"account_block": block} if block in (IDENTITY_VERIFICATION, "logged_out") else {}
 
 
 def put_on_hold(profile_id: str, note: str) -> None:
@@ -208,6 +210,8 @@ def _back_to_pending(ex: dict) -> None:
 
 
 def _blocked_error(result: dict) -> str:
+    if result.get("account_block") == "logged_out" and result.get("reason"):
+        return str(result["reason"])[:400]  # its own words: what Facebook shows, and what to do
     if result.get("account_block") == IDENTITY_VERIFICATION:
         from backend.services.account_health import IDENTITY_VERIFICATION_ERROR
         return IDENTITY_VERIFICATION_ERROR

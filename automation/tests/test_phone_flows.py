@@ -529,6 +529,37 @@ class FeedTests(unittest.TestCase):
         with self.assertRaises(AccountBlocked):
             run(Flows(device, lambda **e: None).open_feed())
 
+    def test_facebook_s_new_logged_out_screen_stops_the_job_with_its_own_words(self):
+        """Erika Marguerite, December 2026: "Join Facebook" passed for a leftover screen; Back closed Facebook."""
+        welcome = lines(("English (US)", 260), ("Join Facebook", 1350), ("Get started", 1900),
+                        ("I already have a profile", 2030), ("Meta", 2135))
+        device = FakeDevice([welcome])
+        with self.assertRaises(AccountBlocked) as stopped:
+            run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual(stopped.exception.kind, flows_module.LOGGED_OUT)
+        self.assertIn("Facebook is logged out on this phone", str(stopped.exception))
+        self.assertIn("Join Facebook", str(stopped.exception))
+        self.assertNotIn(("key", flows_module.KEY_BACK), device.actions)
+
+    def test_the_logged_out_window_is_known_by_name_when_its_words_are_not_read(self):
+        class LoggedOut(FakeDevice):
+            def focus(self):
+                return "com.facebook.katana/com.facebook.bloks.facebook.loggedout.FbExperimentalLoggedOutBloksActivity"
+
+        device = LoggedOut([lines(("English (US)", 260))])
+        with self.assertRaises(AccountBlocked) as stopped:
+            run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual(stopped.exception.kind, flows_module.LOGGED_OUT)
+        self.assertNotIn(("key", flows_module.KEY_BACK), device.actions)
+
+    def test_an_unknown_screen_is_logged_by_its_own_words(self):
+        events = []
+        device = FakeDevice([lines(("Something new", 400))])
+        with self.assertRaises(StepFailed):
+            run(Flows(device, lambda **e: events.append(e)).discard_until_feed())
+        unknown = [e for e in events if e.get("event") == "unknown screen"]
+        self.assertTrue(unknown and "Something new" in unknown[0]["screen"])
+
     def test_the_home_screen_weather_widget_is_not_a_location_prompt_and_facebook_is_reopened(self):
         """Erika Marguerite, December 2026: "turn on location" in the launcher's weather widget was answered with
         Back eight times, and Facebook was never opened again."""

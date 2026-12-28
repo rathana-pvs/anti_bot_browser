@@ -22,6 +22,8 @@ import os
 import sys
 import time
 
+import psutil
+
 from backend.config import PROFILES_DIR
 from backend.services import android_devices, android_setup
 from backend.services.adb_client import AdbError
@@ -29,7 +31,39 @@ from backend.services.android_devices import CONTROL_USER_ID, _client
 from backend.services.android_network import AGENT_PACKAGE, AgentRefused, STATUS_TIMEOUT_S, agent_call
 from backend.stores import accounts as account_store
 
+from backend.core.resources import phone_reservations as reservations
+
 HOLDER = "maintenance:companion_update"
+
+# A reservation another process holds always counts as live here. The app's own settle step drops an
+# "auto" one that has no process yet (a job still opening its account); from outside the backend that
+# took a phone from a starting job (Caroline Thompson, December 2026). This tool only ever waits.
+_own_settle = reservations._settle
+reservations._settle = lambda key: (reservations._load().get(key) if (reservations._load().get(key) or {}).get("run_id")
+                                    not in (None, reservations.RUN_ID) else _own_settle(key))
+
+
+def hold(serial: str) -> bool:
+    """A queued job's hold, written with this process already attached, so the app never sees it as stale."""
+    if android_devices.phone_connected_now(serial) is False:
+        return False
+    try:
+        android_devices.ensure_not_rooted(serial)
+    except android_devices.PhoneRooted:
+        return False
+    with android_devices._store_lock, reservations._locked():
+        if android_devices._switching(serial):
+            return False
+        _, current = reservations._find(serial)
+        if current is not None:
+            return False
+        record = {"phone": reservations._resolve(serial), "holder": HOLDER, "profile_id": None,
+                  "attempt_id": None, "recovery": reservations.AUTO, "state": reservations.ACTIVE,
+                  "run_id": reservations.RUN_ID, "acquired_at": reservations._now(),
+                  "pid": os.getpid(), "pid_started": psutil.Process().create_time()}
+        reservations._load()[record["phone"]] = record
+        reservations._save()
+        return True
 BACK_S = 45
 
 
@@ -64,10 +98,9 @@ def update(serial: str, bundled: str, dry_run: bool) -> str:
         return f"skipped: no account user with the companion app ({installed})"
     if dry_run:
         return f"would update {installed} -> {bundled} through user {candidates[0][1]}"
-    if not android_devices.hold_for_job(serial, HOLDER):
-        return f"skipped: busy, rooted or offline ({android_devices.job_on(serial) or 'not held'})"
+    if not hold(serial):
+        return "skipped: busy, rooted or offline; run again later"
     try:
-        android_devices.attach_job_process(serial, HOLDER, os.getpid())
         current = client.current_user(serial)
         # The user on screen first (no switch needed); else one not resting after a proxy change, in case
         # Android wants the user shown for its install check.

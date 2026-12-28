@@ -213,6 +213,13 @@ class AccountBlocked(Exception):
 
 
 IDENTITY_VERIFICATION = "identity_verification_required"  # as ACCOUNT_BLOCK_ERRORS names it
+LOGGED_OUT = "logged_out"
+
+
+def logged_out_message(lines: list[Line]) -> str:
+    """What a person reads when Facebook is logged out: the screen's own words, so it is never taken for a
+    screen the steps did not know."""
+    return f"Facebook is logged out on this phone; it shows {texts(lines, 8)}. Log this account in again on the phone."
 
 
 def blocked_fields(blocked: AccountBlocked) -> dict:
@@ -314,7 +321,7 @@ class Flows:
     def check_account(self, lines: list[Line]) -> None:
         if screen.logged_out(lines):
             self.device.snapshot(f"logged_out_{int(time.time())}")
-            raise AccountBlocked("Facebook shows its login screen: the account is logged out")
+            raise AccountBlocked(logged_out_message(lines), kind=LOGGED_OUT)
         if screen.identity_check(lines):
             self.device.snapshot(f"checkpoint_{int(time.time())}")
             raise AccountBlocked(f"Facebook asks to confirm this account's identity: {texts(lines, 6)}",
@@ -680,7 +687,14 @@ class Flows:
                 if await self._relaunch_if_left(launches):
                     launches += 1
                     continue
-                self.log(event="unknown screen", action="back", detail=str(unknown)[:200])
+                shown = str(unknown).split("screen shows ", 1)[-1]
+                if screen.LOGGED_OUT_WINDOW in (await asyncio.to_thread(dev.focus) or ""):
+                    dev.snapshot(f"logged_out_{int(time.time())}")
+                    raise AccountBlocked(f"Facebook is logged out on this phone; it shows {shown[:300]}. "
+                                         "Log this account in again on the phone.", kind=LOGGED_OUT)
+                # The screen's own words, not the list of what was looked for: the list hid a logged-out
+                # screen for days (December 2026).
+                self.log(event="unknown screen", action="back", screen=shown[:400])
                 await dev.key(KEY_BACK)
                 continue
             # A checkpoint shows the "facebook" logo too, so it is told apart before Back is tried.
