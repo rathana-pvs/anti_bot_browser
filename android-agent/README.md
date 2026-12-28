@@ -57,6 +57,14 @@ installs only an APK that matches that SHA-256. Commit both files together.
 A phone with a debug build installed must have it uninstalled from each user before the release
 build can be installed, because the two are signed with different keys.
 
+### Getting a new release onto the phones
+
+Once the desktop app with the new bundle is installed and Install/update runtime has run, each phone
+updates the next time one of its accounts opens with no other account running on it. To update every
+connected phone at once instead, run `tools/update_companion_all.py` from the runtime folder (see its
+header): it holds each phone like a queued job, installs once per phone, and checks that running VPNs
+come back.
+
 ## Try it on a phone
 
 Setup normally runs from the app. `tools/agent_poc.py` remains for testing: it runs one step at a time (install, always-on, start, set-proxy, status,
