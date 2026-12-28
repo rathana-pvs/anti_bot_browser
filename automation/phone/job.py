@@ -13,6 +13,7 @@ Outcomes:
 from __future__ import annotations
 
 import asyncio
+import os
 import random
 import uuid
 from typing import Callable
@@ -20,6 +21,7 @@ from typing import Callable
 from backend.services.adb_client import AdbError
 
 from phone.device import KEY_HOME, PhoneError, media_mime
+from phone.media_fix import is_fragmented_mp4, remux_to_plain_mp4
 from phone.flows import comment_looks, AccountBlocked, CommentUncertain, Flows, PostItem, PublishUncertain, StepFailed
 
 
@@ -31,10 +33,29 @@ def _media_name(path: str) -> str:
 
 
 async def _put_media(flows: Flows, path: str) -> str:
+    name = _media_name(path)
+    playable = await _playable_copy(flows, path) if name.endswith(".mp4") else None
     try:
-        return await asyncio.to_thread(flows.device.put_media, path, _media_name(path))
+        return await asyncio.to_thread(flows.device.put_media, playable or path, name)
     except (PhoneError, AdbError) as error:
         raise StepFailed(f"media: {error}") from error
+    finally:
+        if playable:
+            os.unlink(playable)
+
+
+async def _playable_copy(flows: Flows, path: str) -> str | None:
+    """A plain-MP4 copy of a fragmented MP4, which the gallery would list as 00:00 and Facebook's
+    picker would refuse to open; None when the file is fine as it is."""
+    if not await asyncio.to_thread(is_fragmented_mp4, path):
+        return None
+    try:
+        copy = await asyncio.to_thread(remux_to_plain_mp4, path)
+    except Exception as error:  # PyAV raises its own errors for a broken file
+        raise StepFailed(f"media: the video is a fragmented MP4 the phone's gallery cannot read, and "
+                         f"converting it failed ({error}); re-export it as a normal MP4") from error
+    flows.log(event="media", action="remuxed fragmented MP4 to a plain MP4")
+    return copy
 
 
 async def run_post(device, item: PostItem, media_path: str, log: Callable[..., None], *,
