@@ -1,3 +1,21 @@
+# Version 3.4.7
+
+- **Phone accounts can use Decodo proxies.** Moving a phone account to a
+  Decodo proxy (isp.decodo.com) failed with "host must be an IP address",
+  because the phone only takes a proxy by its IP. The PC now looks the name
+  up and gives the phone the IP, and the phone's tunnel check counts it as
+  the account's Decodo proxy.
+- **Long reel captions no longer time out.** Typing a long caption used up
+  the time allowed for Facebook to get ready, so the reel failed just as
+  Post became ready and showed "Waiting for network".
+- **Reels from some editors open in Facebook again.** Some MP4 files showed
+  as 00:00 long in the phone gallery, so Facebook's reel editor never opened.
+  They are now converted to a normal MP4 before going to the phone; your
+  uploaded file is not changed. Includes everything in 3.4.6.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.6
 
 - **Pause batch works while jobs are running.** Pausing a busy batch could
