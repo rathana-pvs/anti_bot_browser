@@ -39,7 +39,13 @@ export function PhoneNetworkCard({ profile, proxies, devices, onChanged, canChan
   const [replacement, setReplacement] = useState('');
   // The central server's cities, offered even when this PC holds no free proxy from it.
   const central = useCentralAuto('phone');
-  const sourceFilter = useProxySourceFilter(choices, replacement, undefined, central.source);
+  // A pick from another source would stay listed under the new one; clear it instead. A "new proxy from
+  // the server" pick stays while its choices are still offered (all sources, or the central one).
+  const sourceFilter = useProxySourceFilter(choices, replacement, (inSource, sourceId) => {
+    if (!replacement || inSource.some(item => item.id === replacement)) return;
+    if (isCentralAuto(replacement) && (!sourceId || sourceId === central.source?.id)) return;
+    setReplacement('');
+  }, central.source);
   const autoOptions = !sourceFilter.source || sourceFilter.source === central.source?.id ? central.options : [];
   const location = useProxyLocationFilter(sourceFilter.filtered, replacement);
   const [replacing, setReplacing] = useState(false);
