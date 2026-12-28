@@ -1,3 +1,14 @@
+# Version 3.4.9
+
+- **Reels wait for Reel settings to load.** On some accounts, Facebook opens
+  Reel settings with a spinner and a grey Share now before its caption field
+  appears. That was taken for a layout change and the reel stopped. It now
+  waits for the caption field, up to a minute, and taps nothing meanwhile.
+  Includes everything in 3.4.8.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.8
 
 - **Logged-out phone accounts say so.** Facebook's newer logged-out screen
