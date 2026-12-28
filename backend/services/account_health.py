@@ -118,7 +118,9 @@ def _entry(execution: dict, kind: str) -> dict | None:
     if at is None:
         return None
     entry = {"at": at, "kind": kind or "post", "status": status, "error": (execution.get("error") or "")[:200]}
-    if requires_identity_verification(execution):
+    # A phone job that met Facebook's identity check marks the account only: an uncertain post stays uncertain,
+    # since the check can come after the publish tap while the post is still uploading.
+    if requires_identity_verification(execution) or execution.get("account_block") == "identity_verification_required":
         entry["attention_reason"] = "identity_verification_required"
     elif execution.get('error') == ACCOUNT_BLOCK_ERRORS['account_locked']:
         entry['attention_reason'] = 'account_locked'

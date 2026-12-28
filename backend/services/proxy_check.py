@@ -189,6 +189,25 @@ def save_check(proxy_id: str, check: dict) -> dict | None:
         return dict(proxy)
 
 
+def refresh_exit(proxy_id: str) -> dict | None:
+    """The quick check only (about 2 s, a few KB: no speed samples): the proxy's exit IP and place now, saved on
+    its pool entry. None when the exit could not be measured. Used when a phone saw an exit the pool did not know."""
+    proxy = next((p for p in proxy_service.load_proxy_pool() if p.get("id") == proxy_id), None)
+    if not proxy:
+        raise LookupError("Proxy not found")
+    geo = quick_check(proxy).get("geo")
+    if not geo or not geo.get("exit_ip"):
+        return None
+    with proxy_service._proxy_assignment_lock:
+        pool = proxy_service.load_proxy_pool(raise_errors=True)
+        entry = next((p for p in pool if p.get("id") == proxy_id), None)
+        if entry is None:
+            return None
+        entry.update(geo)
+        proxy_service.save_proxy_pool(pool, raise_errors=True)
+        return dict(entry)
+
+
 def check_one(proxy_id: str) -> dict:
     proxy = next((p for p in proxy_service.load_proxy_pool() if p.get("id") == proxy_id), None)
     if not proxy:

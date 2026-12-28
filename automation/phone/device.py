@@ -293,6 +293,27 @@ class PhoneDevice:
         except AdbError:
             return None
 
+    def launch_facebook(self) -> str:
+        """Facebook started by its launcher intent in this Android user, as its icon would start it: the
+        activity Android itself resolves for the launcher, never a deep link into a screen. Returns the
+        activity started. Raises PhoneError when Android names none or refuses to start it."""
+        try:
+            found = self.client.shell(self.serial, "cmd", "package", "resolve-activity", "--brief", "--user",
+                                      str(self.user_id), "-a", "android.intent.action.MAIN",
+                                      "-c", "android.intent.category.LAUNCHER", FACEBOOK, timeout=10)
+            activity = next((line.strip() for line in reversed(found.splitlines())
+                             if line.strip().startswith(FACEBOOK + "/")), None)
+            if not activity:
+                raise PhoneError(f"Android has no launcher activity for {FACEBOOK} in user {self.user_id}")
+            started = self.client.shell(self.serial, "am", "start", "--user", str(self.user_id),
+                                        "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+                                        "-n", activity, timeout=15)
+        except AdbError as error:
+            raise PhoneError(f"Facebook could not be started by its launcher intent: {error}") from error
+        if "Error" in started:
+            raise PhoneError(f"Facebook could not be started by its launcher intent: {started.strip()[:200]}")
+        return activity
+
     def keyboard_shown(self) -> bool:
         """The on-screen keyboard is up. A swipe over it would gesture-type words into the focused field."""
         try:

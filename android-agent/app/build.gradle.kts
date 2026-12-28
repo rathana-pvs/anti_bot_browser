@@ -26,8 +26,8 @@ android {
         minSdk = 33
         // Below 34 so the VPN service needs no foreground-service type declaration yet.
         targetSdk = 33
-        versionCode = 6
-        versionName = "0.3.2"
+        versionCode = 7
+        versionName = "0.3.3"
         ndk { abiFilters += listOf("arm64-v8a") }
         externalNativeBuild {
             ndkBuild {

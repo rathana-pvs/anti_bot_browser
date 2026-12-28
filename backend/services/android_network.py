@@ -100,6 +100,58 @@ def evaluate_check(check: dict, proxy: dict) -> tuple[str, str | None]:
     return "verified", None
 
 
+def _recheck_moved_exit(check: dict, proxy: dict, state: str, reason: str | None) -> tuple[str, str | None]:
+    """An ISP proxy's port can be given a new exit IP between checks (Decodo, December 2026: three phones on one
+    port all left from 66.93.238.212, hours after the pool saw 198.145.170.160). The proxy's exit is looked up again
+    from this PC (the quick check, a couple of seconds; only on a mismatch); only when the PC sees the very IP the phone saw is the phone's traffic known to go through it. A move
+    to another timezone is a trip: every account on the proxy rests as after a proxy change ("travelling"), and
+    this open waits, as the phone's time was set to the old place before the check."""
+    phone_exit = (check.get("exit") or {}).get("ip")
+    if not phone_exit or not proxy.get("exit_ip") or phone_exit == proxy.get("exit_ip") or not proxy.get("id"):
+        return state, reason
+    from backend.services import proxy_check
+    try:
+        fresh = proxy_check.refresh_exit(proxy["id"])  # the quick check: no speed test
+    except Exception:
+        return state, reason
+    if not fresh or fresh.get("exit_ip") != phone_exit:
+        return state, reason
+    if fresh.get("timezone") != proxy.get("timezone"):
+        hours = _start_travel(proxy, fresh)
+        return "travelling", (f"This proxy's exit moved to {phone_exit} in {fresh.get('timezone') or 'an unknown timezone'}: "
+                              f"the account is travelling there and rests about {hours:g} h before anything runs.")
+    proxy.update(fresh)
+    return evaluate_check(check, proxy)
+
+
+_PLACE_KEYS = ("city", "region", "country_code", "timezone")
+
+
+def _start_travel(before: dict, after: dict) -> float:
+    """The rest after a proxy change, started for every account on the proxy whose exit moved from `before` to
+    `after` (pool entries): each waits as long as a person would need for the trip. Returns the longest rest, hours."""
+    from datetime import datetime, timezone
+    from backend.services import account_activity, account_hold
+    now = datetime.now(timezone.utc)
+    old, new = ({key: place.get(key) for key in _PLACE_KEYS} for place in (before, after))
+    longest = 0.0
+    for profile_id in dict.fromkeys([*(after.get("profile_ids") or before.get("profile_ids") or []),
+                                     *([after["profile_id"]] if after.get("profile_id") else [])]):
+        profile_dir = PROFILES_DIR / str(profile_id)
+        with _write_lock:
+            try:
+                config = account_store.read(profile_dir)
+            except (OSError, ValueError):
+                continue
+            if (config.get("network") or {}).get("proxy_id") != before.get("id"):
+                continue  # the pool's list can lag behind a reassignment
+            account_hold.note_proxy_change(config, now, old, new, account_activity.last_active(profile_id, config, now))
+            account_store.write(profile_dir, config)
+        restart = (config.get("account") or {}).get("proxy_restart") or {}
+        longest = max(longest, float(restart.get("rest_hours") or restart.get("travel_hours") or 0))
+    return round(longest, 1)
+
+
 def evaluate_direct_check(check: dict) -> tuple[str, str | None]:
     """A Direct account needs only to reach the internet; its exit is the phone's own IP."""
     if not (check.get("exit") or {}).get("ip"):
@@ -138,6 +190,8 @@ def verify(profile_id: str) -> dict:
             exit_info = check.get("exit") or {}
             result.update(exit_ip=exit_info.get("ip"), exit_timezone=exit_info.get("timezone"))
             state, reason = evaluate_direct_check(check) if direct else evaluate_check(check, proxy)
+            if not direct and state == "blocked":
+                state, reason = _recheck_moved_exit(check, proxy, state, reason)
     except AdbError as exc:
         state, reason = "not_set_up", str(exc)
     result.update(status=state, reason=reason)
@@ -190,6 +244,14 @@ def open_account(profile_id: str, job: bool = False, progress: Callable[[str], N
                 if user.running and user.user_id not in (CONTROL_USER_ID, user_id):
                     client.stop_user(serial, user.user_id)
                     stopped.append(user.user_id)
+        # An older companion app is replaced here, before the proxy check uses it.
+        from backend.services import android_setup  # it imports this module
+        companion = android_setup.update_companion_if_outdated(profile_id, client, report)
+        if companion.get("restarted_user"):
+            switch = android_devices.switch_and_wait(client, serial, user_id, progress)
+            if not switch["ready"]:
+                return {"ready": False, "reason": switch["reason"], "switch": switch, "stopped_users": stopped,
+                        "timezone_set": zone_set, "network": None, "companion": companion}
         # A Direct account is where the phone is: the zone its own internet measured, else this PC's.
         zone = (proxy or {}).get("timezone") or (_direct_zone(config) if direct else None)
         if zone:
@@ -223,6 +285,8 @@ def open_account(profile_id: str, job: bool = False, progress: Callable[[str], N
         network = _verify_until_ready(profile_id, report) if proxy or direct else {"status": "no_proxy", "reason": None}
     ready = network["status"] in ("verified", "no_proxy")
     return {"ready": ready, "reason": None if ready else network.get("reason"), "switch": switch,
+            "companion": companion,
+            "travelling": network["status"] == "travelling",
             "stopped_users": stopped, "timezone_set": zone_set, "network": network, "privacy": privacy}
 
 

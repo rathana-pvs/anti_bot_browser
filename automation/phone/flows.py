@@ -1,7 +1,8 @@
 """Facebook flows on a phone, done the way a person would: launcher icon, feed, Gallery, profile picture.
 
-Every step reads the screen with OCR and taps what it sees; Facebook is never started or steered by an
-intent from the shell. A step that does not reach its screen fails the job with a report. Nothing after
+Every step reads the screen with OCR and taps what it sees. Facebook is opened by its icon; only when that
+cannot reach the feed is it started once by its launcher intent (the same start the icon makes), and it is
+never steered by an intent into a screen. A step that does not reach its screen fails the job with a report. Nothing after
 the publish tap is ever retried: an unconfirmed publish is uncertain, not failed. The one exception is
 Facebook's own "Try again" on a reel it says it stopped uploading, which re-sends the same pending reel.
 """
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from phone import screen
-from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME
+from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME, PhoneError
 from phone.screen import Line, Point, match, texts
 
 # A URL or long digit run that nobody types on a phone; paste is used so the caption lands verbatim.
@@ -203,7 +204,21 @@ class NotAReel(StepFailed):
 
 
 class AccountBlocked(Exception):
-    """Logged out or stopped by Facebook: the account needs review."""
+    """Logged out or stopped by Facebook: the account needs review. `kind` is "identity_verification_required" when
+    Facebook asks it to confirm its identity, so the account is marked for that and not as logged out."""
+
+    def __init__(self, message: str = "", kind: str | None = None):
+        super().__init__(message)
+        self.kind = kind
+
+
+IDENTITY_VERIFICATION = "identity_verification_required"  # as ACCOUNT_BLOCK_ERRORS names it
+
+
+def blocked_fields(blocked: AccountBlocked) -> dict:
+    """What a result says about a stopped account."""
+    kind = getattr(blocked, "kind", None)
+    return {"account_blocked": True, **({"account_block": kind} if kind else {})}
 
 
 class UploadRetried(Exception):
@@ -300,6 +315,10 @@ class Flows:
         if screen.logged_out(lines):
             self.device.snapshot(f"logged_out_{int(time.time())}")
             raise AccountBlocked("Facebook shows its login screen: the account is logged out")
+        if screen.identity_check(lines):
+            self.device.snapshot(f"checkpoint_{int(time.time())}")
+            raise AccountBlocked(f"Facebook asks to confirm this account's identity: {texts(lines, 6)}",
+                                 kind=IDENTITY_VERIFICATION)
         if screen.checkpoint(lines):
             self.device.snapshot(f"checkpoint_{int(time.time())}")
             raise AccountBlocked(f"Facebook stopped the account: {texts(lines, 6)}")
@@ -309,6 +328,14 @@ class Flows:
         if not found:
             return False
         kind, action, point = found
+        # A checkpoint can offer Not now too; it is never dismissed as a pop-up (Caroline Thompson, December 2026:
+        # "Confirm identity" was closed twice while her reel uploaded). It stops the job and holds the account.
+        self.check_account(lines)
+        # The launcher's own widgets are no pop-up: the weather widget's "Location unavailable… turn on location"
+        # passed for a location prompt, and Back on the home screen, eight times over, kept Facebook from being
+        # opened again (Erika Marguerite, Ella Jones, December 2026). A real dialog has its own window in front.
+        if "launcher" in (await asyncio.to_thread(self.device.focus) or "").casefold():
+            return False
         self.log(event="interruption", kind=kind, context=texts(lines, 4))
         if action == "tap":
             await self.device.tap(point)
@@ -518,9 +545,21 @@ class Flows:
 
     # --- feed ---------------------------------------------------------------------------------
     async def open_feed(self) -> None:
-        """Facebook on its feed, scrolled to the top, with nothing half-made left open."""
-        await self._launch_facebook()
-        await self.discard_until_feed()
+        """Facebook on its feed, scrolled to the top, with nothing half-made left open. When its icon cannot get
+        there (no icon found, Facebook closing, a screen the steps do not know), Facebook is started once by its
+        launcher intent and the feed is looked for again. A stopped account is never retried this way."""
+        try:
+            await self._launch_facebook()
+            await self.discard_until_feed()
+        except StepFailed as by_icon:
+            self.log(event="launch", place="launcher intent", reason=str(by_icon)[:200])
+            try:
+                activity = await asyncio.to_thread(self.device.launch_facebook)
+            except PhoneError as refused:
+                raise StepFailed(f"{by_icon}; the launcher intent failed too: {refused}") from by_icon
+            self.log(event="launch", place="launcher intent", activity=activity)
+            await self.device.settle(quiet=1.0, timeout=LAUNCH_WAIT_S)
+            await self.discard_until_feed()
 
     async def _home_screen(self) -> list[Line]:
         """The phone awake on its home screen, with no sheet over it (Android's contact sharing): its lines.

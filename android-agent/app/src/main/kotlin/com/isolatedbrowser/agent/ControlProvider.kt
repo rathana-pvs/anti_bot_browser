@@ -18,7 +18,11 @@ import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.URL
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
 /**
@@ -154,20 +158,41 @@ class ControlProvider : ContentProvider() {
      * Measures from inside this Android user, through the tunnel: this app is not excluded from
      * its own VPN, so its requests take the same path as every other app's.
      */
+    /**
+     * The four probes run at the same time: each makes its own connection through the proxy, so none
+     * depends on another, and the check takes as long as the slowest one instead of all of them added up
+     * (December 2026: about 17 s one after another on a Pixel). Each keeps its own timeouts, and the reply
+     * has the same keys as before.
+     */
     private fun check(): JSONObject {
-        val json = JSONObject().put("ok", true)
-        // Mapped DNS answers with addresses from 100.64.0.0/10; anything else came from outside the tunnel.
-        json.put("dns", runCatching {
-            val address = InetAddress.getByName("ipwho.is")
-            JSONObject().put("address", address.hostAddress).put("via_tunnel", inMappedRange(address))
-        }.getOrElse { JSONObject().put("error", it.message ?: "lookup failed") })
-        json.put("exit", runCatching { exitIp() }.getOrElse { JSONObject().put("error", it.message ?: "request failed") })
-        // Literal addresses skip DNS. A bare TCP connect is not evidence: the engine accepts
-        // connections locally before reaching the proxy, so only a completed HTTPS reply counts.
-        json.put("trace_ipv4", runCatching { traceIp("1.1.1.1") }.getOrElse { JSONObject().put("error", it.message ?: "request failed") })
-        json.put("trace_ipv6", runCatching { traceIp("[2606:4700:4700::1111]") }.getOrElse { JSONObject().put("error", it.message ?: "request failed") })
-        return json
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            // Mapped DNS answers with addresses from 100.64.0.0/10; anything else came from outside the tunnel.
+            val dns = pool.probe("lookup failed") {
+                val address = InetAddress.getByName("ipwho.is")
+                JSONObject().put("address", address.hostAddress).put("via_tunnel", inMappedRange(address))
+            }
+            val exit = pool.probe("request failed") { exitIp() }
+            // Literal addresses skip DNS. A bare TCP connect is not evidence: the engine accepts
+            // connections locally before reaching the proxy, so only a completed HTTPS reply counts.
+            val traceV4 = pool.probe("request failed") { traceIp("1.1.1.1") }
+            val traceV6 = pool.probe("request failed") { traceIp("[2606:4700:4700::1111]") }
+            return JSONObject().put("ok", true)
+                .put("dns", dns.result()).put("exit", exit.result())
+                .put("trace_ipv4", traceV4.result()).put("trace_ipv6", traceV6.result())
+        } finally {
+            pool.shutdownNow()
+        }
     }
+
+    /** One probe on the pool; its failure becomes `{"error": ...}` as before, never the whole check's. */
+    private fun ExecutorService.probe(fallback: String, block: () -> JSONObject): Future<JSONObject> =
+        submit(Callable { runCatching(block).getOrElse { JSONObject().put("error", it.message ?: fallback) } })
+
+    /** Bounded even if a probe's own timeouts did not fire: two 10 s timeouts plus a margin. */
+    private fun Future<JSONObject>.result(): JSONObject =
+        runCatching { get(PROBE_LIMIT_S, TimeUnit.SECONDS) }
+            .getOrElse { JSONObject().put("error", "no reply within $PROBE_LIMIT_S s") }
 
     private fun exitIp(): JSONObject {
         val connection = URL("https://ipwho.is/").openConnection() as HttpURLConnection
@@ -211,6 +236,7 @@ class ControlProvider : ContentProvider() {
         const val TRY_TIMEOUT_MS = 30000L
         const val TRY_RETRY_MS = 3000L
         const val CLIPBOARD_TIMEOUT_S = 5L
+        const val PROBE_LIMIT_S = 25L
     }
 
     /** `content write` streams a file in for [MediaWriter]; only ADB shell and root may. */
