@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from backend.config import ROOT_DIR
 from backend.services.proxy_quality import is_poor, normalize_proxy
-from backend.services import proxy_sources
+from backend.services import proxy_address, proxy_sources
 from backend.db.runtime import database_for
 from backend.stores import sql_proxies
 
@@ -347,9 +347,10 @@ def proxy_timezone(proxy_id: str | None) -> str | None:
 
 def find_proxy(host: str, port: int, username: str) -> dict | None:
     """The pool entry for a phone's proxy, matched on host, port and username: providers often
-    serve many proxies from one gateway address that differ only by username."""
+    serve many proxies from one gateway address that differ only by username. A phone holds a
+    host-name proxy by the IP it looks up to (proxy_address), so that IP matches the named entry."""
     return next((dict(p) for p in load_proxy_pool()
-                 if p.get("host") == host and str(p.get("port")) == str(port)
+                 if proxy_address.same_host(p.get("host"), host) and str(p.get("port")) == str(port)
                  and (p.get("username") or "") == (username or "")), None)
 
 
@@ -363,7 +364,8 @@ def hold_phone_proxy(profile_id: str, host: str, port: int, username: str, passw
     """
     with _proxy_assignment_lock:
         pool = load_proxy_pool()
-        same = [p for p in pool if p.get("host") == host and str(p.get("port")) == str(port)]
+        same = [p for p in pool if p.get("host") == host and str(p.get("port")) == str(port)] or \
+            [p for p in pool if proxy_address.same_host(p.get("host"), host) and str(p.get("port")) == str(port)]
         # Central server entries share the relay's address and differ by username.
         entry = next((p for p in same if (p.get("username") or "") == (username or "")), None) or \
             next((p for p in same if not p.get("lease_id")), None)

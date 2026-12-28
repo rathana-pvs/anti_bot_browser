@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 from backend.config import PROFILES_DIR
-from backend.services import android_devices, android_network, android_ownership, proxy_service
+from backend.services import android_devices, android_network, android_ownership, proxy_address, proxy_service
 from backend.services.adb_client import FACEBOOK_PACKAGE, AdbClient, AdbError
 from backend.services.android_devices import CONTROL_USER_ID, DeviceNotFound, _client
 from backend.services.android_network import AGENT_PACKAGE, STATUS_TIMEOUT_S, agent_call
@@ -159,7 +159,8 @@ def _allow_vpn(ctx: _Context) -> None:
 
 
 def _proxy_args(proxy: dict) -> dict:
-    return {"host": proxy["host"], "port": int(proxy["port"]),
+    """A host name is sent as the IPv4 address it looks up to: the companion app takes only an IP."""
+    return {"host": proxy_address.phone_host(proxy["host"]), "port": int(proxy["port"]),
             "username": proxy.get("username") or "", "password": proxy.get("password") or ""}
 
 
@@ -171,11 +172,12 @@ def _proxy(ctx: _Context) -> str | None:
         raise StepFailed("This account has no proxy. Choose one, then retry.")
     if not proxy.get("password") and proxy.get("held_by_phone"):
         raise StepFailed("This PC doesn't have this proxy's password. Make this PC primary first.")
-    if not all(part.isdigit() for part in str(proxy["host"]).split(".")):
-        raise StepFailed("Phone accounts need a proxy given by its IP address, not a host name.")
     if (proxy.get("type") or "socks5") != "socks5":
         raise StepFailed("Phone accounts need a SOCKS5 proxy.")
-    args = _proxy_args(proxy)
+    try:
+        args = _proxy_args(proxy)
+    except ValueError as exc:
+        raise StepFailed(str(exc)) from exc
     if agent_call(ctx.client, ctx.serial, ctx.user_id, "same_proxy", STATUS_TIMEOUT_S, args).get("same"):
         return
     agent_call(ctx.client, ctx.serial, ctx.user_id, "set_config", STATUS_TIMEOUT_S, args)

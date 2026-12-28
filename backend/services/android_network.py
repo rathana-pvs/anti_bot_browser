@@ -15,7 +15,7 @@ import time
 from typing import Any, Callable
 
 from backend.config import PROFILES_DIR
-from backend.services import android_devices, proxy_service
+from backend.services import android_devices, proxy_address, proxy_service
 from backend.services.adb_client import AdbClient, AdbError
 from backend.services.android_agent import (  # noqa: F401  (re-exported)
     AGENT_AUTHORITY, AGENT_PACKAGE, AgentRefused, agent_call, parse_agent_reply,
@@ -72,7 +72,9 @@ def evaluate_status(status: dict, proxy: dict | None, direct: bool = False) -> t
     if not status.get("service_running") or not status.get("tunnel_up") or not status.get("engine_running"):
         return "blocked", status.get("last_error") or "The companion app's tunnel is not running."
     expected = f"{proxy.get('host')}:{proxy.get('port')}"
-    if status.get("proxy") != expected:
+    phone_host, _, phone_port = str(status.get("proxy") or "").rpartition(":")
+    # A host-name proxy runs on the phone by the IP it looks up to (proxy_address).
+    if not (phone_port == str(proxy.get("port")) and proxy_address.same_host(proxy.get("host"), phone_host)):
         return "blocked", f"The phone uses proxy {status.get('proxy') or 'none'}, not this account's {expected}."
     if not status.get("always_on") or not status.get("lockdown"):
         return "blocked", "Always-on VPN or its lockdown (kill switch) is off, so traffic could leave without the proxy."

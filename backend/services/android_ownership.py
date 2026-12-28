@@ -22,7 +22,7 @@ from typing import Any
 from backend.config import DATA_DIR, PROFILES_DIR
 from backend.db import settings as settings_store
 from backend.db.runtime import database_for
-from backend.services import account_activity, account_hold, android_devices, android_network, proxy_service, proxy_sources
+from backend.services import account_activity, account_hold, android_devices, android_network, proxy_address, proxy_service, proxy_sources
 from backend.services.adb_client import AdbClient, AdbError
 from backend.services.android_devices import CONTROL_USER_ID, DeviceNotFound, _client
 from backend.services.android_network import AGENT_PACKAGE, STATUS_TIMEOUT_S, AgentRefused, agent_call
@@ -352,7 +352,8 @@ def _try_proxy(client: AdbClient, serial: str, user_id: int, entry: dict) -> dic
 
 
 def _proxy_args(entry: dict) -> dict:
-    return {"host": entry["host"], "port": int(entry["port"]),
+    """The proxy as the companion app takes it: a host name is sent as the IPv4 address it looks up to."""
+    return {"host": proxy_address.phone_host(entry["host"]), "port": int(entry["port"]),
             "username": entry.get("username") or "", "password": entry.get("password") or ""}
 
 
