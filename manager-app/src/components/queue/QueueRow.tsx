@@ -35,7 +35,9 @@ export function QueueThumb({ item, onPreview, size = 'sm' }: { item: QueueExecut
   return <button type="button" onClick={(e) => { e.stopPropagation(); onPreview?.(); }} aria-label={`Preview ${item.media_file}`}
     className={cn(box, 'relative shrink-0 overflow-hidden border border-zinc-800 bg-black hover:border-blue-500 transition-colors')}>
     {video ? <>
-      <video src={url} className="w-full h-full object-cover opacity-80" preload={size === 'lg' ? 'metadata' : 'none'} />
+      {/* Only the large thumb gets a player: WebKitGTK opens files for every <video>, even with preload
+          "none", so one per queue row ran the window out of open files and left it blank. */}
+      {size === 'lg' && <video src={url} className="w-full h-full object-cover opacity-80" preload="metadata" />}
       <span className="absolute inset-0 flex items-center justify-center bg-black/30"><Play className="w-4 h-4 text-white fill-white" /></span>
     </> : <img src={url} alt="" loading="lazy" className="w-full h-full object-cover" onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }} />}
   </button>;
