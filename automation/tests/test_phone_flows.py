@@ -318,11 +318,11 @@ class ReelEditorButtonTests(unittest.TestCase):
         self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)  # the gallery cell, then Next
         self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
 
-    def loading_device(self, before, ready_at):
-        """`before` screens in order, then the "New reel" composer spinning (a greyed Share now) until
+    def loading_device(self, before, ready_at, title="New reel"):
+        """`before` screens in order, then the composer (`title`) spinning (a greyed Share now) until
         `ready_at` seconds of virtual time, then its caption field."""
-        loading = [Line("New reel", (296.0, 100.0)), Line("Share now", (330.0, 1160.0))]
-        composer = [Line("New reel", (296.0, 100.0)), Line("Add a caption...", (100.0, 574.0)), *toolbar("Share now")]
+        loading = [Line(title, (296.0, 100.0)), Line("Share now", (330.0, 1160.0))]
+        composer = [Line(title, (296.0, 100.0)), Line("Describe your reel...", (100.0, 574.0)), *toolbar("Share now")]
 
         class Loading(FakeDevice):
             async def read(self):
@@ -346,6 +346,20 @@ class ReelEditorButtonTests(unittest.TestCase):
         device = self.loading_device([lines(("Gallery", 280))], ready_at=30)
         run(Flows(device, lambda **e: None)._pick_reel())
         self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)  # the gallery cell only
+
+    def test_next_into_a_loading_reel_settings_waits_for_its_caption_field(self):
+        """profile_440, December 2026: Reel settings opened with a spinner and a grey Share now, and the job
+        stopped, taking it for an editor button that would post."""
+        device = self.loading_device([lines(("Gallery", 280)), toolbar("Next")], ready_at=40, title="Reel settings")
+        run(Flows(device, lambda **e: None)._pick_reel())
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)  # the gallery cell, then Next
+        self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
+
+    def test_a_reel_settings_that_never_loads_fails_without_tapping_share_now(self):
+        device = self.loading_device([lines(("Gallery", 280)), toolbar("Next")], ready_at=10_000, title="Reel settings")
+        with self.assertRaisesRegex(StepFailed, "still loading"):
+            run(Flows(device, lambda **e: None)._pick_reel())
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)
 
     def test_a_new_reel_that_never_loads_fails_without_tapping_share_now(self):
         device = self.loading_device([lines(("Gallery", 280)), toolbar("Next")], ready_at=10_000)

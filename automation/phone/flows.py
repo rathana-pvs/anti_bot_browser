@@ -76,10 +76,15 @@ def _reel_processing(lines: list[Line]) -> bool:
     return bool(match(lines, "Processing", whole=True))
 
 
+# The composer's titles. "Reel settings" is the same step on other accounts, and also opens with a spinner
+# and a grey Share now before its caption field draws (profile_440, December 2026: the job stopped there).
+REEL_COMPOSER_TITLES = ("New reel", "Reel settings")
+
+
 def _reel_composer_loading(lines: list[Line]) -> bool:
-    """The "New reel" composer still loading its video: a spinner where the caption field will be, and a
-    greyed-out Share now that must not be taken for an editor button that would post."""
-    return (bool(match(lines, "New reel", whole=True)) and not _reel_composer_shown(lines)
+    """A reel composer still loading its video: a spinner where the caption field will be, and a greyed-out
+    Share now that must not be taken for an editor button that would post."""
+    return (any(match(lines, title, whole=True) for title in REEL_COMPOSER_TITLES) and not _reel_composer_shown(lines)
             and not screen.reel_editor_shown(lines))
 
 
@@ -1101,15 +1106,15 @@ class Flows:
         await self.wait_for("composer with media", REEL_CAPTION_PROMPTS, timeout=REEL_COMPOSER_LOAD_S)
 
     async def _wait_loading_composer(self) -> list[Line]:
-        """The "New reel" composer is up but still loading: its caption field is waited for. Nothing is tapped,
-        as its Share now would post."""
+        """A reel composer ("New reel", "Reel settings") is up but still loading: its caption field is waited
+        for. Nothing is tapped, as its Share now would post."""
         self.log(event="reel composer", state="loading", action="wait for the caption field")
         try:
             _, _, lines = await self.wait_for("composer with media", REEL_CAPTION_PROMPTS, timeout=REEL_COMPOSER_LOAD_S,
                                               evidence=False)
         except StepFailed as slow:
             self.device.snapshot(f"fail_reel_composer_loading_{int(time.time())}")
-            raise StepFailed(f"reel composer: New reel was still loading after {REEL_COMPOSER_LOAD_S} s; "
+            raise StepFailed(f"reel composer: still loading after {REEL_COMPOSER_LOAD_S} s; "
                              "nothing was tapped") from slow
         return lines
 
