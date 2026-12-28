@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backend.config import AUTOMATION_RUNNER, automation_runner
-from backend.services import android_devices, android_jobs, automation_service
+from backend.services import queue_scheduler, android_devices, android_jobs, automation_service
 from backend.services import container_lifecycle as lifecycle
 from backend.tests.queue_fakes import patch_queue_loads
 
@@ -122,6 +122,16 @@ def test_the_post_and_its_comment_finish_in_one_job(world, monkeypatch):
     assert args[args.index("--comment") + 1] == "First!"
     assert android_devices.job_on(SERIAL) is None  # released
     assert android_jobs.due_comments(world["queue"], time.time()) == []  # no follow-up
+
+
+def test_a_post_on_the_personal_profile_is_skipped_not_retried(world, monkeypatch):
+    runner(monkeypatch, world, [], {"status": "skipped_personal_profile",
+                                    "reason": "Facebook is on the personal profile, not a Page, so nothing was posted."})
+    result = asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    ex = execution(world)
+    assert result["status"] == "skipped_personal_profile" and ex["status"] == "skipped_personal_profile"
+    assert "personal profile" in ex["error"]
+    assert ex["status"] not in queue_scheduler.RUNNABLE_STATUSES
 
 
 @pytest.mark.parametrize("comment, sent, status", [
@@ -364,6 +374,50 @@ def test_a_warming_visit_that_finds_the_account_stopped_holds_it(world, monkeypa
     monkeypatch.setattr(android_jobs, "put_on_hold", lambda pid, note: held.append(pid))
     asyncio.run(android_jobs.execute_queue_phone(warming_claim(world)))
     assert execution(world)["status"] == "skipped_auth_required" and held == ["phone_1"]
+
+
+def test_an_account_that_starts_travelling_waits_instead_of_failing(world, monkeypatch):
+    monkeypatch.setattr(android_jobs.android_network, "open_account", lambda pid, job=False: {
+        "ready": False, "travelling": True, "reason": "This proxy's exit moved: the account is travelling there"})
+    result = asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    assert result["status"] == "deferred" and execution(world)["status"] == "pending"
+    assert not execution(world).get("retry_count")
+    assert android_devices.job_on(SERIAL) is None
+
+
+def test_an_identity_check_after_the_publish_tap_is_a_clear_error_and_holds_the_account(world, monkeypatch):
+    """Caroline Thompson, December 2026: "Confirm identity" came up while her reel uploaded."""
+    held = []
+    runner(monkeypatch, world, [{"event": "about_to_publish"}],
+           {"status": "uncertain", "reason": "Facebook asks to confirm this account's identity: Confirm identity",
+            "account_blocked": True, "account_block": "identity_verification_required"})
+    monkeypatch.setattr(android_jobs, "put_on_hold", lambda pid, note: held.append((pid, note)))
+    asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    ex = execution(world)
+    # An error that says what Facebook wants, never uncertain; and never run again by the queue.
+    assert ex["status"] == "skipped_auth_required" and ex["account_block"] == "identity_verification_required"
+    assert ex["error"] == android_jobs.IDENTITY_AFTER_TAP_ERROR and "confirm its identity" in ex["error"]
+    assert ex["publish_tapped_at"] and ex["status"] not in queue_scheduler.RUNNABLE_STATUSES
+    assert held == [("phone_1", android_jobs.IDENTITY_HOLD_NOTE)]
+
+
+def test_an_identity_check_before_the_tap_says_so(world, monkeypatch):
+    held = []
+    runner(monkeypatch, world, [], {"status": "blocked", "reason": "Facebook asks to confirm this account's identity",
+                                    "account_blocked": True, "account_block": "identity_verification_required"})
+    monkeypatch.setattr(android_jobs, "put_on_hold", lambda pid, note: held.append(note))
+    asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    ex = execution(world)
+    assert ex["status"] == "skipped_auth_required" and "identity verification" in ex["error"]
+    assert held == [android_jobs.IDENTITY_HOLD_NOTE]
+
+
+def test_a_logout_keeps_the_general_note(world, monkeypatch):
+    held = []
+    runner(monkeypatch, world, [], {"status": "blocked", "reason": "logged out", "account_blocked": True})
+    monkeypatch.setattr(android_jobs, "put_on_hold", lambda pid, note: held.append(note))
+    asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    assert held == [android_jobs.PHONE_BLOCKED_NOTE] and "account_block" not in execution(world)
 
 
 def test_a_warming_visit_waits_for_a_busy_phone(world, monkeypatch):

@@ -20,7 +20,7 @@ from backend.config import PROFILES_DIR
 from backend.services import android_devices, android_network, android_ownership, proxy_address, proxy_service
 from backend.services.adb_client import FACEBOOK_PACKAGE, AdbClient, AdbError
 from backend.services.android_devices import CONTROL_USER_ID, DeviceNotFound, _client
-from backend.services.android_network import AGENT_PACKAGE, STATUS_TIMEOUT_S, agent_call
+from backend.services.android_network import AGENT_PACKAGE, STATUS_TIMEOUT_S, AgentRefused, agent_call
 from backend.services.profile_service import utc_now
 from backend.stores import accounts as account_store
 
@@ -65,9 +65,9 @@ class StepFailed(Exception):
 
 
 class _Context:
-    def __init__(self, profile_id: str):
+    def __init__(self, profile_id: str, client: AdbClient | None = None):
         self.profile_id = profile_id
-        self.client: AdbClient = _client()
+        self.client: AdbClient = client or _client()
         self.reload()
 
     def reload(self) -> None:
@@ -286,6 +286,70 @@ ACTIONS: dict[str, Callable[[_Context], None]] = {
     "phone_settings": _phone_settings, "network": _network, "facebook": _facebook,
     "save_details": _save_details,
 }
+
+
+# --- Update on open ------------------------------------------------------------------------------
+
+# After an update Android restarts the Always-on VPN by itself; this long is it waited for before the
+# kill-switch step restarts the user.
+COMPANION_BACK_S = 30.0
+
+
+def _version(name: str | None) -> tuple[int, ...] | None:
+    parts = [int(part) for part in (name or "").split("-")[0].split(".") if part.isdigit()]
+    return tuple(parts) if parts else None
+
+
+def companion_outdated(installed: str | None, bundled: str | None) -> bool:
+    """Only an older version is replaced: never a newer one another PC installed, never an unknown one."""
+    have, want = _version(installed), _version(bundled)
+    return bool(have and want and have < want)
+
+
+def update_companion_if_outdated(profile_id: str, client: AdbClient | None = None,
+                                 report: Callable[[str], None] = lambda _message: None) -> dict:
+    """While an account opens: the bundled companion app installed over an older one, then this user's VPN
+    and kill switch back before its proxy is checked.
+
+    The app's code is shared by every user on the phone, so one update serves them all, and it waits while
+    another account's user runs: its VPN would drop in the middle of that account's work. A failed update
+    leaves the old app, which still works, and is tried again at the next open. `restarted_user` says the
+    user had to be restarted for its kill switch, so it is no longer on screen."""
+    ctx = _Context(profile_id, client)
+    try:
+        manifest = bundled_agent()
+    except StepFailed:
+        return {"updated": False}
+    installed = ctx.client.package_version(ctx.serial, AGENT_PACKAGE)
+    bundled = manifest.get("version_name")
+    if not companion_outdated(installed, bundled):
+        return {"updated": False}
+    others = [user.user_id for user in ctx.client.users(ctx.serial)
+              if user.running and user.user_id not in (CONTROL_USER_ID, ctx.user_id)]
+    if others:
+        return {"updated": False, "waiting": f"other accounts are running on this phone (users {others})"}
+    report(f"Updating the companion app to {bundled}…")
+    restarted = False
+    try:
+        _companion_app(ctx)
+        _allow_vpn(ctx)
+        _proxy(ctx)
+        if not android_network.is_direct(ctx.config):
+            deadline = time.monotonic() + COMPANION_BACK_S
+            while True:
+                try:
+                    if _kill_switch_on(ctx.status()):
+                        break
+                except (AdbError, AgentRefused):
+                    pass  # the new app answers once Android has started it again
+                if time.monotonic() >= deadline:
+                    _kill_switch(ctx)
+                    restarted = True
+                    break
+                time.sleep(POLL_S)
+    except (StepFailed, AdbError, AgentRefused, ValueError) as exc:
+        return {"updated": False, "from": installed, "to": bundled, "error": str(exc)[:300], "restarted_user": restarted}
+    return {"updated": True, "from": installed, "to": bundled, "restarted_user": restarted}
 
 
 # --- Progress and runs ---------------------------------------------------------------------------

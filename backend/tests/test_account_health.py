@@ -197,6 +197,20 @@ def test_publishing_identity_restriction_needs_attention_even_after_warming():
     assert compute(config(), history + [entry(.5)], NOW)['stage'] != 'attention'
 
 
+def test_a_phone_identity_check_marks_the_account():
+    """Caroline Thompson, December 2026: "Confirm identity" came up while her reel uploaded."""
+    from backend.services import queue_safety
+    execution = {"status": "uncertain", "error": "no confirmation within 180 s after the publish tap",
+                 "account_block": "identity_verification_required", "ended_at": NOW.isoformat(),
+                 "scheduled_at": NOW.isoformat(), "profile_id": "phone_1", "execution_id": "e1"}
+    assert account_health._entry(execution, "reel")["attention_reason"] == "identity_verification_required"
+    assert not queue_safety.repair_identity_verification_skip(execution)  # never relabelled as not published
+    assert execution["status"] == "uncertain"
+    history = posts(12) + [dict(entry(1, "skipped_auth_required", kind="reel"), attention_reason="identity_verification_required")]
+    health = compute(config(), history, NOW)
+    assert health["stage"] == "attention" and "identity verification" in health["reason"]
+
+
 @pytest.mark.parametrize('reason', ['identity_verification_required', 'account_locked'])
 def test_a_passed_check_after_a_publishing_block_clears_attention(reason):
     block = dict(entry(5, 'skipped_auth_required', kind='reel'), attention_reason=reason, execution_id='blocked')

@@ -23,9 +23,14 @@ export const recoveryCancellable = (item: QueueExecutionItem) => Boolean(item.ne
 export const commentNeedsRetry = (item: QueueExecutionItem) => item.first_comment_status === 'failed_input_not_found'
   && [null, undefined, 'failed_to_start', 'failed_before_submission', 'running'].includes(item.comment_retry_status);
 
+export const needsIdentityCheck = (item: QueueExecutionItem) =>
+  item.status === 'skipped_auth_required' && item.account_block === 'identity_verification_required';
+
 export function sectionOf(item: QueueExecutionItem): QueueSectionKey {
   if (ACTIVE_STATUSES.has(item.status)) return 'now';
   if (FAILED_STATUSES.has(item.status) || UNCERTAIN_STATUSES.has(item.status)) return 'attention';
+  // Facebook asks the account to confirm its identity: an error a person must act on, not a quiet skip.
+  if (needsIdentityCheck(item)) return 'attention';
   if (hasOpenRecovery(item)) return 'attention';
   if (item.status === 'published' && commentNeedsRetry(item)) return 'attention';
   if (WAITING_STATUSES.has(item.status)) return 'next';
@@ -51,6 +56,7 @@ const formatClock = (seconds = 0) => `${Math.floor(seconds / 60)}:${String(Math.
 /** One plain-language line that explains the row without opening it. */
 export function describe(item: QueueExecutionItem): string {
   if (item.status === 'skipped_auth_required') return item.error || 'Facebook requires login or verification before this account can post.';
+  if (item.status === 'skipped_personal_profile') return 'Skipped · Facebook was on the personal profile, not a Page.';
   if (item.status === 'skipped_phone_offline') return 'Skipped · the phone was not connected when the rest of the batch finished.';
   if (item.status === 'failed_after_publish') return 'Post was clicked but not found afterwards. Check before retrying.';
   if (UNCERTAIN_STATUSES.has(item.status)) return item.post_type === 'live'

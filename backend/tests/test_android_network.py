@@ -46,6 +46,9 @@ def account(tmp_path, monkeypatch):
     monkeypatch.setattr(account_activity, "ACTIVITY_FILE", tmp_path / "account_activity.json")
     phone = FakePhone()
     monkeypatch.setattr(android_network, "_client", lambda: phone)
+    # The PC's own check of the proxy: by default it sees the exit the pool already knows.
+    from backend.services import proxy_check
+    monkeypatch.setattr(proxy_check, "refresh_exit", lambda proxy_id: dict(PROXY))
     return phone, root / "profile_020" / "config.json"
 
 
@@ -98,6 +101,56 @@ def test_any_traffic_outside_the_proxy_blocks(account, change, reason):
     assert result["status"] == "blocked" and reason in result["reason"]
 
 
+MOVED = {"exit": {"ip": "66.93.238.212", "timezone": "America/Los_Angeles"},
+         "trace_ipv4": {"ip": "66.93.238.212", "location": "US"}}
+
+
+def pc_sees(monkeypatch, **fresh):
+    from backend.services import proxy_check
+    seen = []
+    monkeypatch.setattr(proxy_check, "refresh_exit", lambda proxy_id: seen.append(proxy_id) or {**PROXY, **fresh})
+    return seen
+
+
+def test_a_proxy_exit_that_moved_passes_once_the_pc_sees_the_same_new_ip(account, monkeypatch):
+    """Decodo, December 2026: three phones on one port left from a new exit hours after the pool's check."""
+    phone, _ = account
+    phone.replies["check"] = reply({**CHECK, **MOVED})
+    seen = pc_sees(monkeypatch, exit_ip="66.93.238.212")
+    result = android_network.verify("profile_020")
+    assert (result["status"], result["exit_ip"]) == ("verified", "66.93.238.212")
+    assert seen == ["la"]
+
+
+def test_a_phone_exit_the_pc_does_not_see_through_the_proxy_stays_blocked(account, monkeypatch):
+    phone, _ = account
+    phone.replies["check"] = reply({**CHECK, **MOVED})
+    pc_sees(monkeypatch, exit_ip="198.145.170.160")
+    result = android_network.verify("profile_020")
+    assert result["status"] == "blocked" and "leaves from 66.93.238.212" in result["reason"]
+
+
+def test_an_exit_that_moved_to_another_timezone_starts_the_trip_for_every_account_on_it(account, monkeypatch, tmp_path):
+    phone, config = account
+    other = tmp_path / "profiles" / "profile_021"
+    other.mkdir()
+    (other / "config.json").write_text(json.dumps({"id": "profile_021", "name": "2", "network": {"mode": "pool", "proxy_id": "la"}}))
+    moved = tmp_path / "profiles" / "profile_022"   # listed on the proxy but already given another one
+    moved.mkdir()
+    (moved / "config.json").write_text(json.dumps({"id": "profile_022", "name": "3", "network": {"mode": "pool", "proxy_id": "ny"}}))
+    from backend.services import account_activity
+    monkeypatch.setattr(account_activity, "last_active", lambda *a, **k: None)
+    phone.replies["check"] = reply({**CHECK, **MOVED})
+    pc_sees(monkeypatch, exit_ip="66.93.238.212", timezone="America/New_York", country_code="US",
+            profile_ids=["profile_020", "profile_021", "profile_022"])
+    result = android_network.verify("profile_020")
+    assert result["status"] == "travelling" and "travelling there" in result["reason"]
+    for path in (config, other / "config.json"):
+        restart = json.loads(path.read_text())["account"]["proxy_restart"]
+        assert restart["travel_until"] > restart["since"]
+    assert "account" not in json.loads((moved / "config.json").read_text())
+
+
 def test_missing_companion_app_is_not_set_up(account):
     phone, config = account
     phone.replies["status"] = "Error while accessing provider:com.isolatedbrowser.agent.control\n"
@@ -131,6 +184,12 @@ class FakeTwoUserPhone(FakePhone):
 
     def focused_window(self, serial):
         return "com.google.android.apps.nexuslauncher/.NexusLauncherActivity"
+
+    agent_version = None  # the companion app's version on the phone; None: the bundled one
+
+    def package_version(self, serial, package):
+        from backend.services import android_setup
+        return self.agent_version or json.loads(android_setup.AGENT_MANIFEST.read_text())["version_name"]
 
     def users(self, serial):
         return [adb_client.AndroidUser(uid, str(uid), 0, uid in self.running) for uid in (0, 11, 12)]
@@ -368,3 +427,64 @@ def test_automation_does_not_open_an_account_while_location_is_still_on(two_user
     assert result["ready"] is False and "Location" in result["reason"]
     # Opening by hand still works, so the user can look at the phone.
     assert android_network.open_account("profile_020")["privacy"]["blocking"]
+
+
+def test_an_outdated_companion_app_is_updated_while_the_account_opens(two_users, account, monkeypatch):
+    from backend.services import android_setup
+    phone = two_users
+    phone.agent_version = "0.1.0"
+    done = []
+    for step in ("_companion_app", "_allow_vpn", "_proxy"):
+        monkeypatch.setattr(android_setup, step, lambda ctx, step=step: done.append(step))
+    monkeypatch.setattr(android_setup, "_kill_switch", lambda ctx: done.append("_kill_switch"))
+    opened = android_network.open_account("profile_020", job=True)
+    assert done == ["_companion_app", "_allow_vpn", "_proxy"]   # the VPN came back by itself: no user restart
+    assert opened["companion"]["updated"] and opened["companion"]["from"] == "0.1.0"
+    assert opened["ready"]
+
+
+@pytest.mark.parametrize("installed, bundled, outdated", [
+    ("0.3.2", "0.3.3", True), ("0.3.3", "0.3.3", False), ("0.4.0", "0.3.3", False),
+    ("0.2.0-poc", "0.3.3", True), (None, "0.3.3", False), ("0.3.10", "0.3.9", False),
+])
+def test_only_an_older_companion_app_is_replaced(installed, bundled, outdated):
+    from backend.services import android_setup
+    assert android_setup.companion_outdated(installed, bundled) is outdated
+
+
+def test_the_update_waits_while_another_account_runs_on_the_phone(two_users, monkeypatch):
+    """The app's code is shared by the phone's users: an update would drop the other account's VPN."""
+    from backend.services import android_setup
+    two_users.agent_version = "0.1.0"
+    two_users.running = {0, 11, 13}
+    two_users.users = lambda serial: [adb_client.AndroidUser(uid, str(uid), 0, uid in two_users.running) for uid in (0, 11, 13)]
+    monkeypatch.setattr(android_setup, "_companion_app", lambda ctx: (_ for _ in ()).throw(AssertionError("no install")))
+    result = android_setup.update_companion_if_outdated("profile_020", two_users)
+    assert not result["updated"] and "other accounts are running" in result["waiting"]
+
+
+def test_a_vpn_that_does_not_come_back_restarts_the_user_and_the_account_is_shown_again(two_users, account, monkeypatch):
+    from backend.services import android_setup
+    two_users.agent_version = "0.1.0"
+    for step in ("_companion_app", "_allow_vpn", "_proxy"):
+        monkeypatch.setattr(android_setup, step, lambda ctx: None)
+    monkeypatch.setattr(android_setup, "COMPANION_BACK_S", 0)
+    monkeypatch.setattr(android_setup, "_kill_switch_on", lambda status: False)
+    restarts = []
+    monkeypatch.setattr(android_setup, "_kill_switch", lambda ctx: restarts.append(ctx.user_id))
+    switches = []
+    real_switch = android_devices.switch_and_wait
+    monkeypatch.setattr(android_devices, "switch_and_wait",
+                        lambda *a, **k: switches.append(a[2]) or real_switch(*a, **k))
+    opened = android_network.open_account("profile_020", job=True)
+    assert restarts == [11] and switches == [11, 11]   # shown again after the restart
+    assert opened["companion"]["restarted_user"] and opened["ready"]
+
+
+def test_a_failed_update_keeps_the_old_app_and_the_open_goes_on(two_users, account, monkeypatch):
+    from backend.services import android_setup
+    two_users.agent_version = "0.1.0"
+    monkeypatch.setattr(android_setup, "_companion_app",
+                        lambda ctx: (_ for _ in ()).throw(android_setup.StepFailed("Android refused the install")))
+    opened = android_network.open_account("profile_020", job=True)
+    assert opened["companion"]["error"] == "Android refused the install" and opened["ready"]

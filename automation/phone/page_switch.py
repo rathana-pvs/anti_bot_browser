@@ -23,7 +23,7 @@ from typing import Callable
 from backend.services.adb_client import AdbError
 
 from phone.device import KEY_BACK, KEY_HOME, PhoneError
-from phone.flows import AccountBlocked, Flows, StepFailed
+from phone.flows import AccountBlocked, Flows, StepFailed, blocked_fields
 from phone.page_create import (CREATE_IN_MENU, MENU_NAME_LEFT_PX, MENU_NAME_ROW_PX, SEE_ALL_PROFILES, SWITCH_OFFER,
                                SWITCHED, SWITCHER_ARROW_X, PageCreator, menu_closed, menu_name_line, same_name)
 from phone.screen import (PAGE_INTRO, Line, feed_bar, match, page_header, page_intro, personal_header, same_screen, squash,
@@ -461,7 +461,7 @@ async def run_page_switch(device, log: Callable[..., None]) -> dict:
                     device.snapshot(f"page_switch_not_switched_{int(time.time())}")
                     result["reason"] = f"Tapped {tapped!r} in the profile switcher, but the account still acts as the person."
     except AccountBlocked as blocked:
-        result.update(status="blocked", reason=str(blocked), account_blocked=True)
+        result.update(status="blocked", reason=str(blocked), **blocked_fields(blocked))
     except (StepFailed, PhoneError, AdbError) as failure:
         result["reason"] = str(failure)[:400]
         device.snapshot(f"page_switch_failed_{int(time.time())}")

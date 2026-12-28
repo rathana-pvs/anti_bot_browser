@@ -22,7 +22,8 @@ from backend.services.adb_client import AdbError
 
 from phone.device import KEY_HOME, PhoneError, media_mime
 from phone.media_fix import is_fragmented_mp4, remux_to_plain_mp4
-from phone.flows import comment_looks, AccountBlocked, CommentUncertain, Flows, PostItem, PublishUncertain, StepFailed
+from phone.flows import (comment_looks, AccountBlocked, CommentUncertain, Flows, PostItem, PublishUncertain, StepFailed,
+                         blocked_fields)
 
 
 EXTENSION = {"image/jpeg": ".jpg", "image/png": ".png", "video/mp4": ".mp4"}
@@ -58,6 +59,26 @@ async def _playable_copy(flows: Flows, path: str) -> str | None:
     return copy
 
 
+class PersonalProfile(Exception):
+    """Facebook acts as the person, not a Page: posts go out only as a Page, so the job is skipped."""
+
+
+async def acting_as(flows: Flows) -> str | None:
+    """"page", "profile", or None when the ☰ menu could not tell; the menu is closed again."""
+    from phone.page_switch import PageSwitcher  # it builds on Flows
+    kind, _ = await PageSwitcher(flows).acting_as("post_check")
+    return kind
+
+
+async def _require_page(flows: Flows) -> None:
+    """Faraknimela Corputty, December 2026: on the personal profile, a reel went to the plain post composer and
+    failed there. Only a menu that reads as the person's skips the post; one that could not tell lets it go on."""
+    kind = await acting_as(flows)
+    flows.log(event="identity", acting_as=kind)
+    if kind == "profile":
+        raise PersonalProfile("Facebook is on the personal profile, not a Page, so nothing was posted.")
+
+
 async def run_post(device, item: PostItem, media_path: str, log: Callable[..., None], *,
                    comment_now: bool = True,
                    before_publish: Callable[[], None] = lambda: None) -> dict:
@@ -74,6 +95,8 @@ async def run_post(device, item: PostItem, media_path: str, log: Callable[..., N
         await flows.open_feed()
         result["stage"] = "warm"
         await flows.warm(scrolls=3)
+        result["stage"] = "identity"
+        await _require_page(flows)
         result["stage"] = "compose"
         await flows.start_post(item)
         result["stage"] = "publish"
@@ -99,9 +122,11 @@ async def run_post(device, item: PostItem, media_path: str, log: Callable[..., N
                 result.update(await _comment_after_publish(flows, item, tapped))
     except AccountBlocked as blocked:
         # After the publish tap the post may exist even though the account is now stopped.
-        result.update(status="uncertain" if tapped else "blocked", reason=str(blocked), account_blocked=True)
+        result.update(status="uncertain" if tapped else "blocked", reason=str(blocked), **blocked_fields(blocked))
     except PublishUncertain as unconfirmed:
         result.update(status="uncertain", reason=str(unconfirmed))
+    except PersonalProfile as personal:  # raised before anything is composed, so never after the tap
+        result.update(status="skipped_personal_profile", reason=str(personal))
     except Exception as failure:  # a dropped stream counts too: after the tap it is never "failed"
         result.update(status="uncertain" if tapped else "failed", reason=f"{type(failure).__name__}: {failure}"[:400])
     finally:
@@ -126,7 +151,7 @@ async def run_comment(device, item: PostItem, log: Callable[..., None], *, publi
             result.update(await _comment(flows, item, device.now() - published_ago,
                                          waits=comment_looks(item.kind, published_ago)))
     except AccountBlocked as blocked:
-        result.update(comment="blocked", reason=str(blocked), account_blocked=True)
+        result.update(comment="blocked", reason=str(blocked), **blocked_fields(blocked))
     finally:
         if result.get("comment") == "posted":
             await _after_success(flows)
@@ -141,7 +166,7 @@ async def run_get_ready(device, log: Callable[..., None]) -> dict:
         await flows.get_ready()
         result = {"status": "ready"}
     except AccountBlocked as blocked:
-        result = {"status": "blocked", "reason": str(blocked), "account_blocked": True}
+        result = {"status": "blocked", "reason": str(blocked), **blocked_fields(blocked)}
     except Exception as failure:
         result = {"status": "failed", "reason": f"{type(failure).__name__}: {failure}"[:400]}
     await _home(flows)
@@ -171,7 +196,7 @@ async def run_warming(device, options: dict, log: Callable[..., None],
         result["stage"] = "browse"
         result.update(await flows.visit(options, should_stop), status="completed")
     except AccountBlocked as blocked:
-        result.update(status="blocked", reason=str(blocked), account_blocked=True)
+        result.update(status="blocked", reason=str(blocked), **blocked_fields(blocked))
     except Exception as failure:
         result.update(reason=f"{type(failure).__name__}: {failure}"[:400])
     log(event=result["status"], stage=result["stage"], reason=result.get("reason"))
@@ -185,7 +210,7 @@ async def _comment_after_publish(flows: Flows, item: PostItem, published_at: flo
     try:
         return await _comment(flows, item, published_at)
     except AccountBlocked as blocked:
-        return {"comment": "blocked", "comment_reason": str(blocked)[:300], "account_blocked": True}
+        return {"comment": "blocked", "comment_reason": str(blocked)[:300], **blocked_fields(blocked)}
     except Exception as failure:  # e.g. a dropped stream: the send tap may have happened, so never again
         flows.log(event="comment_uncertain", reason=f"{type(failure).__name__}: {failure}"[:300])
         return {"comment": "uncertain", "comment_reason": f"{type(failure).__name__}: {failure}"[:300]}

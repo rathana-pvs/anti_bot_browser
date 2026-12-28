@@ -356,11 +356,19 @@ def logged_out(lines: list[Line]) -> bool:
     return bool(match(lines, "Log in", exact=True) and match(lines, "Create new account"))
 
 
+# Facebook asks the account to prove who it is. "Confirm identity" came with a Not now under it (Caroline
+# Thompson, December 2026, during a reel's upload).
+IDENTITY_PROMPTS = ("Confirm your identity", "Confirm identity", "We need to confirm")
+
+
+def identity_check(lines: list[Line]) -> bool:
+    return any(match(lines, text) for text in IDENTITY_PROMPTS)
+
+
 def checkpoint(lines: list[Line]) -> bool:
     """Facebook stopped the account: a checkpoint, a confirm-identity, a confirm-you're-human or a suspension screen."""
-    return any(match(lines, text) for text in (
-        "Confirm your identity", "We suspended your account", "Your account has been locked",
-        "We need to confirm", "account is restricted", "confirm you're human", "confirm that you're human"))
+    return identity_check(lines) or any(match(lines, text) for text in (
+        "We suspended your account", "Your account has been locked", "account is restricted", "confirm you're human", "confirm that you're human"))
 
 
 # A location prompt: Android's own permission dialog or Facebook's request to turn location on.

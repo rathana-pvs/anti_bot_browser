@@ -26,7 +26,7 @@ from backend.services.adb_client import AdbError
 from backend.services.mailbox_otp import Mailbox, MailboxError
 
 from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME, PhoneError
-from phone.flows import AccountBlocked, Flows, StepFailed
+from phone.flows import AccountBlocked, Flows, StepFailed, blocked_fields
 from phone.screen import Line, Point, feed_bar, feed_title, match, menu_before_logo, same_screen, squash, texts
 
 # The way there, as Facebook's Android app shows it (December 2026): the ☰ left of the "facebook" logo opens
@@ -531,7 +531,7 @@ async def run_email_update(device, values: dict, log: Callable[..., None], dry_r
         if outcome == "needs_password":
             result["reason"] = "Facebook asked for the account's password and none is saved."
     except AccountBlocked as blocked:
-        result.update(status="blocked", reason=str(blocked), account_blocked=True)
+        result.update(status="blocked", reason=str(blocked), **blocked_fields(blocked))
     except (StepFailed, PhoneError, AdbError, MailboxError) as failure:
         result["reason"] = str(failure)[:400]
         device.snapshot(f"email_update_failed_{int(time.time())}")

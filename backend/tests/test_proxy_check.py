@@ -224,3 +224,16 @@ def test_a_run_always_checks_poor_proxies_again(pool):
     assert runner.start(at_once=2, measure_fn=lambda p: check(), baseline_fn=lambda: None)['skipped'] == 1
     _wait(runner)
     assert pool()['p2']['group'] == 'Available' and pool()['p3']['group'] == 'Available'
+
+
+def test_refresh_exit_saves_the_new_exit_without_a_speed_test(tmp_path, monkeypatch):
+    from backend.services import proxy_check, proxy_service
+    pool = tmp_path / "pool.json"
+    pool.write_text(json.dumps([{"id": "p1", "host": "isp.example", "port": 10006, "exit_ip": "198.145.170.160",
+                                 "timezone": "America/New_York"}]))
+    monkeypatch.setattr(proxy_service, "PROXY_POOL_FILE", pool)
+    monkeypatch.setattr(proxy_check, "quick_check", lambda proxy: {"geo": {"exit_ip": "66.93.238.212", "timezone": "America/Chicago"}})
+    monkeypatch.setattr(proxy_check, "timed_sample", lambda *a: (_ for _ in ()).throw(AssertionError("no speed test")))
+    fresh = proxy_check.refresh_exit("p1")
+    assert (fresh["exit_ip"], fresh["timezone"]) == ("66.93.238.212", "America/Chicago")
+    assert json.loads(pool.read_text())[0]["exit_ip"] == "66.93.238.212"

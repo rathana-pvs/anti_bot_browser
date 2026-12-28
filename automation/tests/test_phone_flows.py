@@ -61,6 +61,9 @@ class FakeDevice:
     def focus(self):
         return "com.facebook.katana/.LoginActivity"
 
+    def launch_facebook(self):
+        raise phone_device.PhoneError("no launcher intent on this fake phone")
+
     def image(self):
         return self.images.pop(0) if len(self.images) > 1 else (self.images[0] if self.images else None)
 
@@ -489,6 +492,80 @@ class FeedTests(unittest.TestCase):
         with self.assertRaises(StepFailed):
             run(flows.discard_until_feed())
         self.assertEqual(len(reopened), 2)
+
+    def test_when_the_icon_cannot_reach_the_feed_facebook_is_started_by_its_launcher_intent(self):
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+
+        class IntentOpens(FakeDevice):
+            started = 0
+
+            def launch_facebook(self):
+                self.started += 1
+                self.screens = [feed]
+                return "com.facebook.katana/.LoginActivity"
+
+        device = IntentOpens([lines(("Play Store", 900))])   # no Facebook icon anywhere
+        events = []
+        run(Flows(device, lambda **e: events.append(e)).open_feed())
+        self.assertEqual(device.started, 1)
+        self.assertTrue(any(e.get("place") == "launcher intent" and e.get("activity") for e in events))
+
+    def test_an_intent_that_fails_too_fails_the_step_with_both_reasons(self):
+        class Refused(FakeDevice):
+            def launch_facebook(self):
+                raise phone_device.PhoneError("Android has no launcher activity")
+
+        with self.assertRaises(StepFailed) as failed:
+            run(Flows(Refused([lines(("Play Store", 900))]), lambda **e: None).open_feed())
+        self.assertIn("icon was not found", str(failed.exception))
+        self.assertIn("launcher intent failed too", str(failed.exception))
+
+    def test_a_stopped_account_is_not_retried_by_intent(self):
+        class Never(FakeDevice):
+            def launch_facebook(self):
+                raise AssertionError("must not start Facebook again")
+
+        device = Never([lines(("Play Store", 900)), lines(("Facebook", 500)), lines(("Confirm your identity", 300))])
+        with self.assertRaises(AccountBlocked):
+            run(Flows(device, lambda **e: None).open_feed())
+
+    def test_the_home_screen_weather_widget_is_not_a_location_prompt_and_facebook_is_reopened(self):
+        """Erika Marguerite, December 2026: "turn on location" in the launcher's weather widget was answered with
+        Back eight times, and Facebook was never opened again."""
+        home = lines(("Mon, Dec 28", 280), ("Facebook", 650), ("Location unavailable", 1200),
+                     ("info near you, turn on location", 1285), ("Settings", 1400), ("Play Store", 1800))
+
+        class Launcher(FakeDevice):
+            def focus(self):
+                return "com.google.android.apps.nexuslauncher/.NexusLauncherActivity"
+
+        device = Launcher([home])
+        flows = Flows(device, lambda **e: None)
+        reopened = []
+
+        async def launch():
+            reopened.append(1)
+        flows._launch_facebook = launch
+        with self.assertRaises(StepFailed):
+            run(flows.discard_until_feed())
+        self.assertEqual(len(reopened), flows_module.LAUNCHES)
+        self.assertFalse(run(flows.close_interruption(home)))
+
+    def test_confirm_identity_is_a_checkpoint_never_closed_with_not_now(self):
+        """Caroline Thompson, December 2026: Not now was tapped on it twice while her reel uploaded."""
+        prompt = lines(("Confirm identity", 300), ("Not now", 900))
+        device = FakeDevice([prompt])
+        with self.assertRaises(AccountBlocked) as stopped:
+            run(Flows(device, lambda **e: None).close_interruption(prompt))
+        self.assertEqual(stopped.exception.kind, flows_module.IDENTITY_VERIFICATION)
+        self.assertFalse(any(a[0] == "tap" for a in device.actions))
+
+
+    def test_a_location_prompt_over_facebook_is_still_refused(self):
+        prompt = lines(("Turn on location", 600), ("Not now", 900))
+        device = FakeDevice([prompt])
+        self.assertTrue(run(Flows(device, lambda **e: None).close_interruption(prompt)))
+        self.assertEqual(device.actions, [("tap", prompt[1].point)])
 
     def test_the_contact_sharing_sheet_is_closed_before_the_drawer_swipe(self):
         sheet = lines(("Play Store", 900), ("Add your info", 990), ("Share your contact info", 1025),
@@ -2368,6 +2445,12 @@ class PageHeaderTests(unittest.TestCase):
 
 
 class JobTests(unittest.TestCase):
+    def setUp(self):
+        # The ☰ menu check before composing: these accounts act as a Page unless a test says otherwise.
+        acting = patch.object(job, "acting_as", lambda flows: asyncio.sleep(0, "page"))
+        acting.start()
+        self.addCleanup(acting.stop)
+
     def run_job(self, publish=None, wait=None, start=None, comment=None, comment_now=True, kind="photo", look=None):
         device = FakeDevice()
         events = []
@@ -2480,6 +2563,31 @@ class JobTests(unittest.TestCase):
                                           lambda **e: None))
         self.assertEqual((result["status"], result["stage"]), ("failed", "compose"))
         self.assertIn("stayed open", result["reason"])
+
+    def test_a_post_on_the_personal_profile_is_skipped_before_anything_is_composed(self):
+        """Faraknimela Corputty, December 2026: posts go out only as a Page."""
+        composed = []
+
+        async def start(self_, item):
+            composed.append(item)
+        with patch.object(job, "acting_as", lambda flows: asyncio.sleep(0, "profile")):
+            result, device, _ = self.run_job(start=start)
+        self.assertEqual((result["status"], result["stage"]), ("skipped_personal_profile", "identity"))
+        self.assertIn("personal profile", result["reason"])
+        self.assertEqual(composed, [])
+        self.assertEqual(device.deleted, ["content://agent/media/1"])
+
+    def test_a_menu_that_could_not_tell_lets_the_post_go_on(self):
+        with patch.object(job, "acting_as", lambda flows: asyncio.sleep(0, None)):
+            result, _, _ = self.run_job()
+        self.assertEqual(result["status"], "published")
+
+    def test_an_identity_check_during_the_upload_is_marked_on_the_uncertain_post(self):
+        async def checkpoint(self_, item, at):
+            raise AccountBlocked("Facebook asks to confirm this account's identity", kind=flows_module.IDENTITY_VERIFICATION)
+        result, _, _ = self.run_job(wait=checkpoint)
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual(result["account_block"], flows_module.IDENTITY_VERIFICATION)
 
     def test_logged_out_before_the_tap_blocks_the_account(self):
         async def logged_out(self_, item):
@@ -2667,3 +2775,32 @@ class PostingScreenFixTests(unittest.TestCase):
         device = FakeDevice([self.INTRO, lines(*self.FEED)])
         run(Flows(device, lambda **e: None).discard_until_feed())
         self.assertEqual([a for a in device.actions if a[0] in ("tap", "key")], [("tap", (540.0, 97.0))])
+
+
+class LaunchIntentTests(unittest.TestCase):
+    class Client:
+        def __init__(self, resolved, started="Starting: Intent { cmp=com.facebook.katana/.LoginActivity }"):
+            self.resolved, self.started, self.calls = resolved, started, []
+
+        def shell(self, serial, *command, timeout=None):
+            self.calls.append(command)
+            return self.resolved if command[0] == "cmd" else self.started
+
+    def device(self, client):
+        device = object.__new__(phone_device.PhoneDevice)
+        device.client, device.serial, device.user_id = client, "PIXEL", 11
+        return device
+
+    def test_the_activity_android_resolves_is_started_in_the_account_s_user(self):
+        client = self.Client("priority=0 preferredOrder=0 match=0x108000\ncom.facebook.katana/.LoginActivity\n")
+        self.assertEqual(self.device(client).launch_facebook(), "com.facebook.katana/.LoginActivity")
+        resolve, start = client.calls
+        self.assertIn("11", resolve)
+        self.assertEqual(start[:4], ("am", "start", "--user", "11"))
+        self.assertEqual(start[-2:], ("-n", "com.facebook.katana/.LoginActivity"))
+
+    def test_no_launcher_activity_or_a_refused_start_is_a_phone_error(self):
+        with self.assertRaises(phone_device.PhoneError):
+            self.device(self.Client("No activity found\n")).launch_facebook()
+        with self.assertRaises(phone_device.PhoneError):
+            self.device(self.Client("com.facebook.katana/.LoginActivity\n", "Error: Activity not started")).launch_facebook()

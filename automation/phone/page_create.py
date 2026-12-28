@@ -28,7 +28,7 @@ from typing import Callable
 from backend.services.adb_client import AdbError
 
 from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME, PhoneError
-from phone.flows import AccountBlocked, Flows, StepFailed
+from phone.flows import AccountBlocked, Flows, StepFailed, blocked_fields
 from phone.screen import Line, Point, feed_bar, feed_title, match, menu_before_logo, page_header, same_screen, squash, texts
 
 MENU_BUTTON_X = 69          # 1080-wide px: ☰, at the height of the "facebook" logo
@@ -883,7 +883,7 @@ async def run_page_create(device, values: dict, log: Callable[..., None], dry_ru
         elif outcome == "created" and not switched:
             result["reason"] = "The Page was created, but the account could not be switched into it."
     except AccountBlocked as blocked:
-        result.update(status="blocked", reason=str(blocked), account_blocked=True)
+        result.update(status="blocked", reason=str(blocked), **blocked_fields(blocked))
     except ActingAsPage as page:
         # Nothing was made: the run is skipped, not failed, so it is not offered again as a retry.
         result.update(status="skipped", page="already_page", reason=str(page), using_page=page.page_name or None)

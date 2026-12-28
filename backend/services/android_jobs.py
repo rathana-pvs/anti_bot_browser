@@ -162,6 +162,19 @@ def _update_locked(execution_id: str, lease_id: str | None, change) -> dict | No
 
 
 PHONE_BLOCKED_NOTE = "Facebook logged out or stopped this account on the phone"
+IDENTITY_HOLD_NOTE = "Facebook asks this account to confirm its identity on the phone"
+IDENTITY_AFTER_TAP_ERROR = ("Facebook asks this account to confirm its identity. It came up after Share now, so check the "
+                            "Page for the post before posting it again; then confirm the identity in the Facebook app "
+                            "on the phone.")
+IDENTITY_VERIFICATION = "identity_verification_required"  # the runner's `account_block`, as ACCOUNT_BLOCK_ERRORS names it
+
+
+def hold_blocked(profile_id: str, result: dict) -> dict:
+    """Holds a stopped account with a note that says why; returns the fields that mark the job with it, which
+    account health reads (an identity check shows as identity verification, never as a logout)."""
+    identity = result.get("account_block") == IDENTITY_VERIFICATION
+    put_on_hold(profile_id, IDENTITY_HOLD_NOTE if identity else PHONE_BLOCKED_NOTE)
+    return {"account_block": IDENTITY_VERIFICATION} if identity else {}
 
 
 def put_on_hold(profile_id: str, note: str) -> None:
@@ -176,7 +189,28 @@ def put_on_hold(profile_id: str, note: str) -> None:
     account_store.write(profile_dir, config)
 
 
+def _note_companion(record: dict, opened: dict) -> None:
+    """The companion app update tried while the account opened, in the job's log."""
+    companion = opened.get("companion") or {}
+    if companion.get("updated"):
+        line = f"event=companion_app action=updated from={companion.get('from')} to={companion.get('to')}"
+    elif companion.get("error"):
+        line = f"event=companion_app action=update_failed to={companion.get('to')} reason={companion['error']}"
+    elif companion.get("waiting"):
+        line = f"event=companion_app action=update_later reason={companion['waiting']}"
+    else:
+        return
+    record["logs"].append(normalize_stored_log(line, record["profile_id"]))
+
+
+def _back_to_pending(ex: dict) -> None:
+    ex.update(status="pending", stage="pending", automation_container_owned=False)
+
+
 def _blocked_error(result: dict) -> str:
+    if result.get("account_block") == IDENTITY_VERIFICATION:
+        from backend.services.account_health import IDENTITY_VERIFICATION_ERROR
+        return IDENTITY_VERIFICATION_ERROR
     reason = result.get("reason")
     return f"{PHONE_BLOCKED_ERROR}: {reason}"[:400] if reason else PHONE_BLOCKED_ERROR
 
@@ -313,6 +347,13 @@ async def execute_queue_phone(claim_res: dict) -> dict:
 
     try:
         opened = await asyncio.to_thread(android_network.open_account, profile_id, True)
+        _note_companion(record, opened)
+        if not opened["ready"] and opened.get("travelling"):
+            # The proxy's exit moved to another timezone: the account now travels, and the queue holds the item
+            # until it arrives (account_hold.admits). Nothing ran, so it waits instead of failing.
+            record["status"] = "waiting"
+            _update(execution_id, lease_id, _back_to_pending)
+            return {"success": False, "status": "deferred", "error": opened.get("reason")}
         if not opened["ready"]:
             record["status"] = "failed"
             return finish("failed_before_publish", f"The phone account is not ready: {opened.get('reason')}")
@@ -335,22 +376,37 @@ async def execute_queue_phone(claim_res: dict) -> dict:
         if outcome == "published":
             record["status"] = "completed"
             if result.get("account_blocked"):
-                put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
+                common.update(hold_blocked(profile_id, result))
             return finish("published", None, published_at=now_iso(), stage="published",
                           publish_tapped_at=tapped_at[0] if tapped_at else None,
                           **_comment_fields(result, comment_sent), **common)
+        if result.get("account_block") == IDENTITY_VERIFICATION and outcome in ("blocked", "uncertain"):
+            # Facebook asks the account to confirm its identity, before or after the publish tap (Caroline
+            # Thompson, December 2026: during the reel's upload). An error that says so, not "uncertain": the queue
+            # never runs skipped_auth_required again, so nothing is posted twice, and the tap stays on record.
+            common.update(hold_blocked(profile_id, result))
+            record["status"] = "skipped_auth_required"
+            return finish("skipped_auth_required", IDENTITY_AFTER_TAP_ERROR if tapped_at else _blocked_error(result),
+                          publish_tapped_at=tapped_at[0] if tapped_at else None,
+                          media_left_on_phone=result.get("media_left"), **common)
         if outcome == "blocked":
             # Attention and on hold. A post whose publish tap happened stays for review, never skipped.
-            put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
+            common.update(hold_blocked(profile_id, result))
             if tapped_at:
                 record["status"] = "needs_review"
                 return finish("needs_review", result.get("reason"), **common)
             record["status"] = "skipped_auth_required"
             return finish("skipped_auth_required", _blocked_error(result), **common)
         if outcome == "uncertain" or tapped_at:
+            if result.get("account_blocked"):  # a checkpoint after the tap: held, and the post left for review
+                common.update(hold_blocked(profile_id, result))
             record["status"] = "uncertain"
             return finish("uncertain", result.get("reason") or "The phone job stopped after the publish tap",
                           media_left_on_phone=result.get("media_left"), **common)
+        if outcome == "skipped_personal_profile":
+            # Facebook was on the person, not a Page: nothing was composed, and a retry would find the same.
+            record["status"] = "skipped"
+            return finish("skipped_personal_profile", result.get("reason"), **common)
         record["status"] = "failed"
         return finish("failed_before_publish", result.get("reason") or
                       f"The phone runner exited with code {record.get('exit_code')}", **common)
@@ -438,6 +494,13 @@ async def execute_queue_warming(claim_res: dict) -> dict:
                 record["status"] = "failed"
                 return finish("failed_before_publish", str(missing))
         opened = await asyncio.to_thread(android_network.open_account, profile_id, True)
+        _note_companion(record, opened)
+        if not opened["ready"] and opened.get("travelling"):
+            # The proxy's exit moved to another timezone: the account now travels, and the queue holds the item
+            # until it arrives (account_hold.admits). Nothing ran, so it waits instead of failing.
+            record["status"] = "waiting"
+            _update(execution_id, lease_id, _back_to_pending)
+            return {"success": False, "status": "deferred", "error": opened.get("reason")}
         if not opened["ready"]:
             record["status"] = "failed"
             return finish("failed_before_publish", f"The phone account is not ready: {opened.get('reason')}")
@@ -482,7 +545,7 @@ async def execute_queue_warming(claim_res: dict) -> dict:
             return finish("completed", None, result, **common)
         if outcome == "blocked":
             # Attention and on hold. A Create Page run that may have tapped Create stays for review.
-            put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
+            common.update(hold_blocked(profile_id, result))
             if create_page and result.get("create_tapped"):
                 record["status"] = "needs_review"
                 return finish("needs_review", result.get("reason"), result, **common)
@@ -669,6 +732,7 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
     result: dict = {}
     try:
         opened = await asyncio.to_thread(android_network.open_account, profile_id, True)
+        _note_companion(record, opened)
         if not opened["ready"]:
             result = {"comment": "not_started", "comment_reason": f"The phone account is not ready: {opened.get('reason')}"}
         else:
@@ -692,13 +756,13 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
         android_devices.release_job(serial, holder)
         await lifecycle.release(profile_id, token, _never_stop)
     comment = result.get("comment")
-    if result.get("account_blocked"):
-        put_on_hold(profile_id, PHONE_BLOCKED_NOTE)
+    block = hold_blocked(profile_id, result) if result.get("account_blocked") else {}
     status = _comment_status(comment, bool(sent))
     record["status"] = "completed" if status == "submitted_verified" else "failed"
 
     def change(ex):
         ex["first_comment_status"] = status
+        ex.update(block)
         ex["comment_retry_ended_at"] = record["ended_at"]
         ex["first_comment_note"] = result.get("comment_reason") or result.get("reason")
         if status == "submitted_verified":

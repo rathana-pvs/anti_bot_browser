@@ -58,6 +58,8 @@ export interface RunAutomationParams {
 }
 
 export interface QueueExecutionItem {
+  /** Why Facebook stopped the account, when it said: identity_verification_required for "Confirm identity". */
+  account_block?: string | null;
   comment_status?: 'attempted' | 'confirmed' | 'needs_review';
   comment_error_code?: string | null;
   end_after_comment?: boolean;

@@ -38,7 +38,7 @@ def repair_identity_verification_skip(execution: dict) -> bool:
 
 
 # The phone runner's checkpoint screens (automation/phone/screen.py `checkpoint`), compared as letters and digits.
-PHONE_CHECKPOINT_TEXTS = ("Confirm your identity", "We suspended your account", "Your account has been locked",
+PHONE_CHECKPOINT_TEXTS = ("Confirm your identity", "Confirm identity", "We suspended your account", "Your account has been locked",
                           "We need to confirm", "account is restricted", "confirm you're human",
                           "confirm that you're human")
 PHONE_CHECKPOINT_ERROR = "Facebook asked to log in or verify this account on the phone"

@@ -24,7 +24,7 @@ from backend.services.adb_client import AdbError
 from phone.device import KEY_BACK, KEY_ESCAPE, KEY_HOME, PhoneError, media_mime
 from engine.page_pictures import default_cover, default_profile_picture
 from phone import screen
-from phone.flows import AccountBlocked, Flows, StepFailed, asks_camera_roll
+from phone.flows import AccountBlocked, Flows, StepFailed, asks_camera_roll, blocked_fields
 from phone.screen import Line, Point, match, same_screen, squash, texts
 
 EDIT_TITLE = "Edit Page"
@@ -742,7 +742,7 @@ async def run_page_info(device, values: dict, log: Callable[..., None], dry_run:
         device.snapshot("page_info_done")
         result["status"] = "completed"
     except AccountBlocked as blocked:
-        result.update(status="blocked", reason=str(blocked), account_blocked=True)
+        result.update(status="blocked", reason=str(blocked), **blocked_fields(blocked))
     except Exception as failure:
         result["reason"] = f"{type(failure).__name__}: {failure}"[:400]
         device.snapshot(f"page_info_failed_{int(time.time())}")
