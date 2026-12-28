@@ -16,6 +16,7 @@ mod mini_window;
 mod reel_export;
 mod reel_import;
 mod setup_output;
+mod webview_recovery;
 
 #[derive(Clone)]
 struct ApiSession {
@@ -1437,6 +1438,7 @@ fn main() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(webview_recovery::init())
         .manage(app_updates::AppUpdates::default())
         .manage(SetupProcess(Mutex::new(false)))
         .invoke_handler(tauri::generate_handler![
