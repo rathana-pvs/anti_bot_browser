@@ -1,3 +1,31 @@
+# Version 3.4.8
+
+- **Logged-out phone accounts say so.** Facebook's newer logged-out screen
+  ("Join Facebook", "I already have a profile") was taken for an unknown
+  screen, so Back closed Facebook and the post failed with "could not reach
+  the feed", again and again. The post now stops with Facebook's own words,
+  and the account goes on hold until it is logged in again.
+- **"Confirm identity" is an error, not a guess.** When Facebook asks an
+  account to confirm its identity, the post stops with a clear message,
+  shows under Attention, and the account goes on hold. If it came up after
+  Share now, check the Page before posting again; the queue never posts it
+  again by itself.
+- **Facebook opens again from the home screen.** The phone's weather widget
+  ("turn on location") was taken for a pop-up, so Facebook was never
+  reopened. If its icon still can't reach the feed, Facebook is started once
+  the way its icon would start it.
+- **A proxy whose IP changed is no longer called a leak.** The PC looks the
+  proxy up again, and the same IP passes. If it moved to another time zone,
+  the accounts on it rest as after a proxy change, and their posts wait.
+- **Posts skip personal profiles.** A phone account on its personal profile
+  instead of a Page skips the post.
+- **Faster proxy check on phones.** The companion app 0.3.3 checks a phone's
+  proxy in about 6 seconds instead of 17, and phones update to it on their
+  own at the next account opening. Includes everything in 3.4.7.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.7
 
 - **Phone accounts can use Decodo proxies.** Moving a phone account to a
