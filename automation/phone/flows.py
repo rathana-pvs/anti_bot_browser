@@ -71,6 +71,14 @@ def feed_prompt(lines: list[Line]) -> Point | None:
     return match(lines, FEED_PROMPT) or match(lines, FEED_PROMPT_START)
 
 
+def stories_feed(lines: list[Line]) -> bool:
+    """A Page's feed drawn with no "facebook" logo: the composer prompt above "Stories" and "Reels" tabs. Facebook
+    opens on it after a fresh start (Charlene Pamela, December 2026). The empty composer a Page returns to after
+    sharing shows the prompt too, but under "Create post" and with no such tabs."""
+    return bool(feed_prompt(lines) and match(lines, "Stories", exact=True) and match(lines, "Reels", exact=True)
+                and not match(lines, "Create post"))
+
+
 def _reel_processing(lines: list[Line]) -> bool:
     """Facebook's "Processing" dialog over the reel editor, after its Next."""
     return bool(match(lines, "Processing", whole=True))
@@ -1458,7 +1466,8 @@ class Flows:
             elif match(lines, "Create post"):
                 self.log(event="leftover", screen="empty composer", action="back")
                 await dev.key(KEY_BACK)
-            elif screen.feed_bar(lines) or (item.kind == "reel" and not match(lines, "Share now") and (
+            elif screen.feed_bar(lines) or stories_feed(lines) or (
+                    item.kind == "reel" and not match(lines, "Share now") and (
                     match(lines, "followers") or match(lines, "Create reel"))):
                 if item.kind == "photo" and match(lines, "Just now") and (
                         not item.caption_key or match(lines, item.caption_key)):

@@ -297,7 +297,10 @@ def load_templates(names=("comment", "send", "home_tab", "feed_tab", "create", "
 # How far from its 1080-wide size an icon is searched for, when not the default ±6 %. Facebook draws its +
 # about 6 % smaller than the template on many phones, right at the default's edge, so a bit smaller still
 # was missed.
-ICON_SPREAD = {"create": 0.12, "create_round": 0.12}
+# The comment button: a Samsung S10 5G (1440-wide screen streamed at 608 px) draws it about 30 % larger than
+# the template's size for that width; at ±6 % it scored 0.52 and the reel on the profile went unconfirmed, at
+# its own size 0.92 (Charlene Pamela, December 2026).
+ICON_SPREAD = {"create": 0.12, "create_round": 0.12, "comment": 0.36}
 
 
 def find_template(image: np.ndarray, template: np.ndarray, below: float | None = None,

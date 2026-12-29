@@ -1256,6 +1256,21 @@ class PublishTests(unittest.TestCase):
             run(Flows(device, lambda **e: None).wait_published(PostItem("reel", "Clip"), 0.0))
         self.assertNotIn(("restart_facebook",), device.actions)
 
+    def test_a_page_feed_with_stories_and_reels_tabs_counts_as_the_feed(self):
+        # Facebook's fresh start on Charlene Pamela's Page, December 2026: no logo, no Create reel on screen.
+        stories = lines(("What's on your mind?", 100), ("Stories", 185), ("Reels", 185), ("Really American", 615))
+        flows = Flows(FakeDevice([lines(("Posting...", 300)), stories]), lambda **e: None)
+        took = run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertTrue(flows.upload_seen)
+        self.assertLess(took, 40)
+        unseen = FakeDevice([stories])
+        run(Flows(unseen, lambda **e: None).wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertLess(unseen.now(), flows_module.UPLOAD_NEVER_SEEN_S + 10)
+
+    def test_the_empty_page_composer_is_not_the_stories_feed(self):
+        composer = lines(("Create post", 100), ("What's on your mind?", 400), ("Stories", 900), ("Reels", 900))
+        self.assertFalse(flows_module.stories_feed(composer))
+
     def test_upload_error_bar_is_told_from_a_feed_post(self):
         self.assertTrue(screen.upload_failed([Line("Upload error. Retrying...", (300.0, 300.0))]))
         self.assertTrue(screen.upload_retrying([Line("Upload error. Retrying...", (300.0, 300.0))]))
@@ -1822,6 +1837,18 @@ class FindPostTests(unittest.TestCase):
         self.assertTrue(run(flows.scan_profile(PostItem("reel", "Clip"), 10, 1, open_comment=False)))
         self.assertFalse(any(a[0] == "tap" for a in device.actions))
         self.assertIn(("snapshot", "publish_post_found"), device.actions)
+
+    def test_the_comment_button_is_found_drawn_larger_than_the_template(self):
+        # Charlene Pamela's phone, December 2026: the button drawn 30 % larger than the template at that width.
+        import cv2
+        template = cv2.imread(str(screen.TEMPLATE_DIR / "comment.png"))
+        image = np.full((1280, 608, 3), 255, np.uint8)
+        size = round(template.shape[0] * 608 / 1080 * 1.3)
+        image[1040:1040 + size, 80:80 + size] = cv2.resize(template, (size, size), interpolation=cv2.INTER_AREA)
+        found = screen.find_template(image, template, 600, screen.ICON_SPREAD["comment"])
+        self.assertIsNotNone(found)
+        self.assertLess(abs(found[1] - (1040 + size / 2)), 4)
+        self.assertIsNone(screen.find_template(image, template, 600))  # the old ±6 % missed it
 
     def test_a_fresh_label_without_its_comment_button_is_not_a_confirmed_reel(self):
         device = FakeDevice([lines(("All", 90), ("Village Stories", 400), ("Just now", 450))])
