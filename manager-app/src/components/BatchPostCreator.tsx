@@ -1,15 +1,14 @@
-import { ReadMorePanel } from './ReadMorePanel';
 import { excerptOf, linkedArticle, readMoreProblem, readMoreSelection, savedReadMore, emptyArticle } from '../services/websites';
-import type { ReelSource } from '../services/websites';
-import type { ReadMoreDraft } from '../services/websites';
-import { CaptionHookEditor, HookDraft, hookIsApproved } from "./CaptionHookEditor";
+import { hookIsApproved } from "./CaptionHookEditor";
+import { BatchItemList, DraftPostRow } from './BatchItemList';
+import { SharedText, applyCaptionFile, captionOf, commentOf, parseCaptionFile } from './batchItems';
 import { LivePlaybackSettings, LivePlaybackMode } from './LivePlaybackSettings';
 import { GroupedProfileSelector } from './GroupedProfileSelector';
 import { StageBadge, restartEnds, travelEnds, stageView, useAccountHealth } from './accounts/accountHealth';
 import { WarmingSettings, defaultWarmingOptions, warmupChoice, warmupOptions } from './WarmingSettings';
 import { MediaLightbox, LightboxMedia } from './MediaLightbox';
 import { BatchSchedule, SPREAD_OPTIONS, defaultStart, startFrom, startProblem } from './BatchSchedule';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Profile } from '../types/profile';
 import { CreateBatchParams, WarmingOptions } from '../types/automation';
 import type { CreatedReelMedia } from '../types/reelCreator';
@@ -28,8 +27,6 @@ import {
   Loader2,
   FileCode,
   X,
-  Play,
-  Paperclip,
   Zap,
   ChevronDown,
   ChevronRight,
@@ -65,22 +62,6 @@ interface BatchPostCreatorProps {
 
 const STORAGE_PREFIX: Record<CampaignKind, string> = { posts: 'batch_creator', live: 'live_creator', warmup: 'warmup_creator' };
 const DEFAULT_NAME: Record<CampaignKind, string> = { posts: 'Daily batch', live: 'Live batch', warmup: 'Warm-up' };
-
-interface DraftPostRow {
-  id: string;
-  type: 'photo' | 'reel' | 'live';
-  media_file: string;
-  media_name: string;
-  preview_url?: string;
-  title?: string;
-  pinned_comment?: string;
-  end_after_comment?: boolean;
-  caption: string;
-  first_comment: string;
-  hook?: HookDraft;
-  readMore?: ReadMoreDraft;
-  reelSource?: ReelSource;
-}
 
 export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
   profiles,
@@ -174,6 +155,15 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
     const saved = localStorage.getItem(storageKey('ai_spin'));
     return saved !== null ? saved === 'true' : false;
   });
+
+  // One caption and first comment for every item without its own (Live items always have their own).
+  const [shared, setShared] = useState<SharedText>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey('shared_text')) || '{}');
+      return { caption: typeof saved.caption === 'string' ? saved.caption : '', comment: typeof saved.comment === 'string' ? saved.comment : '' };
+    } catch (_) { return { caption: '', comment: '' }; }
+  });
+  useEffect(() => { localStorage.setItem(storageKey('shared_text'), JSON.stringify(shared)); }, [shared]);
 
   // Collapsible Advanced Settings
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -480,12 +470,31 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
     ]);
   };
 
-  const handleRemoveRow = (id: string) => {
-    setPosts((prev) => prev.filter((p) => p.id !== id));
+  const handleRemoveRows = (ids: string[]) => {
+    const gone = new Set(ids);
+    setPosts((prev) => prev.filter((p) => !gone.has(p.id)));
   };
 
   const handleUpdateRow = (id: string, updates: Partial<DraftPostRow>) => {
     setPosts((prev) => prev.map((p) => (p.id === id ? { ...p, ...updates } : p)));
+  };
+
+  const handleUpdateRows = (ids: string[], updates: Partial<DraftPostRow>) => {
+    const chosen = new Set(ids);
+    // A Live item keeps its type: it is a broadcast, not a Reel or a feed post.
+    setPosts((prev) => prev.map((p) => (chosen.has(p.id) && !(p.type === 'live' && updates.type) ? { ...p, ...updates } : p)));
+  };
+
+  // Captions from a .txt or .csv file, for the chosen items (or all of them).
+  const handleCaptionFile = (file: File, ids: string[]) => {
+    setErrorMsg(null);
+    file.text().then(text => {
+      const entries = parseCaptionFile(text, file.name);
+      if (!entries.length) { setErrorMsg(`${file.name} has no captions in it.`); return; }
+      const result = applyCaptionFile(posts, entries, ids);
+      setPosts(result.items);
+      setSuccessMsg(`Set ${result.applied} caption${result.applied === 1 ? '' : 's'} from ${file.name}${result.unused ? `; ${result.unused} in the file matched no item` : ''}.`);
+    }).catch((err: any) => setErrorMsg(err?.message || `Couldn’t read ${file.name}.`));
   };
 
   const handleRemoveMediaFromRow = (id: string) => {
@@ -509,14 +518,31 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
     if (liveMode && playbackMode === 'manual' && ((loopVideo && !durationMinutes) || (durationMinutes !== '' && (!Number.isInteger(Number(durationMinutes)) || Number(durationMinutes) < 1 || Number(durationMinutes) > 2)))) {
       list.push('Set a duration between 1 and 2 minutes. Loop needs a duration.');
     }
-    if (posts.some(p => !p.caption.trim() && !p.media_file)) list.push('Each post needs a photo, video, or caption.');
+    if (posts.some(p => !captionOf(p, shared).trim() && !p.media_file)) list.push('Each post needs a photo, video, or caption.');
     if (oneEach && posts.some(p => p.readMore?.enabled || p.readMore?.uniqueCaptions)) list.push('Read more can’t be used with One item each. Turn it off, or post every item to every account.');
     if (posts.some(p => (p.readMore?.enabled || p.readMore?.uniqueCaptions) && p.hook?.enabled)) list.push('Disable opening hook preparation when using unique or Read more captions.');
-    const readMore = oneEach ? null : posts.map(p => readMoreProblem(p.readMore, p.type, p.media_file, p.caption, selectedProfileIds)).find(Boolean);
+    const readMore = oneEach ? null : posts.map(p => readMoreProblem(p.readMore, p.type, p.media_file, captionOf(p, shared), selectedProfileIds)).find(Boolean);
     if (readMore) list.push(readMore);
-    if (posts.some(p => !hookIsApproved(p.caption, p.media_file, p.type, p.hook))) list.push('Preview and approve each caption hook, or keep the original caption.');
+    if (posts.some(p => !hookIsApproved(captionOf(p, shared), p.media_file, p.type, p.hook))) list.push('Preview and approve each caption hook, or keep the original caption.');
     return list;
-  }, [selectedProfileIds.join(','), warmupMode, liveMode, posts, playbackMode, loopVideo, durationMinutes, timing, startDay, planProblem, oneEach]);
+  }, [selectedProfileIds.join(','), warmupMode, liveMode, posts, shared, playbackMode, loopVideo, durationMinutes, timing, startDay, planProblem, oneEach]);
+
+  // What stops one item from going out as it is, shown on its row.
+  const itemIssue = useCallback((p: DraftPostRow): string | null => {
+    const caption = captionOf(p, shared);
+    if (p.type === 'live') {
+      if (!p.media_file) return 'Attach a video.';
+      if (!(p.title || '').trim() || !caption.trim()) return 'Enter a title and caption.';
+      return null;
+    }
+    if (!caption.trim() && !p.media_file) return 'Needs a photo, video, or caption.';
+    if (!hookIsApproved(caption, p.media_file, p.type, p.hook)) return 'Preview and approve its hook, or keep the original caption.';
+    if (!oneEach) {
+      const readMore = readMoreProblem(p.readMore, p.type, p.media_file, caption, selectedProfileIds);
+      if (readMore) return readMore;
+    } else if (p.readMore?.enabled || p.readMore?.uniqueCaptions) return 'Read more can’t be used with One item each.';
+    return null;
+  }, [shared, oneEach, selectedProfileIds.join(',')]);
 
   const handleSubmitBatch = async () => {
     setErrorMsg(null);
@@ -549,10 +575,10 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
             type: p.type,
             ...(p.type === 'live' ? {title: (p.title || '').trim(), pinned_comment: (p.pinned_comment || '').trim(), end_after_comment: Boolean(p.pinned_comment?.trim()), playback_mode: playbackMode, loop: playbackMode === 'manual' && loopVideo, muted, max_duration_seconds: playbackMode === 'manual' && durationMinutes ? Number(durationMinutes) * 60 : undefined} : {}),
             media_file: p.media_file,
-            base_caption: p.caption,
+            base_caption: captionOf(p, shared),
             ...readMoreSelection(p.readMore),
             ...(p.hook?.enabled ? { hook_approval: p.hook.approval } : {}),
-            first_comment: p.type === 'live' ? undefined : p.first_comment.trim() || undefined,
+            first_comment: p.type === 'live' ? undefined : commentOf(p, shared) || undefined,
             ai_spin: p.type === 'live' || p.hook?.enabled ? false : aiSpinAll,
             ...(oneEach ? { assigned_profiles: assignment[p.id] } : {}),
           })),
@@ -673,17 +699,17 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
                 </div>
               </div>
 
-              <label {...mediaDrop.handlers} className={`border-2 border-dashed rounded-xl p-5 flex flex-col items-center justify-center cursor-pointer transition-all group ${mediaDrop.dragging ? 'border-blue-400 bg-blue-500/10' : 'border-zinc-800 hover:border-blue-500 bg-zinc-950/40'}`}>
+              <label {...mediaDrop.handlers} className={`border border-dashed rounded-lg px-3 py-2 flex items-center justify-center gap-2 cursor-pointer transition-all group ${mediaDrop.dragging ? 'border-blue-400 bg-blue-500/10' : 'border-zinc-800 hover:border-blue-500 bg-zinc-950/40'}`}>
                 <input type="file" multiple accept={liveMode ? ".mp4,.mov,.webm" : "image/*,video/mp4,video/quicktime,video/webm"}
                   onChange={handleBulkMediaUpload} className="hidden" disabled={isUploading} />
                 {isUploading ? (
                   <span className="flex items-center gap-2 text-xs text-zinc-400"><Loader2 className="w-5 h-5 text-blue-400 animate-spin" />Uploading…</span>
                 ) : <>
-                  <UploadCloud className="w-7 h-7 text-zinc-500 group-hover:text-blue-400 transition-colors mb-1.5" />
+                  <UploadCloud className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 transition-colors" />
                   <span className="text-xs font-semibold text-zinc-200">
                     {mediaDrop.dragging ? 'Release to add your files' : liveMode ? 'Drop videos here, or click to browse' : 'Drop photos or videos here, or click to browse'}
                   </span>
-                  <span className="text-[11px] text-zinc-500 mt-1">{liveMode ? 'MP4, MOV, or WebM' : 'Photos · MP4, MOV, or WebM videos'}</span>
+                  <span className="text-[11px] text-zinc-500">{liveMode ? 'MP4, MOV, or WebM' : 'Photos · MP4, MOV, WebM'}</span>
                 </>}
               </label>
 
@@ -715,194 +741,35 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
               )}
             </div>
 
-          {/* Posts List */}
-          {posts.length > 0 ? (
-            <div className="space-y-3">
-              {posts.map((post, idx) => (
-                <div
-                  key={post.id}
-                  className="p-3.5 rounded-xl bg-zinc-900/60 border border-zinc-800/80 hover:border-zinc-700 transition-all space-y-3 group"
-                >
-                  {/* Row Header: Number, Type Badge, Filename, Delete */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-5 h-5 rounded-full bg-zinc-800 text-[10px] font-mono text-zinc-300 flex items-center justify-center font-bold">
-                        {idx + 1}
-                      </span>
-
-                      <Select value={post.type} ariaLabel={`Post ${idx + 1} type`} className="w-28 min-h-7 text-xs"
-                        disabled={liveMode} options={liveMode ? [{value: 'live', label: 'Live'}] : [{value: 'photo', label: 'Feed post'}, {value: 'reel', label: 'Reel'}]}
-                        onValueChange={value => handleUpdateRow(post.id, {type: value as DraftPostRow['type'], ...(value === 'live' ? {caption: '', first_comment: ''} : {})})} />
-
-                      {post.media_file ? (
-                        <span className="text-[11px] text-zinc-400 font-mono truncate max-w-[220px]">
-                          {post.media_name || post.media_file}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-amber-400/90 font-medium">
-                          No media attached
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveRow(post.id)}
-                      className="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors"
-                      title="Delete post"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  {oneEach && selectedProfileIds.length > 0 && (
-                    assignment[post.id]?.length ? (
-                      <p className="flex items-start gap-1.5 text-[11px] text-zinc-400">
-                        <Users className="w-3.5 h-3.5 shrink-0 mt-px text-blue-400" />
-                        <span><span className="text-zinc-200">{assignment[post.id].length} account{assignment[post.id].length === 1 ? '' : 's'}:</span> {assignment[post.id].map(profileName).join(', ')}</span>
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-zinc-500">Not used this time: there are more items than accounts.</p>
-                    )
-                  )}
-
-                  {/* Row Body: Thumbnail & Inputs */}
-                  <div className="flex gap-3">
-                    {/* Media Thumbnail */}
-                    <div className="shrink-0">
-                      {post.media_file ? (
-                        <div className="relative group/thumb">
-                          {post.type !== 'photo' || /\.(mp4|mov|webm)$/i.test(post.media_file) ? (
-                            <div
-                              onClick={() =>
-                                setLightboxMedia({
-                                  url: post.preview_url || getSharedMediaUrl(post.media_file),
-                                  type: 'reel',
-                                  name: post.media_name || post.media_file,
-                                  caption: post.caption,
-                                  comment: post.first_comment,
-                                })
-                              }
-                              className="relative w-16 h-16 rounded-xl overflow-hidden border border-purple-800/70 bg-black cursor-pointer shadow-md group-hover/thumb:ring-2 group-hover/thumb:ring-purple-500 transition-all flex items-center justify-center"
-                              title="Click for full preview"
-                            >
-                              <video
-                                src={post.preview_url || getSharedMediaUrl(post.media_file)}
-                                className="w-full h-full object-cover opacity-75"
-                                preload="metadata"
-                              />
-                              <div className="absolute inset-0 flex items-center justify-center bg-black/40 group-hover/thumb:bg-black/20 transition-all">
-                                <Play className="w-5 h-5 text-white fill-white drop-shadow" />
-                              </div>
-                            </div>
-                          ) : (
-                            <div
-                              onClick={() =>
-                                setLightboxMedia({
-                                  url: post.preview_url || getSharedMediaUrl(post.media_file),
-                                  type: 'photo',
-                                  name: post.media_name || post.media_file,
-                                  caption: post.caption,
-                                  comment: post.first_comment,
-                                })
-                              }
-                              className="relative w-16 h-16 rounded-xl overflow-hidden border border-blue-800/70 bg-black cursor-pointer shadow-md group-hover/thumb:ring-2 group-hover/thumb:ring-blue-500 transition-all flex items-center justify-center"
-                              title="Click for full preview"
-                            >
-                              <img
-                                src={post.preview_url || getSharedMediaUrl(post.media_file)}
-                                alt={post.media_name || 'preview'}
-                                className="w-full h-full object-cover"
-                                onError={(e) => {
-                                  (e.target as HTMLElement).style.display = 'none';
-                                }}
-                              />
-                            </div>
-                          )}
-
-                          {/* Quick Remove Media button */}
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveMediaFromRow(post.id)}
-                            className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center text-[10px] shadow"
-                            title="Remove attached media"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ) : (
-                        <label className="w-16 h-16 rounded-xl border border-dashed border-zinc-700 hover:border-blue-500 bg-zinc-950/60 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer flex flex-col items-center justify-center transition-all p-1 text-center">
-                          <Paperclip className="w-4 h-4 text-blue-400 mb-0.5" />
-                          <span className="text-[9px] font-medium leading-tight">Attach</span>
-                          <input
-                            type="file"
-                            accept={liveMode ? ".mp4,.mov,.webm" : "image/*,video/mp4,video/quicktime,video/webm"}
-                            onChange={(e) =>
-                              e.target.files?.[0] && handleRowMediaUpload(post.id, e.target.files[0])
-                            }
-                            className="hidden"
-                            disabled={isUploading}
-                          />
-                        </label>
-                      )}
-                    </div>
-
-                    {/* Caption & First Comment */}
-                    {post.type === 'live' ? <div className="flex-1 space-y-2">
-                      <input aria-label="Live title" value={post.title || ''} maxLength={255}
-                        onChange={e => handleUpdateRow(post.id, {title: e.target.value})} placeholder="Live title"
-                        className="w-full px-3 py-2 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-white focus:outline-none focus:border-rose-500" />
-                      <textarea aria-label="Live caption" value={post.caption} maxLength={5000} rows={3}
-                        onChange={e => handleUpdateRow(post.id, {caption: e.target.value})} placeholder="Live caption"
-                        className="w-full px-3 py-2 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-white focus:outline-none focus:border-rose-500 resize-none" />
-                      <details className="text-xs text-zinc-400">
-                        <summary className="cursor-pointer">Comment after Live (optional)</summary>
-                        <textarea aria-label="Comment after Live" value={post.pinned_comment || ''} maxLength={1000} rows={2}
-                          onChange={e => handleUpdateRow(post.id, {pinned_comment: e.target.value, ...(!e.target.value.trim() ? {end_after_comment: false} : {})})} placeholder="Comment to post after Live ends"
-                          className="mt-2 w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-white focus:outline-none focus:border-rose-500 resize-none" />
-                        <p className="mt-1 text-[11px] text-zinc-500">Live ends first, then the comment is posted and checked. The container closes before the job succeeds.</p>
-                      </details>
-                      <p className="text-xs text-zinc-500">Added to Facebook before streaming. Choose the broadcast destination in Live Producer.</p>
-                    </div> : <div className="flex-1 space-y-2">
-                      <textarea
-                        value={post.caption}
-                        onChange={(e) => handleUpdateRow(post.id, { caption: e.target.value })}
-                        placeholder={
-                          post.type === 'reel'
-                            ? 'Reel caption & hashtags (#reels #viral)...'
-                            : "Post caption: What's on your mind?..."
-                        }
-                        rows={2}
-                        className="w-full px-3 py-2 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-white placeholder-zinc-500 focus:outline-none focus:border-blue-500 resize-none font-sans"
-                      />
-
-                      {/* These do not apply with their replacements on; a hook already on stays visible so it can be turned off. */}
-                      {(post.hook?.enabled || !(post.readMore?.enabled || post.readMore?.uniqueCaptions)) && <CaptionHookEditor caption={post.caption} media={post.media_file} type={post.type}
-                        value={post.hook} recentHooks={posts.filter(p => p.id !== post.id && p.hook?.approval).map(p => p.hook?.selected || '')}
-                        onChange={hook => handleUpdateRow(post.id, { hook })} />}
-                      {!post.readMore?.enabled && <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-zinc-500 whitespace-nowrap">
-                          1st Comment Link:
-                        </span>
-                        <input
-                          type="url"
-                          value={post.first_comment}
-                          onChange={(e) =>
-                            handleUpdateRow(post.id, { first_comment: e.target.value })
-                          }
-                          placeholder="https://example.com/guide (optional destination link)"
-                          className="flex-1 px-2.5 py-1 text-[11px] rounded bg-zinc-950 border border-zinc-800 text-zinc-300 placeholder-zinc-600 focus:outline-none focus:border-blue-500"
-                        />
-                      </div>}
-                    </div>}
-                  </div>
-                  {/* With One item each, a Read more already on stays visible so it can be turned off. */}
-                  {(!oneEach || post.readMore?.enabled || post.readMore?.uniqueCaptions) && <ReadMorePanel value={post.readMore} onChange={readMore => handleUpdateRow(post.id, { readMore })}
-                    type={post.type} media={post.media_file} caption={post.caption} disabled={isSubmitting} reelSource={post.reelSource}
-                    profiles={profiles.filter(profile => selectedProfileIds.includes(profile.id))} />}
-                </div>
-              ))}
+          {mode === 'posts' && (
+            <div className="px-4 py-3 rounded-2xl bg-zinc-900/60 border border-zinc-800/80 space-y-2">
+              <div className="flex items-baseline justify-between gap-3">
+                <h3 className="text-xs font-semibold text-zinc-100">For all items</h3>
+                <span className="text-[11px] text-zinc-500">An item’s own caption or comment is used instead</span>
+              </div>
+              <textarea value={shared.caption} onChange={e => setShared(current => ({ ...current, caption: e.target.value }))} rows={2} maxLength={5000}
+                aria-label="Caption for all items" placeholder="Caption and hashtags for every item. {name} becomes each file’s name."
+                className="w-full px-3 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-white placeholder-zinc-500 focus:outline-none focus:border-blue-500 resize-y font-sans" />
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <input type="url" value={shared.comment} onChange={e => setShared(current => ({ ...current, comment: e.target.value }))}
+                  aria-label="First comment for all items" placeholder="1st comment link for every item (optional)"
+                  className="min-w-[14rem] flex-1 px-2.5 py-1 text-[11px] rounded bg-zinc-950 border border-zinc-800 text-zinc-300 placeholder-zinc-600 focus:outline-none focus:border-blue-500" />
+                <label htmlFor="ai-caption-spinning" title="Adds canned text to each copy, so accounts don’t post the same words. Approved hook captions are left alone."
+                  className="flex items-center gap-2 cursor-pointer text-[11px] text-zinc-300 whitespace-nowrap">
+                  <Checkbox id="ai-caption-spinning" checked={aiSpinAll} onCheckedChange={setAiSpinAll} />
+                  Vary captions per account
+                </label>
+              </div>
             </div>
+          )}
+
+          {posts.length > 0 ? (
+            <BatchItemList posts={posts} shared={shared} liveMode={liveMode} oneEach={oneEach} hasAccounts={selectedProfileIds.length > 0}
+              assignment={assignment} profileName={profileName} targetProfiles={selectedProfiles}
+              isUploading={isUploading} isSubmitting={isSubmitting} issueOf={itemIssue}
+              onUpdate={handleUpdateRow} onUpdateMany={handleUpdateRows} onRemove={handleRemoveRows}
+              onRemoveMedia={handleRemoveMediaFromRow} onAttach={(id, file) => { void handleRowMediaUpload(id, file); }}
+              onPreview={setLightboxMedia} onCaptionFile={handleCaptionFile} />
           ) : (
             <div className="p-8 rounded-2xl border border-dashed border-zinc-800/80 text-center text-zinc-500 text-xs">
               {liveMode ? 'Drop videos above or add a video to start.' : 'Drop photos or videos above, or add a text post.'}
@@ -994,15 +861,6 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
                       ariaLabel="Rest between an account’s posts" options={restOptions(iterationDelaySeconds)} />
                     <p className="text-[11px] text-zinc-500">How long each account waits after one post before its next one in this campaign.</p>
                   </div>
-                  {!liveMode && !warmupMode && (
-                    <label htmlFor="ai-caption-spinning" className="flex items-center justify-between gap-3 cursor-pointer">
-                      <span>
-                        <span className="block text-zinc-200">Vary captions per account</span>
-                        <span className="block text-[11px] text-zinc-500">Adds canned text to each copy. Approved hook captions are left alone.</span>
-                      </span>
-                      <Checkbox id="ai-caption-spinning" checked={aiSpinAll} onCheckedChange={setAiSpinAll} />
-                    </label>
-                  )}
                 </div>
               )}
             </div>
