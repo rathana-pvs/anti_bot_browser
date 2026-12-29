@@ -439,6 +439,19 @@ def test_list_devices_reports_missing_adb(phone, monkeypatch):
     assert result == {"adb_available": False, "adb_error": "ADB is not installed.", "devices": []}
 
 
+def test_rescan_reads_root_again_after_rooted_debugging_is_turned_off(phone, monkeypatch):
+    serial = "R58M12345ABC"
+    monkeypatch.setattr(phone, "root_signs", lambda device: {"rooted": True, "reasons": ["rooted debugging"]})
+    android_devices.list_devices()
+    health = lambda: next(d for d in android_devices.list_devices()["devices"] if d["serial"] == serial)["health"]
+    assert health()["root"]["rooted"] is True
+    # Turned off by hand: the list keeps its remembered read, a rescan reads root again.
+    monkeypatch.setattr(phone, "root_signs", lambda device: {"rooted": False, "reasons": []})
+    assert health()["root"]["rooted"] is True
+    android_devices.scan_device(serial)
+    assert health()["root"] == {"rooted": False, "reasons": []}
+
+
 def test_scan_lists_users_and_import_creates_disabled_android_profile(phone):
     device = android_devices.scan_device("R58M12345ABC")
     users = {row["user_id"]: row for row in device["last_scan"]["users"]}

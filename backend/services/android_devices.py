@@ -364,21 +364,18 @@ def _ownership_reader(client: AdbClient):
     return lambda serial: android_ownership.phone_role(client, serial)
 
 
-def _health(client: AdbClient, serial: str) -> dict:
-    """Read-only checks, run at once: the read takes as long as the slowest one (`top`), not their sum."""
-    reads = (("battery", client.battery), ("free_storage_mb", client.free_storage_mb),
-             ("storage_total_mb", client.total_storage_mb), ("cpu_percent", client.cpu_percent),
-             ("memory", client.memory), ("timezone", client.timezone_state),
-             ("user_switcher", client.user_switcher_enabled),
-             ("current_user", client.current_user), ("max_users", client.max_users),
-             ("facebook_version", client.package_version), ("ownership", _ownership_reader(client)),
-             # ADB as root: none of the phone's users may be used meanwhile (`ensure_not_rooted`).
-             ("adb_root", lambda serial: "uid=0(root)" in client.shell(serial, "id")),
-             # The phone itself rooted (su or Magisk): Facebook can see it, so it is pointed out.
-             ("root", client.root_signs),
-             # Whether `adb root` can work: Phone Manager's read, backup and restore need it.
-             ("root_available", client.root_available))
+def _root_reads(client: AdbClient) -> tuple:
+    """The health reads about root, which a scan reads again (root is turned on and off by hand)."""
+    # ADB as root: none of the phone's users may be used meanwhile (`ensure_not_rooted`).
+    return (("adb_root", lambda serial: "uid=0(root)" in client.shell(serial, "id")),
+            # The phone itself rooted (su or Magisk): Facebook can see it, so it is pointed out.
+            ("root", client.root_signs),
+            # Whether `adb root` can work: Phone Manager's read, backup and restore need it.
+            ("root_available", client.root_available))
 
+
+def _read_all(serial: str, reads: tuple) -> dict:
+    """Runs read-only checks at once: the read takes as long as the slowest one, not their sum."""
     def read_one(read) -> Any:
         try:
             return read(serial)
@@ -390,11 +387,23 @@ def _health(client: AdbClient, serial: str) -> dict:
     return {key: value for (key, _), value in zip(reads, values)}
 
 
+def _health(client: AdbClient, serial: str) -> dict:
+    """Read-only checks, run at once: the read takes as long as the slowest one (`top`), not their sum."""
+    reads = (("battery", client.battery), ("free_storage_mb", client.free_storage_mb),
+             ("storage_total_mb", client.total_storage_mb), ("cpu_percent", client.cpu_percent),
+             ("memory", client.memory), ("timezone", client.timezone_state),
+             ("user_switcher", client.user_switcher_enabled),
+             ("current_user", client.current_user), ("max_users", client.max_users),
+             ("facebook_version", client.package_version), ("ownership", _ownership_reader(client)),
+             *_root_reads(client))
+    return _read_all(serial, reads)
+
+
 # Each phone's last health read. The phone list (polled every 20 s on every page) reads a phone only
 # when it has none: once after it connects. Reading is about 15 adb processes per phone, and doing it
 # for every phone on every poll made the whole app slow with many phones. After that a phone is read
 # again only when someone opens it on the Devices screen (`read_device_health`); a scan, a switch or a
-# timezone change keeps the fields they know up to date.
+# timezone change keeps the fields they know up to date (a scan re-reads root).
 _health_cache: dict[str, dict] = {}
 _health_cache_lock = threading.Lock()
 
@@ -657,7 +666,12 @@ def _scan(serial: str, full: bool) -> dict:
             "agent_note": note,
         })
     now = utc_now()
-    _update_health(serial, current_user=current)  # the remembered read shows the user now on screen
+    # The remembered read shows the user now on screen, and root as it is now: Rooted debugging is
+    # turned on and off by hand, and a rescan is how the person checks it.
+    with _health_cache_lock:
+        remembered = serial in _health_cache  # with none, the next list reads everything anyway
+    _update_health(serial, current_user=current,
+                   **(_read_all(serial, _root_reads(client)) if remembered else {}))
     scan = {"scanned_at": now, "current_user": current, "users": rows,
             "full_scan_at": now if full else earlier.get("full_scan_at")}
     ownership = android_ownership.phone_role(client, serial)
