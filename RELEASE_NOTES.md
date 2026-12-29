@@ -1,3 +1,23 @@
+# Version 4.5.2
+
+- **Batches of 100+ videos are easier to set up.** One caption and first
+  comment now apply to every item that has none of its own; `{name}` in the
+  caption becomes each file's name. An item's own caption still wins.
+- **A compact item list.** Each item is one row with its thumbnail, caption
+  source, accounts and status, and opens into the full editor. Only the list
+  scrolls, so the settings stay in view.
+- **Bulk changes.** Select items (Shift+click for a range) to set their type,
+  switch them to the shared caption or comment, or remove them.
+- **Captions from a file.** A .txt with one caption per line (or captions
+  between `---` lines), or a CSV with file, caption and comment columns.
+- **Filter the list** by items that need attention, have their own caption, or
+  aren't used in this batch.
+
+Includes everything in 4.5.1.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 4.5.1
 
 - **One item per account.** A batch can now give each selected account one of
