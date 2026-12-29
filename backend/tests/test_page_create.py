@@ -210,3 +210,25 @@ def test_the_dialog_reads_every_account_with_one_queue_load(world, monkeypatch):
     assert states["phone_1"]["status"] == "queued" and "already has a Create Page run" in states["phone_1"]["blocked_reason"]
     assert states["phone_2"]["blocked_reason"] is None
     assert "phone accounts only" in states["pc_1"]["blocked_reason"]
+
+
+def test_a_retry_that_finds_the_account_on_the_page_it_asked_for_records_it_created(world):
+    _, execution = queued(name="Canyon Edge Dispatch", category="News & media website")
+    reason = "This account is using the Page 'Dispatch' on the phone, so it already has a Page; no new Page was made."
+    page_create.record_result("phone_1", execution["execution_id"], "skipped_unsupported",
+                              {"page": "already_page", "using_page": "Dispatch", "create_tapped": False,
+                               "reason": reason}, None, runner_started=True)
+    record = page_create.load_record("phone_1")
+    assert record["status"] == "created" and record["switched"] is True
+    page = library.get_page(record["page_id"])
+    assert page["name"] == "Canyon Edge Dispatch"
+
+
+def test_an_account_found_on_another_page_is_not_recorded_created(world):
+    for using in ("Metro News", "Edge"):
+        _, execution = queued(name="Canyon Edge Dispatch", category="News & media website")
+        page_create.record_result("phone_1", execution["execution_id"], "skipped_unsupported",
+                                  {"page": "already_page", "using_page": using, "create_tapped": False}, None,
+                                  runner_started=True)
+        assert page_create.load_record("phone_1")["status"] == "failed"
+    assert library.pages() == []

@@ -197,6 +197,10 @@ class EmailUpdater:
         for attempt in range(1, MENU_TRIES + 1):
             await self.clear_overlay("menu")
             lines = await dev.read()
+            # A sheet over the feed ("Your Meta Account is here") leaves the logo readable but hides the ☰.
+            if await flows.close_interruption(lines):
+                await dev.settle(timeout=2.0)
+                lines = await dev.read()
             logo = feed_bar(lines)
             if logo is None:
                 await flows.discard_until_feed()
@@ -298,8 +302,18 @@ class EmailUpdater:
 
     async def open_contact_info(self) -> list[Line]:
         flows, dev = self.flows, self.dev
-        await self.open_settings_list()
-        await self.tap_until("settings", ["Settings"], META_ACCOUNT)
+        for attempt in range(1, TAP_TRIES + 1):
+            await self.open_settings_list()
+            try:
+                await self.tap_until("settings", ["Settings"], META_ACCOUNT)
+                break
+            except StepFailed:
+                # A location prompt over Settings and privacy, once closed, can leave Facebook on the feed
+                # (David James, December 2026): the way to Settings starts again from the menu.
+                lines = await dev.read()
+                if attempt == TAP_TRIES or not (feed_bar(lines) or await self.menu_open()):
+                    raise
+                self.log(event="email_update", step="settings", attempt=attempt, note="back on the feed, menu again")
         await self.tap_until("meta account", META_ACCOUNT, ["Login and security", "Ad preferences", "Meta Pay"],
                              whole=False, timeout=30)
         await self.tap_profiles_card()

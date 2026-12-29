@@ -408,6 +408,17 @@ def location_prompt(lines: list[Line]) -> tuple[str, str, Point | None] | None:
 PAGE_INTRO = "Introducing Feed specifically for"
 PAGE_INTRO_HINT = "Interact as your Page"
 PAGE_INTRO_NAME_BELOW_PX = 120   # 1080-wide px: how far under the heading its second line (the Page) can sit
+# The intro's later steps (Maple Valley Report, December 2026: Skip on the first step only moved on to "Choose Who
+# You Keep Up With"; Back there went back to the first step, and the run went round the two until it gave up).
+PAGE_INTRO_STEPS = ["Choose Who You Keep Up With"]
+
+
+def intro_skip(lines: list[Line]) -> Point | None:
+    """The Skip of a step-by-step intro (Skip at the top, Back and Next at the bottom). Back there only goes
+    back a step, so Skip is the way out."""
+    if match(lines, "Back", exact=True) and match(lines, "Next", exact=True):
+        return match(lines, "Skip", exact=True)
+    return None
 
 
 def page_intro(lines: list[Line], below: float = PAGE_INTRO_NAME_BELOW_PX) -> str | None:
@@ -451,6 +462,8 @@ def interruption(lines: list[Line]) -> tuple[str, str, Point | None] | None:
     if page_intro(lines) is not None:
         skip = match(lines, "Skip", exact=True)
         return ("page feed intro", "tap", skip) if skip else ("page feed intro", "back", None)
+    if any(match(lines, step) for step in PAGE_INTRO_STEPS) and intro_skip(lines):
+        return "page feed intro", "tap", intro_skip(lines)
     for wanted in ("Don't allow", "Don’t allow"):
         point = match(lines, wanted)
         if point and (match(lines, "Allow Facebook") or match(lines, "notifications")):

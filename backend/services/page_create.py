@@ -260,6 +260,24 @@ def _add_to_page_manager(profile_id: str, name: str, category: str, working: boo
         return None
 
 
+def _is_requested_page(profile_id: str, record: dict, using: str | None) -> bool:
+    """Whether the Page the account was found working as is the one this run was asked to make: the same
+    name, or its last words when the switcher showed the name cut short ("Dispatch" for "Canyon Edge
+    Dispatch"), and then only for an account with no Page in Page Manager yet, so it had no other."""
+    from backend.modules.page_manager.pages import same_name
+    wanted, seen = " ".join(str(record.get("name") or "").split()), " ".join(str(using or "").split())
+    if not wanted or not seen:
+        return False
+    if same_name(wanted, seen):
+        return True
+    try:
+        if (_config(profile_id).get("account") or {}).get("page_id"):
+            return False
+    except ValueError:
+        return False
+    return wanted.casefold().split()[-len(seen.split()):] == seen.casefold().split()
+
+
 def record_result(profile_id: str, execution_id: str, status: str, result: dict | None, error: str | None = None,
                   runner_started: bool = False) -> None:
     """The run's outcome kept with the account. Never raises into result handling."""
@@ -273,6 +291,13 @@ def record_result(profile_id: str, execution_id: str, status: str, result: dict 
             record["switched"] = bool((result or {}).get("switched"))
             record["page_id"] = _add_to_page_manager(profile_id, record.get("name") or (result or {}).get("name") or "",
                                                      record.get("category") or "", record["switched"])
+        elif outcome == "already_page" and _is_requested_page(profile_id, record, (result or {}).get("using_page")):
+            # The account already works as the Page this run was for (Diana Helen, December 2026: a first try
+            # stopped at the name step, the Page was made anyway, and the retry found the account using it).
+            record["status"] = "created"
+            record["switched"] = True
+            record["page_id"] = _add_to_page_manager(profile_id, record.get("name") or "", record.get("category") or "",
+                                                     True)
         elif status == "completed" and outcome == "would_create":
             record["status"] = "rehearsed"
         elif outcome == "denied":

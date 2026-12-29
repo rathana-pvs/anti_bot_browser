@@ -38,6 +38,10 @@ TOP_TABS_MAX_Y = 500        # 1080-wide px: a tab bar under the logo (the classi
 MENU_TRIES = 3
 MENU_SCROLLS = 8
 # "Create Facebook Page" sits under the name at the menu's top; the others can be pushed below the screen.
+# Facebook's menu can fail to load (Denna Carol, Delores Annie, December 2026: "Menu isn't available. There may be
+# a technical problem. Refresh to try again."). Reopening it showed the same; its Refresh button is what loads it.
+MENU_UNAVAILABLE = ["Menu isn't available", "Menu isn’t available"]
+MENU_REFRESHES = 3
 MENU_SCREEN = ["Settings and privacy", "Settings & privacy", "Help and support", "Your shortcuts", "Create Facebook Page"]
 CREATE_IN_MENU = "Create Facebook Page"
 FRIENDS_IN_MENU = re.compile(r"friends\s*\(", re.IGNORECASE)   # a person's menu: "Friends (0 online)"
@@ -339,6 +343,10 @@ class PageCreator:
                 await dev.settle(timeout=2.0)
             await flows.discard_until_feed()
             lines = await dev.read()
+            # A sheet over the feed ("Your Meta Account is here") leaves the logo readable but hides the ☰.
+            if await flows.close_interruption(lines):
+                await dev.settle(timeout=2.0)
+                lines = await dev.read()
             logo = feed_bar(lines)
             if logo is None:
                 # A screen that opened over the feed just after it showed ("Save your login info to
@@ -362,13 +370,34 @@ class PageCreator:
             self.log(event="page_create", step="menu button", place=place, attempt=attempt)
             await dev.tap(point)
             try:
-                _, _, lines = await flows.wait_for("menu", MENU_SCREEN, timeout=10, evidence=attempt == MENU_TRIES)
-                await dev.settle(quiet=1.0, timeout=4.0)  # the menu slides in; a tap before it stops can miss
-                return await dev.read()
+                loaded = await self.wait_for_menu(attempt == MENU_TRIES)
             except StepFailed:
                 if attempt == MENU_TRIES:
                     raise
+                continue
+            if loaded:
+                await dev.settle(quiet=1.0, timeout=4.0)  # the menu slides in; a tap before it stops can miss
+                return await dev.read()
+            dev.snapshot(f"fail_menu_unavailable_{int(time.time())}")
+            raise StepFailed(f"menu: Facebook's menu did not load after {MENU_REFRESHES} refreshes "
+                             f"(\"Menu isn't available\"); try again later; {texts(await dev.read(), 6)}")
         raise StepFailed("menu did not open")
+
+    async def wait_for_menu(self, evidence: bool) -> bool:
+        """Until the menu shows; its Refresh is tapped while Facebook says it isn't available. False when it
+        still is not after MENU_REFRESHES taps."""
+        flows, dev = self.flows, self.dev
+        for refresh in range(MENU_REFRESHES + 1):
+            found, _, lines = await flows.wait_for("menu", MENU_SCREEN + MENU_UNAVAILABLE, timeout=10, evidence=evidence)
+            if found not in MENU_UNAVAILABLE:
+                return True
+            button = match(lines, "Refresh", exact=True)
+            if button is None or refresh == MENU_REFRESHES:
+                break
+            self.log(event="page_create", step="menu", note="menu isn't available", action="refresh", attempt=refresh + 1)
+            await dev.tap(button)
+            await dev.settle(quiet=1.0, timeout=6.0)
+        return False
 
     def switcher_arrow(self, lines: list[Line]) -> tuple[float, float] | None:
         """Where the ∨ that opens the profile switcher is: beside the person's name in the menu's top card.
@@ -840,7 +869,15 @@ class PageCreator:
         if self.dry_run:
             return "would_create", "before create", False
         made = await self.finish_setup()
-        switched = await self.switch_into_page()
+        try:
+            switched = await self.switch_into_page()
+        except StepFailed as missed:
+            if not made:
+                raise
+            # The Page was seen, so a screen in the way of the switch does not make its creation uncertain
+            # (Maple Valley Report, December 2026: its header showed, then the switch stalled on an intro).
+            self.log(event="page_create", step="switch", note="failed after the Page was seen", reason=str(missed)[:200])
+            switched = False
         if switched:
             self.dev.snapshot("page_create_done")
             return "created", "switched", True

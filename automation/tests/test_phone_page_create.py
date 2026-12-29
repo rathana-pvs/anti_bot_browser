@@ -6,7 +6,7 @@ import pytest
 from phone.flows import StepFailed
 from phone.page_create import (PageCreator, button_enabled, category_suggestion, create_button_line, menu_target,
                                pick_category, run_page_create, same_name)
-from phone.screen import Line
+from phone.screen import Line, match
 
 
 def screen(*texts, top=300.0):
@@ -367,6 +367,9 @@ def test_a_screen_opening_over_the_feed_is_waited_out_before_the_menu():
         async def discard_until_feed(self):
             self.returns += 1
 
+        async def close_interruption(self, lines):
+            return False
+
         async def wait_for(self, step, any_of, **_):
             lines = await self.device.read()
             return any_of[0], None, lines
@@ -537,3 +540,76 @@ def test_a_page_facebook_refused_after_create_is_skipped_not_uncertain(monkeypat
     result = asyncio.run(run_page_create(Device(), {"name": "Lens", "category": "Food"}, lambda **_: None))
     assert result["status"] == "skipped" and result["page"] == "denied" and result["create_tapped"] is True
     assert "new pages at this time" in result["reason"] and "No Page was made" in result["reason"]
+
+
+def creator_that_reaches_the_switch(monkeypatch, made: bool):
+    async def nothing(self, *_):
+        return None
+
+    async def pages(self):
+        return "pages"
+
+    async def tapped(self):
+        self.create_tapped = True
+
+    async def setup(self):
+        return made
+
+    async def stalled(self):
+        raise StepFailed("open facebook: could not reach the feed; screen shows ['Introducing Feed specifically for']")
+
+    for step in ("start_create", "enter_name", "choose_category", "leave"):
+        monkeypatch.setattr(PageCreator, step, nothing)
+    monkeypatch.setattr(PageCreator, "press_create", tapped)
+    monkeypatch.setattr(PageCreator, "open_pages", pages)
+    monkeypatch.setattr(PageCreator, "finish_setup", setup)
+    monkeypatch.setattr(PageCreator, "switch_into_page", stalled)
+    from phone import flows
+    monkeypatch.setattr(flows.Flows, "open_feed", nothing)
+
+
+def test_a_page_seen_after_create_stays_created_when_the_switch_fails(monkeypatch):
+    # Maple Valley Report, December 2026: the new Page's header showed, then the switch stalled on Facebook's intro
+    # and the run was reported uncertain.
+    creator_that_reaches_the_switch(monkeypatch, made=True)
+    result = asyncio.run(run_page_create(Device(), {"name": "Lens", "category": "Food"}, lambda **_: None))
+    assert result["status"] == "completed" and result["page"] == "created" and result["switched"] is False
+    assert "could not be switched" in result["reason"]
+
+
+def test_a_page_never_seen_stays_uncertain_when_the_switch_fails(monkeypatch):
+    creator_that_reaches_the_switch(monkeypatch, made=False)
+    result = asyncio.run(run_page_create(Device(), {"name": "Lens", "category": "Food"}, lambda **_: None))
+    assert result["status"] == "uncertain" and result["page"] == "uncertain"
+
+
+MENU_UNAVAILABLE_SCREEN = [Line("Menu isn't available", (480.0, 545.0)),
+                           Line("There may be a technical problem.", (480.0, 607.0)),
+                           Line("Refresh to try again.", (480.0, 660.0)), Line("Refresh", (480.0, 790.0)),
+                           Line("Cre", (1050.0, 965.0))]
+
+
+class MatchingFlows(FakeFlows):
+    async def wait_for(self, step, any_of, **_):
+        lines = await self.device.read()
+        found = next(text for text in any_of if match(lines, text))
+        return found, match(lines, found), lines
+
+
+def test_a_menu_that_is_not_available_is_refreshed_until_it_loads():
+    # Denna Carol, Delores Annie: Facebook's menu said "Menu isn't available"; reopening it showed the same.
+    feed = [Line("facebook", (400.0, 160.0)), Line("What's on your mind?", (500.0, 300.0))]
+    menu = [Line("Your shortcuts", (300.0, 500.0)), Line("Settings and privacy", (300.0, 1500.0))]
+    dev = FakeDevice([feed, MENU_UNAVAILABLE_SCREEN, MENU_UNAVAILABLE_SCREEN, menu, menu])
+    flows = MatchingFlows(dev)
+    assert asyncio.run(PageCreator(flows, {"name": "Lens", "category": "Food"}).open_menu()) == menu
+    assert dev.taps[1:] == [(480.0, 790.0), (480.0, 790.0)] and flows.returns == 1
+
+
+def test_a_menu_that_never_loads_fails_once_saying_so():
+    feed = [Line("facebook", (400.0, 160.0)), Line("What's on your mind?", (500.0, 300.0))]
+    dev = FakeDevice([feed, MENU_UNAVAILABLE_SCREEN])
+    flows = MatchingFlows(dev)
+    with pytest.raises(StepFailed, match="did not load after 3 refreshes"):
+        asyncio.run(PageCreator(flows, {"name": "Lens", "category": "Food"}).open_menu())
+    assert len(dev.taps) == 4 and flows.returns == 1

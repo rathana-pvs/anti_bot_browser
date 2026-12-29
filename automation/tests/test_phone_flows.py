@@ -3018,6 +3018,42 @@ class PostingScreenFixTests(unittest.TestCase):
         run(Flows(device, lambda **e: None).discard_until_feed())
         self.assertEqual([a for a in device.actions if a[0] in ("tap", "key")], [("tap", (540.0, 97.0))])
 
+    STEP_TWO = [Line("1:28", (60.0, 30.0)), Line("Skip", (540.0, 97.0)), Line("Follow", (288.0, 230.0)),
+                Line("Choose Who You Keep Up With", (288.0, 535.0)),
+                Line("See more useful content by following", (288.0, 580.0)), Line("Back", (61.0, 1199.0)),
+                Line("Next", (331.0, 1199.0))]
+
+    class StepDevice(FakeDevice):
+        """Each tap moves on to the next screen; reads in between see the same screen."""
+
+        async def read(self):
+            self.t += 0.3
+            return self.screens[0]
+
+        async def tap(self, point):
+            await super().tap(point)
+            if len(self.screens) > 1:
+                self.screens.pop(0)
+
+    def test_the_page_intro_s_later_step_is_skipped_too(self):
+        self.assertEqual(screen.interruption(self.STEP_TWO), ("page feed intro", "tap", (540.0, 97.0)))
+        self.assertIsNone(screen.interruption([line for line in self.STEP_TWO if line.text != "Back"]))
+
+    def test_the_whole_page_intro_is_skipped_on_the_way_to_the_feed_never_backed_through(self):
+        # Maple Valley Report: Skip on the first step showed the second; Back there went back to the first, round
+        # and round until the feed search gave up.
+        device = self.StepDevice([self.INTRO, self.STEP_TWO, lines(*self.FEED)])
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual([a for a in device.actions if a[0] in ("tap", "key")],
+                         [("tap", (540.0, 97.0)), ("tap", (540.0, 97.0))])
+
+    def test_an_unknown_intro_step_over_the_feed_is_skipped_not_backed_through(self):
+        step = [Line("Skip", (540.0, 97.0)), Line("Stay in the loop", (288.0, 535.0)),
+                Line("Back", (61.0, 1199.0)), Line("Next", (331.0, 1199.0))]
+        device = self.StepDevice([step, lines(*self.FEED)])
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual([a for a in device.actions if a[0] in ("tap", "key")], [("tap", (540.0, 97.0))])
+
 
 class LaunchIntentTests(unittest.TestCase):
     class Client:

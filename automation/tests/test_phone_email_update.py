@@ -117,3 +117,76 @@ def test_is_dimmed_tells_an_overlay_from_a_normal_screen():
 def test_the_menu_button_is_the_last_tab_of_a_tab_bar_under_the_logo():
     point, place = menu_updater(MenuDevice(home=(92.0, 276.0))).menu_button((210.0, 162.0))
     assert place == "top tab" and point == (989, 276.0)
+
+
+def test_the_menu_opens_after_the_meta_account_sheet_over_the_feed_is_closed():
+    """David Robert, December 2026: "Your Meta Account is here" covered the feed; the logo still read but the
+    ☰ did not, and the menu was given up on three times over."""
+    import asyncio
+
+    from phone import screen as phone_screen
+
+    sheet = [Line("facebook", (210.0, 163.0)), Line("What's on your mind?", (420.0, 300.0)),
+             Line("Your Meta Account is", (540.0, 870.0)), Line("here", (540.0, 980.0)),
+             Line("Review account", (540.0, 2060.0))]
+    feed = [Line("≡ facebook", (240.0, 163.0)), Line("What's on your mind?", (420.0, 300.0))]
+
+    class Device(MenuDevice):
+        async def read(self):
+            return feed if self.keys else sheet
+
+        async def tap(self, point):
+            self.tapped = point
+
+    class SheetFlows:
+        def __init__(self, device):
+            self.device, self.log = device, (lambda **_: None)
+
+        async def close_interruption(self, lines):
+            found = phone_screen.interruption(lines)
+            if found:
+                await self.device.key(4)
+            return bool(found)
+
+        async def wait_for(self, *_, **__):
+            return "Settings and privacy", (0, 0), []
+
+        async def discard_until_feed(self):
+            raise AssertionError("the logo was on screen")
+
+    device = Device()
+    asyncio.run(EmailUpdater(SheetFlows(device), {"email": "a+1@yandex.com", "mailbox": {}}).open_menu())
+    assert device.keys == [4] and device.tapped == (69, 163.0)
+
+
+def test_the_way_to_settings_starts_again_when_a_prompt_left_facebook_on_the_feed():
+    """David James, December 2026: a location prompt over Settings and privacy was refused, Facebook went back
+    to the feed, and Settings was waited for there until the step failed."""
+    import asyncio
+
+    from phone.flows import StepFailed
+
+    feed = [Line("≡ facebook", (240.0, 163.0)), Line("What's on your mind?", (420.0, 300.0))]
+
+    class Device(MenuDevice):
+        async def read(self):
+            return feed
+
+    upd = menu_updater(Device())
+    calls = []
+
+    async def open_settings_list():
+        calls.append("menu")
+
+    async def tap_until(step, *_, **__):
+        calls.append(step)
+        if calls.count("settings") == 1:
+            raise StepFailed("settings: none of ['Settings'] appeared")
+        raise RuntimeError("reached Meta Account")
+
+    upd.open_settings_list, upd.tap_until = open_settings_list, tap_until
+    try:
+        asyncio.run(upd.open_contact_info())
+    except RuntimeError:
+        pass
+    assert calls == ["menu", "settings", "menu", "settings"]

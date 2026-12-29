@@ -716,6 +716,15 @@ class Flows:
                     launches += 1
                     continue
                 shown = str(unknown).split("screen shows ", 1)[-1]
+                # A step of an intro Facebook opened over the feed: Back only steps back through it.
+                lines = await dev.read()
+                skip = screen.intro_skip(lines)
+                if skip and "com.facebook" in (await asyncio.to_thread(dev.focus) or ""):
+                    self.check_account(lines)
+                    self.log(event="unknown screen", action="skip intro", screen=shown[:400])
+                    await dev.tap(skip)
+                    await dev.settle(timeout=2.0)
+                    continue
                 if screen.LOGGED_OUT_WINDOW in (await asyncio.to_thread(dev.focus) or ""):
                     dev.snapshot(f"logged_out_{int(time.time())}")
                     raise AccountBlocked(f"Facebook is logged out on this phone; it shows {shown[:300]}. "
