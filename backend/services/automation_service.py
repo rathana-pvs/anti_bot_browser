@@ -2039,6 +2039,8 @@ async def dispatch_pending_queue():
         # Phone comment follow-ups first: they finish posts that already went out.
         busy_profiles = {pid for pid, record in active_automation_tasks.items() if is_task_process_active(record)}
         await android_jobs.dispatch_comments_off_loop(busy_profiles)
+        # Then upload rechecks: unconfirmed reels whose upload Facebook may still send on its next start.
+        await android_jobs.dispatch_rechecks_off_loop(busy_profiles)
         cooldown_retry_ms = None
         # Once a post could not start in this pass, no auto visit may take a slot.
         post_waiting = False

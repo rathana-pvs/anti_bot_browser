@@ -552,3 +552,137 @@ def test_switch_to_page_runs_are_queued_once_per_account():
     assert len(queue["daily_batches"]) == 1 and len(queue["daily_batches"][0]["posts"]) == 2
     assert page_switch.open_run(queue, "acc1") is first
     assert queue["daily_batches"][0]["posts"][0]["warming_options"]["switch_page"] is True
+
+
+# --- upload rechecks -------------------------------------------------------------------------------
+
+def _reel(world):
+    post = world["queue"]["daily_batches"][0]["posts"][0]
+    post.update(type="reel", media_file="clip.mp4")
+    return post
+
+
+def _unconfirmed(world, tapped_seconds_ago=900):
+    _reel(world)
+    ex = execution(world)
+    tapped = datetime.now(timezone.utc) - timedelta(seconds=tapped_seconds_ago)
+    ex.update(status="uncertain", stage="publish_clicked", scheduler_lease=None, publish_tapped_at=tapped.isoformat(),
+              error="Facebook still showed its Posting bar 900 s after the publish tap; the upload may still finish",
+              media_left_on_phone="content://media/external_primary/video/media/44",
+              phone_recheck_status="pending", phone_recheck_due_at=tapped.isoformat())
+    return ex
+
+
+def _recheck(world):
+    async def go():
+        started = await android_jobs.dispatch_rechecks_off_loop(set())
+        await asyncio.sleep(0.05)
+        return started
+    return asyncio.run(go())
+
+
+def test_a_reel_left_uploading_gets_an_upload_recheck(world, monkeypatch):
+    _reel(world)
+    runner(monkeypatch, world, [{"event": "about_to_publish"}],
+           {"status": "uncertain", "reason": "Facebook still showed its Posting bar 900 s after the publish tap",
+            "upload_pending": True, "media_left": "content://media/1"})
+    asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    ex = execution(world)
+    assert (ex["status"], ex["phone_recheck_status"]) == ("uncertain", "pending")
+    assert ex["publish_tapped_at"]
+    assert [e["execution_id"] for e, _ in android_jobs.due_rechecks(world["queue"], time.time())] == ["e1"]
+
+
+@pytest.mark.parametrize("kind, result", [
+    ("reel", {"status": "uncertain", "reason": "the post did not show on the profile after 4 looks"}),
+    ("photo", {"status": "uncertain", "reason": "Facebook still showed its Posting bar", "upload_pending": True}),
+])
+def test_other_unconfirmed_posts_get_no_recheck(world, monkeypatch, kind, result):
+    if kind == "reel":
+        _reel(world)
+    runner(monkeypatch, world, [{"event": "about_to_publish"}], result)
+    asyncio.run(android_jobs.execute_queue_phone(claim(world)))
+    assert execution(world)["status"] == "uncertain"
+    assert "phone_recheck_status" not in execution(world)
+
+
+def test_a_reel_the_recheck_finds_becomes_published_and_its_comment_due(world, monkeypatch):
+    _unconfirmed(world)
+    runner(monkeypatch, world, [], {"status": "published", "recheck": "found"})
+    assert _recheck(world) == ["e1"]
+    args = world["runs"][0]
+    assert args[args.index("--task") + 1] == "recheck"
+    assert 880 <= float(args[args.index("--published-ago") + 1]) <= 960
+    assert args[args.index("--media-uri") + 1] == "content://media/external_primary/video/media/44"
+    assert world["holds"][0] == (SERIAL, "recheck:e1")
+    ex = execution(world)
+    assert (ex["status"], ex["stage"], ex["phone_recheck_status"]) == ("published", "published", "found")
+    assert ex["error"] is None and ex["published_at"] and ex["review_status"] == "resolved_published"
+    assert ex["media_left_on_phone"] is None
+    # The first comment follows like any phone comment; the reel may carry its old publish time.
+    assert (ex["first_comment_status"], ex["phone_comment_any_age"]) == ("phone_pending", True)
+    assert ex["stage_history"][-1]["reason"] == "upload_recheck_found"
+    assert android_devices.job_on(SERIAL) is None
+
+
+@pytest.mark.parametrize("outcome", ["not_found", "still_uploading", "upload_error"])
+def test_a_recheck_that_does_not_find_the_reel_leaves_it_unconfirmed(world, monkeypatch, outcome):
+    _unconfirmed(world)
+    runner(monkeypatch, world, [], {"status": "uncertain", "recheck": outcome})
+    assert _recheck(world) == ["e1"]
+    ex = execution(world)
+    assert (ex["status"], ex["phone_recheck_status"]) == ("uncertain", outcome)
+    assert ex["phone_recheck_note"] == android_jobs.RECHECK_NOTES[outcome]
+    assert ex["error"].startswith("Facebook still showed")  # the original reason stays
+    assert android_jobs.due_rechecks(world["queue"], time.time()) == []  # one look only
+
+
+def test_a_recheck_whose_account_is_not_ready_tries_again_a_few_times(world, monkeypatch):
+    _unconfirmed(world)
+    monkeypatch.setattr(android_jobs.android_network, "open_account",
+                        lambda pid, job=False: {"ready": False, "reason": "proxy check failed"})
+    runner(monkeypatch, world, [], {"status": "published", "recheck": "found"})
+    for start in range(1, android_jobs.MAX_RECHECK_STARTS + 1):
+        execution(world)["phone_recheck_due_at"] = None
+        assert _recheck(world) == ["e1"]
+        assert execution(world)["phone_recheck_starts"] == start
+    assert world["runs"] == []
+    assert (execution(world)["status"], execution(world)["phone_recheck_status"]) == ("uncertain", "not_started")
+
+
+def test_a_recheck_waits_for_a_busy_phone_and_a_paused_batch(world, monkeypatch):
+    _unconfirmed(world)
+    runner(monkeypatch, world, [], {"status": "published", "recheck": "found"})
+    android_devices.hold_for_job(SERIAL, "post:other")
+    assert _recheck(world) == []
+    android_devices.release_job(SERIAL, "post:other")
+    world["queue"]["daily_batches"][0]["paused"] = True
+    assert _recheck(world) == []
+    assert world["runs"] == [] and execution(world)["phone_recheck_status"] == "pending"
+
+
+def test_no_recheck_once_the_account_has_posted_again(world, monkeypatch):
+    ex = _unconfirmed(world)
+    later = copy.deepcopy(ex)
+    later.update(execution_id="e2", status="published", phone_recheck_status=None,
+                 publish_tapped_at=datetime.now(timezone.utc).isoformat())
+    world["queue"]["daily_batches"][0]["posts"][0]["executions"].append(later)
+    runner(monkeypatch, world, [], {"status": "published", "recheck": "found"})
+    assert _recheck(world) == []
+    assert execution(world)["phone_recheck_status"] == "superseded"
+
+
+def test_a_post_settled_by_the_person_is_not_rechecked(world, monkeypatch):
+    _unconfirmed(world)
+    execution(world)["status"] = "published"
+    runner(monkeypatch, world, [], {"status": "published", "recheck": "found"})
+    assert _recheck(world) == []
+    assert execution(world)["phone_recheck_status"] is None
+
+
+def test_an_interrupted_recheck_starts_again(world, monkeypatch):
+    _unconfirmed(world)
+    execution(world)["phone_recheck_status"] = "running"
+    runner(monkeypatch, world, [], {"status": "published", "recheck": "found"})
+    assert _recheck(world) == ["e1"]
+    assert execution(world)["status"] == "published"

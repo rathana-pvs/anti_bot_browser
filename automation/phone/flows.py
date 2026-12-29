@@ -138,6 +138,13 @@ UPLOAD_PROGRESS_S = 60
 UPLOAD_RETRIES = 1
 # The buttons of the sheet that "See details" opens which re-send the reel. Nothing else on it is ever tapped.
 UPLOAD_RETRY_BUTTONS = ["Try again", "Retry", "Retry upload", "Try uploading again"]
+# A reel's upload bar still up this long counts as stalled. Of 1,164 phone reels confirmed by their bar in
+# December 2026 none took longer than 226 s (99 % under 100 s), yet some sat at 0 % for the whole 900 s and
+# then went up within seconds once Facebook was started again (Tonia Angela, Charlene Pamela, December 2026).
+UPLOAD_STALL_S = 240
+# Times Facebook is force-stopped and started again over a stalled upload. Facebook keeps the pending reel
+# and sends it on its next start; nothing is tapped, so no new post can come of it.
+UPLOAD_RESTARTS = 1
 # Older reels stuck with an upload error that are discarded before a job posts.
 STUCK_UPLOAD_CLEARS = 3
 UPLOAD_DETAILS_WAIT_S = 10  # for that sheet after the tap on the bar
@@ -281,6 +288,14 @@ class Flows:
         # When the reel's current upload began: the publish tap, or the last tap on Facebook's "Try again".
         self.upload_from = 0.0
         self.upload_retries = 0  # taps on Facebook's "Try again" for this reel
+        self.upload_restarts = 0  # Facebook force-stopped and started again over this reel's stalled upload
+        # An upload recheck sends nothing: it never taps Facebook's Try again, and watches a shorter while.
+        self.allow_upload_retry = True
+        self.max_upload_restarts = UPLOAD_RESTARTS  # 0 for a recheck, which restarted Facebook itself
+        self.upload_error_seen = False  # Facebook showed an "Upload error" bar for this reel
+        self.reel_upload_limit = UPLOAD_TIMEOUT_S
+        # The upload bar was still up when the watch gave up: Facebook may still send the reel later.
+        self.upload_pending = False
         # Upload error bars that are not this reel's: an older reel Facebook would not discard, or one shown
         # beside this reel's own Uploading bar. Only a further error bar is this reel's.
         self.others_upload_errors = 0
@@ -1375,19 +1390,25 @@ class Flows:
         """The watch of wait_published, from the start of the current upload (`upload_from`). After a tap on
         Facebook's "Try again" the new upload gets the whole watch again: its own time limits, its bar seen
         and gone, its progress lines. A photo whose bar showed and then stayed gone PHOTO_GONE_S counts as
-        published without being found on the feed; a photo's bar may show at most PHOTO_UPLOAD_TIMEOUT_S."""
+        published without being found on the feed; a photo's bar may show at most PHOTO_UPLOAD_TIMEOUT_S.
+        A reel's bar still up UPLOAD_STALL_S after it showed is a stalled upload: Facebook is force-stopped and
+        started again (see _restart_facebook), and the confirm and never-seen times start over from there,
+        within the same upload limit."""
         dev = self.device
         self.upload_seen = False
+        self.upload_pending = False
         tapped = self.upload_from
+        watch_from = tapped  # the start of the confirm and never-seen times: the tap, or Facebook's restart
         last_uploading = None
+        bar_first = None  # when this watch first saw the upload bar
         last_progress = tapped
         bar_showing = False
         photo = item.kind == "photo"
         gone_s = PHOTO_GONE_S if photo else UPLOAD_GONE_S
-        upload_limit = PHOTO_UPLOAD_TIMEOUT_S if photo else UPLOAD_TIMEOUT_S
+        upload_limit = PHOTO_UPLOAD_TIMEOUT_S if photo else self.reel_upload_limit
         # Past the confirm time the watch goes on while the bar shows (up to the upload limit), and for the
         # time it takes to see a bar that went stay gone.
-        while dev.now() < tapped + PUBLISH_CONFIRM_TIMEOUT_S or (
+        while dev.now() < watch_from + PUBLISH_CONFIRM_TIMEOUT_S or (
                 last_uploading is not None and dev.now() - last_uploading < gone_s + 5
                 and (not bar_showing or dev.now() < tapped + upload_limit)):
             lines = await dev.read()
@@ -1397,9 +1418,9 @@ class Flows:
             if self._own_upload_error(lines):
                 if not screen.upload_retrying(lines):
                     await self._retry_upload(lines)
-                    tapped = self.upload_from
+                    tapped = watch_from = self.upload_from
                     self.upload_retry_bar = None
-                    last_uploading = None
+                    last_uploading = bar_first = None
                     last_progress = tapped
                     continue
                 # Facebook tries again by itself: keep watching as for an upload in progress. Once the bar
@@ -1416,7 +1437,7 @@ class Flows:
                 continue
             if screen.uploading(lines):
                 if last_uploading is None:
-                    dev.snapshot("upload_showing")
+                    dev.snapshot("upload_showing_after_restart" if self.upload_restarts else "upload_showing")
                     self.log(event="upload", state="showing", seconds=round(dev.now() - tapped), screen=texts(lines, 6))
                     last_progress = dev.now()
                 elif dev.now() - last_progress >= UPLOAD_PROGRESS_S:
@@ -1424,7 +1445,16 @@ class Flows:
                     self.log(event="upload", state="still showing", seconds=round(dev.now() - tapped))
                     last_progress = dev.now()
                 last_uploading = dev.now()
+                bar_first = dev.now() if bar_first is None else bar_first
                 bar_showing = True
+                if (not photo and self.upload_retry_bar is None and self.upload_restarts < self.max_upload_restarts
+                        and dev.now() - bar_first >= UPLOAD_STALL_S
+                        and dev.now() < tapped + upload_limit - UPLOAD_NEVER_SEEN_S):
+                    await self._restart_facebook(round(dev.now() - tapped))
+                    watch_from = last_progress = dev.now()
+                    last_uploading = bar_first = None
+                    bar_showing = False
+                    continue
             elif match(lines, "Create post"):
                 self.log(event="leftover", screen="empty composer", action="back")
                 await dev.key(KEY_BACK)
@@ -1443,17 +1473,20 @@ class Flows:
                     self.log(event="upload", state="gone", seen=True, found_on_feed=False,
                              seconds=round(dev.now() - tapped), screen=texts(lines, 6))
                     return
-                if item.kind == "reel" and (dev.now() - tapped > UPLOAD_NEVER_SEEN_S if last_uploading is None
+                if item.kind == "reel" and (dev.now() - watch_from > UPLOAD_NEVER_SEEN_S if last_uploading is None
                                             else dev.now() - last_uploading >= UPLOAD_GONE_S):
                     dev.snapshot("publish_confirmed")
-                    # After an upload error the bar going is no proof: the profile confirms it.
+                    # After an upload error, or after Facebook was restarted over a stalled upload, the bar
+                    # going is no proof: the profile confirms it.
                     self.upload_seen = (last_uploading is not None and self.upload_retry_bar is None
-                                        and not self.upload_retries)
+                                        and not self.upload_retries and not self.upload_restarts)
                     self.log(event="upload", state="gone", seen=self.upload_seen,
                              seconds=round(dev.now() - tapped), screen=texts(lines, 6))
                     return
             await dev.sleep(1.5)
         dev.snapshot("publish_unconfirmed")
+        # Facebook may still hold the reel: its bar was up to the end, or it was restarted over a stalled one.
+        self.upload_pending = bar_showing or (not photo and bool(self.upload_restarts))
         after = "the tap on Facebook's Try again" if self.upload_retries else "the publish tap"
         if self.upload_retry_bar is not None:
             raise PublishUncertain(f"Facebook still showed {self.upload_retry_bar!r} {round(dev.now() - tapped)} s "
@@ -1462,6 +1495,27 @@ class Flows:
             raise PublishUncertain(f"Facebook still showed its Posting bar {round(dev.now() - tapped)} s after "
                                    f"{after}; the upload may still finish")
         raise PublishUncertain(f"no confirmation within {PUBLISH_CONFIRM_TIMEOUT_S} s after {after}")
+
+    async def _restart_facebook(self, seconds: int) -> None:
+        """Facebook force-stopped and started again over a reel whose upload stalled. Facebook keeps the
+        pending reel and resumes it on its next start, as it did when an account was opened again hours
+        later (December 2026); nothing is tapped, so no new post can come of it. A phone that refuses
+        the restart leaves the watch to go on as it was."""
+        dev = self.device
+        self.upload_restarts += 1
+        # The resumed upload begins now: the profile looks and the first comment are timed from here, as
+        # after Facebook's Try again.
+        self.upload_from = dev.now()
+        dev.snapshot("upload_stalled")
+        self.log(event="upload", state="stalled", action="restart facebook", seconds=seconds,
+                 attempt=self.upload_restarts)
+        try:
+            activity = await asyncio.to_thread(dev.restart_facebook)
+        except PhoneError as refused:
+            self.log(event="upload", state="stalled", action="restart failed", reason=str(refused)[:200])
+            return
+        self.log(event="upload", state="restarted", activity=activity)
+        await dev.settle(quiet=1.0, timeout=LAUNCH_WAIT_S)
 
     # --- profile and first comment ------------------------------------------------------------
     async def _tap_profile_picture(self) -> None:
@@ -1627,6 +1681,8 @@ class Flows:
         up or the sheet offers no such button; then nothing on it is tapped and it is closed with Back."""
         dev = self.device
         error = self._upload_error(lines, self.upload_from)
+        if not self.allow_upload_retry:
+            raise PublishUncertain(f"{error}; the recheck never taps Facebook's Try again")
         if self.upload_retries >= UPLOAD_RETRIES:
             raise PublishUncertain(f"{error} (again after {self.upload_retries} tap on Facebook's Try again)")
         # OCR may read "See details" as a line of its own: that link, else the bar it sits in.
@@ -1666,6 +1722,7 @@ class Flows:
     def _upload_error(self, lines: list[Line], tapped: float) -> PublishUncertain:
         """Facebook's "Upload error" bar: not published, yet Facebook may retry on its own, so uncertain."""
         self.device.snapshot("upload_error")
+        self.upload_error_seen = True
         bar = next((line.text for line in lines if screen.upload_failed([line])), "")
         self.log(event="upload", state="error", seconds=round(self.device.now() - tapped), bar=bar)
         return PublishUncertain(f"Facebook showed {bar!r} after the publish tap; it may retry on its own")

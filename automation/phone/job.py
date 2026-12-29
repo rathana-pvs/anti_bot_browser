@@ -111,6 +111,11 @@ async def run_post(device, item: PostItem, media_path: str, log: Callable[..., N
         finally:
             if flows.upload_retries:
                 result["upload_retries"] = flows.upload_retries
+            if flows.upload_restarts:
+                result["upload_restarts"] = flows.upload_restarts
+            # Facebook may still send the reel on a later start: an unconfirmed post gets an upload recheck.
+            if flows.upload_pending or flows.upload_restarts:
+                result["upload_pending"] = True
         # After a tap on Facebook's Try again the reel's upload began then: the comment's looks go from there.
         tapped = max(tapped, flows.upload_from)
         result["status"] = "published"
@@ -155,6 +160,73 @@ async def run_comment(device, item: PostItem, log: Callable[..., None], *, publi
     finally:
         if result.get("comment") == "posted":
             await _after_success(flows)
+        await _home(flows)
+    return result
+
+
+# An upload recheck watches a resumed upload this long, and looks for the reel on the profile at these times.
+RECHECK_UPLOAD_LIMIT_S = 300
+RECHECK_LOOKS = (0, 45, 60)
+# A reel may be dated by the publish tap or by when its upload finished: any post since the tap, plus this slack.
+RECHECK_AGE_SLACK_MINUTES = 15
+
+
+async def run_recheck(device, item: PostItem, log: Callable[..., None], *, tapped_ago: float,
+                      media_uri: str | None = None) -> dict:
+    """An unconfirmed reel whose upload Facebook may still hold: Facebook is started afresh, which resumes
+    a pending upload, the bar is watched until it goes, and the reel is looked for on the profile. Nothing
+    is composed or sent: no Try again, no discard, no post. `tapped_ago` is the time since the publish tap.
+
+    ``recheck`` says what was found: ``found`` (status ``published``), ``not_found``, ``still_uploading`` or
+    ``upload_error`` (status ``uncertain``)."""
+    flows = Flows(device, log)
+    flows.allow_upload_retry = False
+    flows.reel_upload_limit = RECHECK_UPLOAD_LIMIT_S
+    flows.max_upload_restarts = 0  # the restart below is the recheck's one
+    result: dict = {"status": "uncertain", "kind": item.kind, "stage": "restart", "recheck": "not_found"}
+    try:
+        try:
+            activity = await asyncio.to_thread(device.restart_facebook)
+            log(event="recheck", action="restarted facebook", activity=activity)
+        except PhoneError as refused:  # Facebook's icon may still open it
+            log(event="recheck", action="restart failed", reason=str(refused)[:200])
+            await flows._launch_facebook()
+        await device.settle(quiet=1.0, timeout=8.0)
+        result["stage"] = "upload"
+        started = device.now()
+        try:
+            await flows.wait_published(item, started)
+        except PublishUncertain as unfinished:
+            if flows.upload_pending or flows.upload_error_seen:
+                result.update(recheck="still_uploading" if flows.upload_pending else "upload_error",
+                              reason=str(unfinished))
+                return result
+            # Neither a bar nor the feed came up in time: the profile still tells.
+            log(event="recheck", note="no upload bar seen", reason=str(unfinished)[:200])
+        result["stage"] = "profile"
+        allowed = (tapped_ago + device.now() - started) / 60 + RECHECK_AGE_SLACK_MINUTES
+        try:
+            result["confirm_looks"] = await flows._look_for_post(item, device.now(), RECHECK_LOOKS, allowed, "confirm")
+        except PublishUncertain as unfinished:  # an upload error on the feed: Try again stays with the person
+            result.update(recheck="upload_error", reason=str(unfinished))
+            return result
+        except StepFailed as unseen:
+            result.update(recheck="not_found", reason=str(unseen)[:400])
+            return result
+        result.update(status="published", recheck="found")
+        log(event="published", kind=item.kind, via="recheck")
+        if media_uri:
+            try:
+                await asyncio.to_thread(device.delete_media, media_uri)
+            except (PhoneError, AdbError) as error:
+                result["media_left"] = media_uri
+                log(event="media_not_removed", reason=str(error)[:200])
+    except AccountBlocked as blocked:
+        result.update(reason=str(blocked), **blocked_fields(blocked))
+    except Exception as failure:  # the recheck sends nothing, so any failure leaves the post as it was
+        result.update(reason=f"{type(failure).__name__}: {failure}"[:400])
+    finally:
+        log(event="recheck_done", recheck=result["recheck"], stage=result["stage"], reason=result.get("reason"))
         await _home(flows)
     return result
 

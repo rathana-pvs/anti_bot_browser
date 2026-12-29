@@ -141,6 +141,9 @@ export interface QueueExecutionItem {
   log_count?: number;
   review_status?: 'resolved_published' | 'resolved_not_published' | 'needs_review' | string | null;
   review_note?: string | null;
+  /** A phone reel left uploading: Facebook started again and the Page looked at, sending nothing. */
+  phone_recheck_status?: 'pending' | 'running' | 'found' | 'not_found' | 'still_uploading' | 'upload_error' | 'superseded' | 'not_started' | null;
+  phone_recheck_note?: string | null;
   reviewed_at?: string | null;
   post_url?: string | null;
   post_url_verified_at?: string | null;

@@ -64,6 +64,11 @@ class FakeDevice:
     def launch_facebook(self):
         raise phone_device.PhoneError("no launcher intent on this fake phone")
 
+    def restart_facebook(self):
+        self.actions.append(("restart_facebook",))
+        self.t += 3
+        return "com.facebook.katana/.LoginActivity"
+
     def image(self):
         return self.images.pop(0) if len(self.images) > 1 else (self.images[0] if self.images else None)
 
@@ -1165,6 +1170,91 @@ class PublishTests(unittest.TestCase):
         run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
         self.assertFalse(flows.upload_seen)
         self.assertEqual(flows.upload_retry_bar, "Upload error. Retrying...")
+
+    def test_a_stalled_reel_upload_restarts_facebook_once_then_the_profile_confirms_it(self):
+        # Tonia Angela, December 2026: the bar sat at 0 % for 900 s; a fresh start of Facebook sent it in seconds.
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+        uploading = lines(("facebook", 100), ("Uploading reel... Keep Facebook open.", 300))
+        device = FakeDevice([uploading] * 140 + [uploading] * 5 + [feed])
+        events = []
+        flows = Flows(device, lambda **e: events.append(e))
+        run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        restarts = [i for i, a in enumerate(device.actions) if a == ("restart_facebook",)]
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(flows.upload_restarts, 1)
+        self.assertFalse([a for a in device.actions if a[0] in ("tap", "key")])  # nothing tapped on Facebook
+        self.assertIn(("snapshot", "upload_stalled"), device.actions)
+        self.assertIn(("snapshot", "upload_showing_after_restart"), device.actions)
+        self.assertTrue(any(e.get("state") == "stalled" and e["seconds"] >= flows_module.UPLOAD_STALL_S
+                            for e in events))
+        # A restart leaves the proof to the profile, as after Facebook's Try again, timed from the restart.
+        self.assertFalse(flows.upload_seen)
+        self.assertFalse(flows.upload_pending)
+        self.assertGreaterEqual(flows.upload_from, flows_module.UPLOAD_STALL_S)
+
+    def test_a_reel_upload_within_the_stall_time_never_restarts_facebook(self):
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+        device = FakeDevice([lines(("facebook", 100), ("Posting...", 300))] * 110 + [feed])  # about 200 s
+        flows = Flows(device, lambda **e: None)
+        run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertNotIn(("restart_facebook",), device.actions)
+        self.assertTrue(flows.upload_seen)
+
+    def test_a_reel_upload_stalled_after_the_restart_too_stays_uncertain_and_pending(self):
+        device = FakeDevice([lines(("facebook", 100), ("Posting...", 300))])
+        flows = Flows(device, lambda **e: None)
+        with self.assertRaisesRegex(PublishUncertain, "still showed its Posting bar"):
+            run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertEqual(device.actions.count(("restart_facebook",)), 1)
+        self.assertTrue(flows.upload_pending)
+        # The same upload limit as without a restart: the restart never makes the job longer.
+        self.assertLess(device.now(), flows_module.UPLOAD_TIMEOUT_S + 30)
+
+    def test_after_a_restart_a_bar_that_never_shows_again_is_left_to_the_profile(self):
+        feed = lines(("facebook", 100), ("What's on your mind?", 200))
+        uploading = lines(("facebook", 100), ("Posting...", 300))
+        device = FakeDevice([uploading])
+        restarted_at = []
+
+        def restart():
+            restarted_at.append(device.t)
+            device.screens = [feed]  # Facebook comes back on its feed with no bar
+            return "com.facebook.katana/.LoginActivity"
+        device.restart_facebook = restart
+        flows = Flows(device, lambda **e: None)
+        run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertEqual(len(restarted_at), 1)
+        self.assertFalse(flows.upload_seen)
+        self.assertGreater(device.now(), restarted_at[0] + flows_module.UPLOAD_NEVER_SEEN_S)
+        # Not taken as gone the moment Facebook comes back up: the never-seen wait starts at the restart.
+        self.assertGreater(device.now(), flows_module.UPLOAD_STALL_S + flows_module.UPLOAD_NEVER_SEEN_S)
+
+    def test_a_phone_that_refuses_the_restart_keeps_watching_as_before(self):
+        device = FakeDevice([lines(("facebook", 100), ("Posting...", 300))])
+
+        def refuse():
+            device.actions.append(("restart_facebook",))
+            raise phone_device.PhoneError("Facebook could not be stopped")
+        device.restart_facebook = refuse
+        events = []
+        flows = Flows(device, lambda **e: events.append(e))
+        with self.assertRaises(PublishUncertain):
+            run(flows.wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertEqual(device.actions.count(("restart_facebook",)), 1)
+        self.assertIn("restart failed", [e.get("action") for e in events])
+        self.assertGreater(device.now(), 880)
+
+    def test_a_photo_upload_never_restarts_facebook(self):
+        device = FakeDevice([lines(("facebook", 100), ("Posting... Keep Facebook open.", 300))])
+        with self.assertRaises(PublishUncertain):
+            run(Flows(device, lambda **e: None).wait_published(PostItem("photo", "Morning coffee test"), 0.0))
+        self.assertNotIn(("restart_facebook",), device.actions)
+
+    def test_facebooks_own_retrying_upload_is_not_restarted(self):
+        device = FakeDevice([lines(("facebook", 100), ("Upload error. Retrying...", 300))])
+        with self.assertRaises(PublishUncertain):
+            run(Flows(device, lambda **e: None).wait_published(PostItem("reel", "Clip"), 0.0))
+        self.assertNotIn(("restart_facebook",), device.actions)
 
     def test_upload_error_bar_is_told_from_a_feed_post(self):
         self.assertTrue(screen.upload_failed([Line("Upload error. Retrying...", (300.0, 300.0))]))
@@ -2672,6 +2762,22 @@ class JobTests(unittest.TestCase):
         self.assertEqual(result["media_left"], "content://agent/media/1")
         self.assertNotIn("published", [e["event"] for e in events])
 
+    def test_an_unconfirmed_reel_whose_upload_may_still_finish_is_marked_pending(self):
+        async def stalled(self_, item, at):
+            self_.upload_restarts = 1
+            self_.upload_pending = True
+            raise PublishUncertain("Facebook still showed its Posting bar 900 s after the publish tap")
+        result, _, _ = self.run_job(kind="reel", comment_now=False, wait=stalled)
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual((result["upload_restarts"], result["upload_pending"]), (1, True))
+
+    def test_a_reel_unconfirmed_for_another_reason_is_not_marked_pending(self):
+        async def missing(self_, item, at, waits, max_age, purpose):
+            raise StepFailed("reel not confirmed: the post did not show on the profile after 4 looks")
+        result, _, _ = self.run_job(kind="reel", comment_now=False, look=missing)
+        self.assertEqual(result["status"], "uncertain")
+        self.assertNotIn("upload_pending", result)
+
     def test_a_photo_is_not_looked_for_before_it_counts(self):
         async def never(*args):
             raise AssertionError("a photo is confirmed on the feed")
@@ -2849,3 +2955,71 @@ class LaunchIntentTests(unittest.TestCase):
             self.device(self.Client("No activity found\n")).launch_facebook()
         with self.assertRaises(phone_device.PhoneError):
             self.device(self.Client("com.facebook.katana/.LoginActivity\n", "Error: Activity not started")).launch_facebook()
+
+
+class UploadRecheckTests(unittest.TestCase):
+    """The recheck of an unconfirmed reel: Facebook started afresh, the bar watched, the profile looked at."""
+
+    FEED = lines(("facebook", 100), ("What's on your mind?", 200))
+    UPLOADING = lines(("facebook", 100), ("Uploading reel... Keep Facebook open.", 300))
+
+    def recheck(self, screens, look=None, tapped_ago=900.0, media_uri="content://media/44"):
+        device = FakeDevice(screens)
+        events, looked = [], []
+
+        async def found(self_, item, at, waits, max_age, purpose):
+            looked.append((waits, max_age, purpose))
+            return 1
+        with patch.object(Flows, "_look_for_post", look or found):
+            result = run(job.run_recheck(device, PostItem("reel", "Mexican President Claudia Sheinbaum"),
+                                         lambda **e: events.append(e), tapped_ago=tapped_ago, media_uri=media_uri))
+        return result, device, events, looked
+
+    def test_a_resumed_upload_that_shows_on_the_profile_is_published(self):
+        # Charlene Pamela, December 2026: the bar showed for about 45 s after the new start, then the reel was up.
+        result, device, events, looked = self.recheck([self.UPLOADING] * 25 + [self.FEED])
+        self.assertEqual((result["status"], result["recheck"]), ("published", "found"))
+        self.assertEqual(device.actions[0], ("restart_facebook",))
+        self.assertEqual(device.actions.count(("restart_facebook",)), 1)  # no second restart inside the watch
+        self.assertEqual(device.deleted, ["content://media/44"])
+        waits, max_age, purpose = looked[0]
+        self.assertEqual(purpose, "confirm")
+        # Any post since the publish tap counts: Facebook may date the reel by the tap (15 min ago here).
+        self.assertGreater(max_age, 15)
+        self.assertFalse([a for a in device.actions if a[0] == "tap"])  # nothing was tapped on the way
+
+    def test_an_upload_error_is_left_to_the_person_without_try_again(self):
+        error = lines(("facebook", 100), ("Upload error. See details", 300))
+        result, device, _, looked = self.recheck([error])
+        self.assertEqual((result["status"], result["recheck"]), ("uncertain", "upload_error"))
+        self.assertFalse([a for a in device.actions if a[0] == "tap"])
+        self.assertEqual(looked, [])
+        self.assertEqual(device.deleted, [])  # the video stays while Facebook may still need it
+
+    def test_a_bar_that_never_goes_is_still_uploading(self):
+        result, device, _, looked = self.recheck([self.UPLOADING])
+        self.assertEqual((result["status"], result["recheck"]), ("uncertain", "still_uploading"))
+        self.assertEqual(looked, [])
+        self.assertLess(device.now(), job.RECHECK_UPLOAD_LIMIT_S + 30)
+
+    def test_a_reel_missing_from_the_profile_stays_unconfirmed(self):
+        async def missing(self_, item, at, waits, max_age, purpose):
+            raise StepFailed("reel not confirmed: the post did not show on the profile after 3 looks")
+        result, device, _, _ = self.recheck([self.FEED], look=missing)
+        self.assertEqual((result["status"], result["recheck"]), ("uncertain", "not_found"))
+        self.assertIn("did not show", result["reason"])
+        self.assertEqual(device.deleted, [])
+
+    def test_a_screen_with_neither_bar_nor_feed_still_looks_on_the_profile(self):
+        result, _, events, looked = self.recheck([lines(("Loading", 300))])
+        self.assertEqual(result["recheck"], "found")
+        self.assertTrue(looked)
+        self.assertIn("no upload bar seen", [e.get("note") for e in events])
+
+    def test_a_stopped_account_is_reported_and_nothing_is_published(self):
+        async def blocked(self_, item, at, waits, max_age, purpose):
+            raise AccountBlocked("Facebook asks to confirm this account's identity",
+                                 kind=flows_module.IDENTITY_VERIFICATION)
+        result, _, _, _ = self.recheck([self.FEED], look=blocked)
+        self.assertEqual(result["status"], "uncertain")
+        self.assertEqual(result["account_block"], flows_module.IDENTITY_VERIFICATION)

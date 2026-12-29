@@ -8,6 +8,11 @@ The first comment is a follow-up, not part of the post job: the post job ends as
 comment ``phone_pending``, and the dispatcher starts the comment when the phone is free. That state is
 in the queue file, so a restart picks it up again. A comment interrupted while running is never sent
 again automatically.
+
+An unconfirmed reel whose upload Facebook may still hold (its bar was up when the job gave up) gets an
+upload recheck the same way: when the phone is free, the account is opened, Facebook started afresh, and
+the reel looked for on the profile. It sends nothing, so a found reel becomes published and anything else
+leaves the post unconfirmed for the person, as before.
 """
 
 from __future__ import annotations
@@ -37,6 +42,19 @@ COMMENT_PENDING, COMMENT_RUNNING = "phone_pending", "phone_commenting"
 
 MAX_COMMENT_STARTS = 5
 _comments_running: set[str] = set()
+
+RECHECK_PENDING, RECHECK_RUNNING = "pending", "running"
+# Starts of an upload recheck whose account was not ready, or that was interrupted, before it gives up.
+MAX_RECHECK_STARTS = 3
+RECHECK_RETRY_S = 120
+_rechecks_running: set[str] = set()
+RECHECK_NOTES = {
+    "not_found": "Upload recheck: Facebook was started again, but the reel did not show on the Page",
+    "still_uploading": "Upload recheck: Facebook still showed its upload bar after it was started again",
+    "upload_error": "Upload recheck: Facebook shows an upload error for the reel; its Try again was left to you",
+    "superseded": "Upload recheck skipped: the account has posted since, so the Page cannot tell the posts apart",
+    "not_started": "Upload recheck: the phone account could not be opened",
+}
 
 # Per-account cooldown so the same account doesn't post on a metronome. Keyed by profile_id, holds
 # the monotonic time the last post finished. Only published / uncertain outcomes record a cooldown;
@@ -405,8 +423,12 @@ async def execute_queue_phone(claim_res: dict) -> dict:
             if result.get("account_blocked"):  # a checkpoint after the tap: held, and the post left for review
                 common.update(hold_blocked(profile_id, result))
             record["status"] = "uncertain"
+            if kind == "reel" and result.get("upload_pending") and tapped_at:
+                # Facebook may still send it on its next start: the recheck opens the account again soon.
+                common.update(phone_recheck_status=RECHECK_PENDING, phone_recheck_due_at=now_iso())
             return finish("uncertain", result.get("reason") or "The phone job stopped after the publish tap",
-                          media_left_on_phone=result.get("media_left"), **common)
+                          media_left_on_phone=result.get("media_left"),
+                          publish_tapped_at=tapped_at[0] if tapped_at else None, **common)
         if outcome == "skipped_personal_profile":
             # Facebook was on the person, not a Page: nothing was composed, and a retry would find the same.
             record["status"] = "skipped"
@@ -657,8 +679,8 @@ def _start_comments(claimed: list[tuple[dict, dict, dict]]) -> list[str]:
     return [execution["execution_id"] for execution, _, _ in claimed]
 
 
-def _due_and_save(queue: dict) -> list:
-    due = due_comments(queue, time.time())
+def _due_and_save(queue: dict, find=None) -> list:
+    due = (find or due_comments)(queue, time.time())
     changed = False
     for batch in queue.get("daily_batches", []):
         for post in batch.get("posts", []):
@@ -678,6 +700,12 @@ def _claim_comments(active_profiles: set[str], queue: dict | None) -> list[tuple
             due = _due_and_save(queue)
     else:
         due = _due_and_save(queue)
+    return _claim_phones(due, "comment", active_profiles, queue)
+
+
+def _claim_phones(due: list[tuple[dict, dict]], kind: str, active_profiles: set[str],
+                  queue: dict) -> list[tuple[dict, dict, dict]]:
+    """Reserves the phone (holder `kind:execution`) for each due follow-up whose phone and account are free."""
     started = []
     for execution, post in due:
         profile_id = execution["profile_id"]
@@ -687,7 +715,7 @@ def _claim_comments(active_profiles: set[str], queue: dict | None) -> list[tuple
             auto_warming.yield_phone_for_post(queue, runtime["device_serial"])
         if not runtime or profile_id in active_profiles or phone_busy(runtime["device_serial"]):
             continue
-        if not android_devices.hold_for_job(runtime["device_serial"], f"comment:{execution['execution_id']}", profile_id):
+        if not android_devices.hold_for_job(runtime["device_serial"], f"{kind}:{execution['execution_id']}", profile_id):
             continue
         active_profiles.add(profile_id)
         started.append((execution, runtime, post))
@@ -782,3 +810,150 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
 
 async def _never_stop(profile_id: str) -> dict:
     return {"stopped": False, "reason": "phone_account"}
+
+
+# --- upload rechecks -------------------------------------------------------------------------------
+
+def _tapped_after(queue: dict, execution: dict) -> bool:
+    """The same account tapped publish on another post after this one: the profile's newest post may be that
+    one, so a recheck could take it for this reel."""
+    mine = execution.get("publish_tapped_at")
+    for batch in queue.get("daily_batches", []):
+        for post in batch.get("posts", []):
+            for other in post.get("executions", []):
+                if (other is not execution and other.get("profile_id") == execution.get("profile_id")
+                        and mine and (other.get("publish_tapped_at") or "") > mine):
+                    return True
+    return False
+
+
+def due_rechecks(queue: dict, now: float) -> list[tuple[dict, dict]]:
+    """(execution, post) pairs whose upload recheck can start now. A paused batch waits. An interrupted
+    recheck starts again: it sends nothing."""
+    due = []
+    for batch in queue.get("daily_batches", []):
+        for post in batch.get("posts", []):
+            for execution in post.get("executions", []):
+                state = execution.get("phone_recheck_status")
+                if state not in (RECHECK_PENDING, RECHECK_RUNNING):
+                    continue
+                if execution.get("status") != "uncertain":  # settled meanwhile, by the person or otherwise
+                    execution.update(phone_recheck_status=None, _changed=True)
+                    continue
+                if state == RECHECK_RUNNING:
+                    if execution["execution_id"] in _rechecks_running:
+                        continue
+                    execution.update(phone_recheck_status=RECHECK_PENDING, _changed=True)
+                if _tapped_after(queue, execution):
+                    execution.update(phone_recheck_status="superseded", phone_recheck_note=RECHECK_NOTES["superseded"],
+                                     _changed=True)
+                    continue
+                at = execution.get("phone_recheck_due_at")
+                if batch.get("paused") or (at and datetime.fromisoformat(at).timestamp() > now):
+                    continue
+                due.append((execution, post))
+    return due
+
+
+def _claim_rechecks(active_profiles: set[str]) -> list[tuple[dict, dict, dict]]:
+    with _QUEUE_IO_LOCK:
+        queue = load_recent_queue()
+        due = _due_and_save(queue, due_rechecks)
+    return _claim_phones(due, "recheck", active_profiles, queue)
+
+
+async def dispatch_rechecks_off_loop(active_profiles: set[str]) -> list[str]:
+    """Starts every due upload recheck whose phone and account are free; returns the started executions.
+    The queue read and the phone reservations (adb) run in a worker thread."""
+    claimed = await asyncio.to_thread(_claim_rechecks, active_profiles)
+    for execution, runtime, post in claimed:
+        asyncio.create_task(run_recheck(execution["execution_id"], runtime, post))
+    return [execution["execution_id"] for execution, _, _ in claimed]
+
+
+def recheck_fields(result: dict, execution: dict, post: dict, at: str) -> dict:
+    """The queue fields a recheck's result sets. A reel found on the Page is published, like the person's
+    "published" review, and its first comment becomes due; anything else keeps the post unconfirmed."""
+    found = result.get("status") == "published" and result.get("recheck") == "found"
+    if found:
+        fields = {"status": "published", "stage": "published", "published_at": at, "error": None,
+                  "phone_recheck_status": "found", "phone_recheck_note": None,
+                  "review_status": "resolved_published",
+                  "review_note": "Confirmed on the Page by the upload recheck after Facebook was started again",
+                  "media_left_on_phone": result.get("media_left")}
+        if execution.get("first_comment", post.get("first_comment")):
+            fields.update(first_comment_status=COMMENT_PENDING, phone_comment_due_at=at, phone_comment_any_age=True)
+        return fields
+    outcome = result.get("recheck") or "not_started"
+    starts = (execution.get("phone_recheck_starts") or 0) + 1
+    fields = {"phone_recheck_starts": starts, "phone_recheck_note": RECHECK_NOTES.get(outcome, RECHECK_NOTES["not_found"])}
+    if outcome == "not_started" and starts < MAX_RECHECK_STARTS:
+        fields.update(phone_recheck_status=RECHECK_PENDING,
+                      phone_recheck_due_at=datetime.fromtimestamp(time.time() + RECHECK_RETRY_S, tz=timezone.utc).isoformat())
+    else:
+        fields["phone_recheck_status"] = outcome
+    return fields
+
+
+async def run_recheck(execution_id: str, runtime: dict, post: dict) -> None:
+    from backend.services.automation_service import active_automation_tasks
+    from backend.services import container_lifecycle as lifecycle
+    serial = runtime["device_serial"]
+    holder = f"recheck:{execution_id}"
+    queue = load_queue_for(execution_id)
+    match = find_queue_execution(queue, execution_id)
+    execution = match["execution"] if match else None
+    if not execution or execution.get("phone_recheck_status") != RECHECK_PENDING or execution.get("status") != "uncertain":
+        android_devices.release_job(serial, holder)
+        return
+    profile_id = execution["profile_id"]
+    try:  # the same account lock the post jobs and browser tasks use
+        token = lifecycle.acquire(profile_id, execution_id)
+    except RuntimeError:
+        android_devices.release_job(serial, holder)
+        return
+    _rechecks_running.add(execution_id)
+    started = {"phone_recheck_status": RECHECK_RUNNING, "phone_recheck_started_at": now_iso()}
+    _update(execution_id, None, lambda fresh: fresh.update(started))
+    record = {"profile_id": profile_id, "task": "recheck", "status": "running", "started_at": now_iso(),
+              "ended_at": None, "logs": [], "result": None, "error": None, "process": None,
+              "queue_execution_id": execution_id, "last_activity_at": now_iso(), "surface": "phone"}
+    active_automation_tasks[profile_id] = record
+    result: dict = {}
+    try:
+        opened = await asyncio.to_thread(android_network.open_account, profile_id, True)
+        _note_companion(record, opened)
+        if not opened["ready"]:
+            result = {"status": "uncertain", "recheck": "not_started",
+                      "reason": f"The phone account is not ready: {opened.get('reason')}"}
+        else:
+            tapped = execution.get("publish_tapped_at") or execution.get("started_at") or now_iso()
+            args = ["--serial", serial, "--user", str(runtime["android_user_id"]), "--task", "recheck", "--kind", "reel",
+                    "--caption", execution.get("spun_caption") or post.get("base_caption") or "",
+                    "--published-ago", str(max(0, int(time.time() - datetime.fromisoformat(tapped).timestamp()))),
+                    "--evidence-dir", str(PROFILES_DIR / profile_id / "automation_evidence" / execution_id)]
+            if execution.get("media_left_on_phone"):
+                args += ["--media-uri", execution["media_left_on_phone"]]
+            result = await _run_runner(args, record, lambda event: None, (serial, holder))
+    except Exception as error:  # it sends nothing: the post stays as it was
+        result = {"status": "uncertain", "recheck": "not_started", "reason": f"{type(error).__name__}: {error}"}
+    finally:
+        record["ended_at"] = now_iso()
+        _rechecks_running.discard(execution_id)
+        android_devices.release_job(serial, holder)
+        await lifecycle.release(profile_id, token, _never_stop)
+    block = hold_blocked(profile_id, result) if result.get("account_blocked") else {}
+    record["status"] = "completed" if result.get("recheck") == "found" else "failed"
+
+    def change(ex):
+        if ex.get("status") != "uncertain":  # the person settled it while the recheck ran
+            ex["phone_recheck_status"] = None
+            return
+        ex.update(recheck_fields(result, ex, post, record["ended_at"]), **block)
+        ex["phone_recheck_ended_at"] = record["ended_at"]
+        history = ex.get("stage_history") if isinstance(ex.get("stage_history"), list) else []
+        if ex.get("status") == "published":
+            ex["stage_history"] = [*history, {"stage": "published", "timestamp": record["ended_at"],
+                                              "reason": "upload_recheck_found"}]
+        ex["logs"] = [*execution_logs(ex), *[f"[Upload recheck] {e['message']}" for e in record["logs"]]][-500:]
+    _update(execution_id, None, change)

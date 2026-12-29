@@ -7,6 +7,8 @@ the account and phone locks and has checked the account's network before startin
   phone_runner.py --serial S --user 11 --task photo|reel --media FILE [--caption TEXT] [--comment TEXT]
   phone_runner.py --serial S --user 11 --task comment --kind photo|reel [--caption TEXT] --comment TEXT
                   [--published-ago SECONDS]
+  phone_runner.py --serial S --user 11 --task recheck --kind reel [--caption TEXT] --published-ago SECONDS
+                  [--media-uri URI]   (an unconfirmed reel: Facebook restarted, looked for; nothing sent)
   phone_runner.py --serial S --user 11 --task get_ready     (setup: Facebook's first screens, no post)
   phone_runner.py --serial S --user 11 --task home_icon     (Facebook's icon put on the home screen)
   phone_runner.py --serial S --user 11 --task warming --profile ID --warming-options JSON
@@ -37,7 +39,7 @@ from engine.resource_signal import read_signal, read_yield  # noqa: E402
 from engine.runtime_paths import runtime_root  # noqa: E402
 from phone.device import PhoneDevice  # noqa: E402
 from phone.flows import PostItem  # noqa: E402
-from phone.job import run_comment, run_get_ready, run_home_icon, run_post, run_warming  # noqa: E402
+from phone.job import run_comment, run_get_ready, run_home_icon, run_post, run_recheck, run_warming  # noqa: E402
 from phone.email_update import run_email_update  # noqa: E402
 from phone.page_create import run_page_create  # noqa: E402
 from phone.page_info import run_page_info  # noqa: E402
@@ -74,6 +76,9 @@ async def main(args) -> dict:
             started = time.time()
             return await run_warming(device, normalize_warming_options(json.loads(args.warming_options)), emit,
                                      lambda: bool(read_yield(args.profile, started) or read_signal()["hold"]))
+        if args.task == "recheck":
+            return await run_recheck(device, PostItem(args.kind, args.caption), emit, tapped_ago=args.published_ago,
+                                     media_uri=args.media_uri)
         if args.task == "comment":
             item = PostItem(args.kind, args.caption, args.comment)
             return await run_comment(device, item, emit, published_ago=args.published_ago)
@@ -87,12 +92,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Phone job runner")
     parser.add_argument("--serial", required=True)
     parser.add_argument("--user", type=int, required=True, help="Android user of the account")
-    parser.add_argument("--task", required=True, choices=["photo", "reel", "comment", "get_ready", "home_icon", "warming", "page_info", "add_email", "create_page", "switch_page"])
+    parser.add_argument("--task", required=True, choices=["photo", "reel", "comment", "recheck", "get_ready", "home_icon", "warming", "page_info", "add_email", "create_page", "switch_page"])
     parser.add_argument("--kind", choices=["photo", "reel"], default="photo", help="comment task: the post's kind")
     parser.add_argument("--media")
     parser.add_argument("--caption", default="")
     parser.add_argument("--comment", default="")
-    parser.add_argument("--published-ago", type=float, help="comment task: seconds since the publish tap")
+    parser.add_argument("--published-ago", type=float, help="comment and recheck tasks: seconds since the publish tap")
+    parser.add_argument("--media-uri", help="recheck task: the reel's video left on the phone, removed once it is found")
     parser.add_argument("--comment-later", action="store_true", help="leave the first comment pending")
     parser.add_argument("--profile", default="", help="warming task: the account, to notice a request to stop")
     parser.add_argument("--warming-options", default="{}", help="warming task: JSON options")
@@ -104,6 +110,8 @@ if __name__ == "__main__":
         parser.error(f"--plan must be an existing file for the {options.task} task")
     if options.task in ("photo", "reel") and not (options.media and os.path.isfile(options.media)):
         parser.error("--media must be an existing file for photo and reel tasks")
+    if options.task == "recheck" and options.published_ago is None:
+        parser.error("--published-ago is required for the recheck task")
     if options.task == "comment" and not options.comment:
         parser.error("--comment is required for the comment task")
     try:

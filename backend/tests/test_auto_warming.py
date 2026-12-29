@@ -215,6 +215,7 @@ def test_posts_waiting_for_a_busy_phone_do_not_slow_the_pass_for_a_free_phone(mo
     async def no_comments(*args):
         return []
     monkeypatch.setattr(automation.android_jobs, "dispatch_comments_off_loop", no_comments)
+    monkeypatch.setattr(automation.android_jobs, "dispatch_rechecks_off_loop", no_comments)
     monkeypatch.setattr(automation.android_jobs, "phone_of",
                         lambda pid: {"device_serial": "PIXEL" if pid.startswith("pixel") else "SAMSUNG"})
     monkeypatch.setattr(automation.android_jobs, "phone_busy", lambda serial: serial == "PIXEL")

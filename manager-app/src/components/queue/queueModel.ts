@@ -53,6 +53,14 @@ export function kindLabel(item: QueueExecutionItem) {
 
 const formatClock = (seconds = 0) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
+/** An unconfirmed phone reel, with what its upload recheck is doing or found. */
+function uncertainPhoneLine(item: QueueExecutionItem): string {
+  const base = 'Clicked Post, but couldn’t confirm it appeared.';
+  if (item.phone_recheck_status === 'pending') return `${base} The Page will be checked again once the phone is free.`;
+  if (item.phone_recheck_status === 'running') return `${base} Checking the Page again now.`;
+  return item.phone_recheck_note ? `${base} ${item.phone_recheck_note}.` : base;
+}
+
 /** One plain-language line that explains the row without opening it. */
 export function describe(item: QueueExecutionItem): string {
   if (item.status === 'skipped_auth_required') return item.error || 'Facebook requires login or verification before this account can post.';
@@ -62,7 +70,7 @@ export function describe(item: QueueExecutionItem): string {
   if (UNCERTAIN_STATUSES.has(item.status)) return item.post_type === 'live'
     ? 'Broadcast outcome unknown. Confirm it ended.'
     : item.warming_options?.create_page ? 'Tapped Create, but couldn’t confirm the Page was made.'
-      : 'Clicked Post, but couldn’t confirm it appeared.';
+      : uncertainPhoneLine(item);
   if (FAILED_STATUSES.has(item.status)) return item.error ? `Failed before posting · ${item.error}` : 'Failed before posting · safe to retry';
   if (item.status === 'published' && commentNeedsRetry(item)) return 'Post is live, first comment is missing.';
   if (hasOpenRecovery(item)) return 'Waiting for the network to recover.';

@@ -314,6 +314,16 @@ class PhoneDevice:
             raise PhoneError(f"Facebook could not be started by its launcher intent: {started.strip()[:200]}")
         return activity
 
+    def restart_facebook(self) -> str:
+        """Facebook force-stopped in this Android user only, then started by its launcher intent (see
+        launch_facebook). Its pending uploads stay on the phone and resume on the new start. Returns the
+        activity started; raises PhoneError when Android refuses either step."""
+        try:
+            self.client.shell(self.serial, "am", "force-stop", "--user", str(self.user_id), FACEBOOK, timeout=15)
+        except AdbError as error:
+            raise PhoneError(f"Facebook could not be stopped: {error}") from error
+        return self.launch_facebook()
+
     def keyboard_shown(self) -> bool:
         """The on-screen keyboard is up. A swipe over it would gesture-type words into the focused field."""
         try:
