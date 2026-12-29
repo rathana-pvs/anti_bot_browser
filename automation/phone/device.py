@@ -264,9 +264,10 @@ class PhoneDevice:
         self._read_cache = (count, lines)
         return list(lines)
 
-    def find_icon(self, name: str, below: float | None = None) -> Point | None:
+    def find_icon(self, name: str, below: float | None = None, above: float | None = None) -> Point | None:
         image = self._judge()
-        return None if image is None else find_template(image, self.templates[name], below, ICON_SPREAD.get(name, 0.06))
+        return None if image is None else find_template(image, self.templates[name], below, ICON_SPREAD.get(name, 0.06),
+                                                        above=above)
 
     def dimmed(self) -> bool:
         """The screen is under an app's dim overlay (see `is_dimmed`)."""

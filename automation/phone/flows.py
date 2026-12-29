@@ -1321,6 +1321,7 @@ class Flows:
         screen has Share now under the caption, both with no Next. `before_tap` records the attempt as about to publish; from the
         tap on, the outcome is uncertain until confirmed. Returns the tap time."""
         dev = self.device
+        await self._close_keyboard("before the composer's buttons")
         found, nxt, _ = await self.wait_for("composer next", ["Next", "Share now", "POST"], exact=True)
         if found == "Next":
             await dev.tap(nxt)
@@ -1338,6 +1339,19 @@ class Flows:
         tapped = dev.now()
         await dev.tap(point)
         return tapped
+
+    async def _close_keyboard(self, why: str) -> None:
+        """A keyboard left up covers what is under it: on "New reel" a long caption pushes Share now below it
+        (Cetria Ceet, December 2026, a 647-character caption). Escape does not close every keyboard (AOSP
+        LatinIME stays up); Back, sent only while it is still shown, closes it and leaves the screen as it is."""
+        dev = self.device
+        if not await asyncio.to_thread(dev.keyboard_shown):
+            return
+        self.log(event="keyboard", action="hide", reason=why)
+        await dev.key(KEY_ESCAPE)
+        if await asyncio.to_thread(dev.keyboard_shown):
+            await dev.key(KEY_BACK)
+        await dev.settle(timeout=1.0)
 
     async def _wait_until_enabled(self, button: str, point: Point) -> Point:
         """A tap on a greyed-out button does nothing, so the post would wrongly count as maybe published.
@@ -1773,10 +1787,13 @@ class Flows:
         sit with only this job's media in view, its header under the sticky tab bar and the older post
         below, so before an older post ends the look the list is dragged back down by that older post's
         time label (a drag that starts on autoplaying video may not scroll). Each back-up logs how far
-        the label moved. Scans down with slow drags that do not fling past a header. True once the
+        the label moved. A post seen without its comment button is remembered: after the next drag down, the
+        button above the next older post is its own, even with its label gone under the tab bar. Scans
+        down with slow drags that do not fling past a header. True once the
         comment sheet is open, or without `open_comment` once the post and its comment button are seen."""
         dev = self.device
         backed_up = 0
+        fresh_above = False  # this job's post was seen without its comment button: its row is further down
         dragged: Line | None = None  # the older post's label a back-up dragged, to measure the move
         for scroll in range(12):
             await dev.settle(timeout=2.0)  # autoplaying video keeps the profile from ever being still
@@ -1796,24 +1813,38 @@ class Flows:
             fresh = [line.point for line in lines if (screen.post_age_minutes(line.text) or 0) <= allowed_minutes
                      and screen.post_age_minutes(line.text) is not None and not near_pin(line.point[1])]
             anchor = fresh[0] if fresh else None
+            icon, label_hidden = None, False
             if anchor:
                 icon = dev.find_icon("comment", below=anchor[1])
-                if icon and not open_comment:
-                    # A post drawn with its comment button is on Facebook, not a placeholder still posting.
-                    self.log(event="found", step="post", purpose="confirm", attempt=attempt, scroll=scroll)
-                    dev.snapshot("publish_post_found")
+                # A tall reel keeps its comment row below the screen, and the swipe that brings the row up
+                # can hide the time label under the sticky tab bar (Perra Chell, Pixel 6, December 2026).
+                fresh_above = icon is None
+            elif fresh_above:
+                # This job's post was seen just above: a comment button above the next older post is its own.
+                older = [line.point[1] for line in lines if (screen.post_age_minutes(line.text) or 0) > allowed_minutes
+                         and not near_pin(line.point[1])]
+                icon = dev.find_icon("comment", above=min(older) if older else None)
+                label_hidden = icon is not None
+                fresh_above = bool(icon is None and not older)
+            if icon and not open_comment:
+                # A post drawn with its comment button is on Facebook, not a placeholder still posting.
+                self.log(event="found", step="post", purpose="confirm", attempt=attempt, scroll=scroll,
+                         **({"label": "under the tab bar"} if label_hidden else {}))
+                dev.snapshot("publish_post_found")
+                return True
+            if icon:
+                self.log(event="found", step="post", attempt=attempt, scroll=scroll,
+                         **({"label": "under the tab bar"} if label_hidden else {}))
+                dev.snapshot("comment_post_found")
+                await dev.tap(icon)
+                try:
+                    await self.wait_for("comment sheet", COMMENT_BOX, timeout=6)
                     return True
-                if icon:
-                    self.log(event="found", step="post", attempt=attempt, scroll=scroll)
-                    dev.snapshot("comment_post_found")
-                    await dev.tap(icon)
-                    try:
-                        await self.wait_for("comment sheet", COMMENT_BOX, timeout=6)
-                        return True
-                    except StepFailed:
-                        self.log(event="retry", step="comment icon")
-                        continue
-            else:
+                except StepFailed:
+                    dev.snapshot(f"comment_icon_no_sheet_{attempt}_{scroll}")
+                    self.log(event="retry", step="comment icon")
+                    continue
+            if not anchor:
                 for line in lines:
                     age = screen.post_age_minutes(line.text)
                     if age is not None and age > allowed_minutes and not near_pin(line.point[1]):

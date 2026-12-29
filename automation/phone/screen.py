@@ -305,14 +305,15 @@ ICON_SPREAD = {"create": 0.12, "create_round": 0.12, "comment": 0.36}
 
 def find_template(image: np.ndarray, template: np.ndarray, below: float | None = None,
                   spread: float = 0.06, *, frame_width: int | None = None,
-                  allow_inverted: bool = False) -> Point | None:
-    """Find an icon at the frame's scale. For a crop, pass the uncropped frame width.
+                  allow_inverted: bool = False, above: float | None = None) -> Point | None:
+    """Find an icon at the frame's scale, between `below` and `above` (frame rows) when given. For a crop,
+    pass the uncropped frame width.
 
     With `allow_inverted`, also match the same shape with opposite foreground and background polarity.
     """
     scale = (frame_width or image.shape[1]) / TEMPLATE_WIDTH
     offset = 0 if below is None else max(0, int(below))
-    area = image[offset:]
+    area = image[offset:] if above is None else image[offset:max(offset, int(above))]
     best_score, best = 0.0, None
     for factor in np.linspace(scale * (1 - spread), scale * (1 + spread), int(round(spread / 0.02)) * 2 + 1):
         small = cv2.resize(template, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)

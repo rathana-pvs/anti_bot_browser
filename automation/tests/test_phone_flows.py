@@ -51,9 +51,11 @@ class FakeDevice:
         self.t += 0.3
         return self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
 
-    def find_icon(self, name, below=None):
+    def find_icon(self, name, below=None, above=None):
         point = self.icons.get(name)
-        return point if point and (below is None or point[1] > below) else None
+        if callable(point):  # a different answer per call
+            point = point()
+        return point if point and (below is None or point[1] > below) and (above is None or point[1] < above) else None
 
     def keyboard_shown(self):
         return self.keyboard.pop(0) if self.keyboard else False
@@ -1437,6 +1439,22 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(device.actions[-1], ("tap", (100.0, 1200.0)))
         self.assertEqual(order, ["recorded"])
 
+    def test_a_keyboard_escape_leaves_up_is_closed_with_back_before_share_now(self):
+        # A long caption with the keyboard still up hides Share now on "New reel".
+        new_reel = lines(("New reel", 90), ("Share now", 1200))
+        device = FakeDevice([new_reel])
+        device.keyboard = [True, True]  # still shown after Escape
+        run(Flows(device, lambda **e: None).publish(lambda: None))
+        keys = [a[1] for a in device.actions if a[0] == "key"]
+        self.assertEqual(keys, [phone_device.KEY_ESCAPE, phone_device.KEY_BACK])
+        self.assertEqual(device.actions[-1], ("tap", (100.0, 1200.0)))
+
+    def test_no_back_is_sent_when_the_keyboard_is_already_closed(self):
+        device = FakeDevice([lines(("New reel", 90), ("Share now", 1200))])
+        device.keyboard = [True, False]  # Escape closed it
+        run(Flows(device, lambda **e: None).publish(lambda: None))
+        self.assertEqual([a[1] for a in device.actions if a[0] == "key"], [phone_device.KEY_ESCAPE])
+
     @staticmethod
     def frame(colour):
         return np.full((1280, 576, 3), colour, dtype=np.uint8)
@@ -1849,6 +1867,52 @@ class FindPostTests(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertLess(abs(found[1] - (1040 + size / 2)), 4)
         self.assertIsNone(screen.find_template(image, template, 600))  # the old ±6 % missed it
+
+    @staticmethod
+    def icons_in_turn(*answers):
+        answers = list(answers)
+        return lambda: answers.pop(0) if len(answers) > 1 else answers[0]
+
+    def test_a_tall_reel_whose_label_went_under_the_tab_bar_is_commented_on(self):
+        # Perra Chell, Pixel 6, December 2026: "1m" seen with the comment row below the screen; after the
+        # swipe the row shows but the label is under the tab bar and the 19-hour-old post below.
+        seen = lines(("Posts", 110), ("Featured", 315), ("Perra Chell", 400), ("1m", 430))
+        row_up = lines(("Posts", 110), ("See insights", 1070), ("Perra Chell", 1150), ("19h", 1180))
+        device = FakeDevice([seen, row_up, lines(("Write a comment...", 1100))])
+        device.icons["comment"] = self.icons_in_turn(None, (93.0, 1100.0))
+        events = []
+        flows = Flows(device, lambda **e: events.append(e))
+        self.assertTrue(run(flows.scan_profile(PostItem("reel", "Here's something"), 10, 1)))
+        self.assertIn(("tap", (93.0, 1100.0)), device.actions)
+        found = next(e for e in events if e["event"] == "found")
+        self.assertEqual(found.get("label"), "under the tab bar")
+
+    def test_the_older_posts_own_button_is_not_taken_for_ours(self):
+        seen = lines(("Perra Chell", 400), ("1m", 430))
+        older_only = lines(("Maross Jestic", 470), ("19h", 500))
+        device = FakeDevice([seen, older_only])
+        device.icons["comment"] = self.icons_in_turn(None, (93.0, 900.0))  # below "19h": that post's button
+        events = []
+        flows = Flows(device, lambda **e: events.append(e))
+        self.assertFalse(run(flows.scan_profile(PostItem("reel", "x"), 10, 1)))
+        self.assertFalse(any(a[0] == "tap" for a in device.actions))
+        self.assertEqual(events[-1]["event"], "stop")
+
+    def test_a_confirm_look_counts_a_reel_whose_label_went_under_the_tab_bar(self):
+        device = FakeDevice([lines(("Perra Chell", 400), ("Just now", 430)), lines(("19h", 1180))])
+        device.icons["comment"] = self.icons_in_turn(None, (93.0, 1100.0))
+        flows = Flows(device, lambda **e: None)
+        self.assertTrue(run(flows.scan_profile(PostItem("reel", "Clip"), 10, 1, open_comment=False)))
+        self.assertFalse(any(a[0] == "tap" for a in device.actions))
+
+    def test_an_icon_search_stops_above_the_given_row(self):
+        import cv2
+        template = cv2.imread(str(screen.TEMPLATE_DIR / "comment.png"))
+        image = np.full((1280, 576, 3), 255, np.uint8)
+        size = round(template.shape[0] * 576 / 1080)
+        image[1000:1000 + size, 80:80 + size] = cv2.resize(template, (size, size), interpolation=cv2.INTER_AREA)
+        self.assertIsNotNone(screen.find_template(image, template, None, 0.06))
+        self.assertIsNone(screen.find_template(image, template, None, 0.06, above=900))
 
     def test_a_fresh_label_without_its_comment_button_is_not_a_confirmed_reel(self):
         device = FakeDevice([lines(("All", 90), ("Village Stories", 400), ("Just now", 450))])

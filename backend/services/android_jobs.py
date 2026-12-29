@@ -211,6 +211,8 @@ def put_on_hold(profile_id: str, note: str) -> None:
 
 def _note_companion(record: dict, opened: dict) -> None:
     """The companion app update tried while the account opened, in the job's log."""
+    from backend.services.automation_service import normalize_stored_log
+
     companion = opened.get("companion") or {}
     if companion.get("updated"):
         line = f"event=companion_app action=updated from={companion.get('from')} to={companion.get('to')}"

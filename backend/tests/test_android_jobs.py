@@ -686,3 +686,16 @@ def test_an_interrupted_recheck_starts_again(world, monkeypatch):
     runner(monkeypatch, world, [], {"status": "published", "recheck": "found"})
     assert _recheck(world) == ["e1"]
     assert execution(world)["status"] == "published"
+
+
+@pytest.mark.parametrize("companion", [
+    {"updated": True, "from": "1.0", "to": "1.1"},
+    {"error": "install refused", "to": "1.1"},
+    {"waiting": "phone busy"},
+])
+def test_a_companion_app_update_is_noted_in_the_job_log(companion):
+    # Opening the account may update the companion app; the note must not break the job.
+    record = {"profile_id": "phone_1", "logs": []}
+    android_jobs._note_companion(record, {"companion": companion})
+    assert len(record["logs"]) == 1
+    assert "event=companion_app" in record["logs"][0]["message"]
