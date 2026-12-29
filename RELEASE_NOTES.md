@@ -1,3 +1,27 @@
+# Version 4.5.1
+
+- **One item per account.** A batch can now give each selected account one of
+  its items instead of every item to every account. Items are shared out
+  evenly, and accounts on the same network get different items where possible.
+- **A folder of videos as a batch.** Pick a folder and each video directly
+  inside it, in name order, becomes an item.
+- **Page intros are skipped.** Facebook's step-by-step Page intro ("Choose Who
+  You Keep Up With") is left with its Skip; Back only went round its steps.
+- **"Menu isn't available" is refreshed.** Page create taps Facebook's Refresh
+  up to three times before it gives up.
+- **A Page made on a stopped try counts.** A retry that finds the account
+  already working as the Page it was asked to make treats it as made.
+- **Email update recovers from a location prompt** that leaves Facebook on the
+  feed.
+- **Phone checks are faster**, and a phone's root state is read again on every
+  scan.
+- **Reel creator:** dragging a panning photo now matches the rendered video.
+
+Includes everything in 4.5.0.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 4.5.0
 
 - **Phone accounts open again while the companion app updates.** Opening an
