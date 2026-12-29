@@ -374,7 +374,19 @@ class Plan:
         scene, (x0, y0, rw, rh, _) = self.reel.scenes[index], self.rects[index]
         if not scene.image_id or scene.fit == 'blur' or not rw or not rh:
             return None
-        return dict(x=round(x0 / self.W, 4), y=round(y0 / self.H, 4), w=round(rw / self.W, 4), h=round(rh / self.H, 4))
+        width, across, down = self._camera(index, self._settled_local(index))
+        # The poster's camera, so the app can draw the photo through the same window while it is dragged:
+        # size is the view's share of the overscanned base; x and y, where a pan has taken it.
+        view = dict(size=round(width / OVERSCAN, 4), x=None if across is None else round(across, 4), y=None if down is None else round(down, 4))
+        return dict(x=round(x0 / self.W, 4), y=round(y0 / self.H, 4), w=round(rw / self.W, 4), h=round(rh / self.H, 4), view=view)
+
+    def _settled_local(self, index):
+        """The scene's own clock at its settled time, as the timeline's frame passes it to the background."""
+        local = self.settled(index) - self.starts[index]
+        if index == 0 and not self.animate_opening:
+            length = self.lengths[0]
+            local = max(0., local - OPENING_COVER_HOLD) * length / (length - OPENING_COVER_HOLD)
+        return local
 
     @staticmethod
     def _role(role, elements):
@@ -477,6 +489,16 @@ class Plan:
             return Image.new('RGB', (self.W, self.H), rgb(scene.backdrop) if scene.backdrop else self.page or PANEL)
         base = self._base(index)
         x0, y0, rw, rh, _ = rect
+        x, y, view_w, view_h = self._view(index, local, base.width, base.height)
+        photo = resize_photo(base, (rw, rh), (x, y, x + view_w, y + view_h))
+        canvas = self._poster_page(index, local) if self.look == 'poster' else Image.new('RGB', (self.W, self.H), self.page)
+        canvas.paste(photo, (x0, y0), self._mask(rect))
+        return canvas
+
+    def _camera(self, index, local):
+        """The camera at this moment: the view's width as a multiple of the photo's box, and the base fraction
+        a pan has travelled to across (x) or down (y), or None where the view follows the focal point."""
+        scene = self.reel.scenes[index]
         progress = clamp(local / self.lengths[index])
         if self.camera_waits and self.text_ends:
             progress = self._after_text(index, local)
@@ -490,22 +512,23 @@ class Plan:
             push = .5
         else:  # simple zoom: in, out, or alternating by scene
             push = 1 - progress if motion == 'zoom_out' or (motion == 'auto' and index % 2) else progress
-        view_w = rw * (1.14 - .12 * push)
+        width = 1.14 - .12 * push
+        travel = ease_out(progress) if camera in ('pan_left', 'pan_right', 'pan_up') else 0
+        # A pan travels across all the spare photo there is.
+        across = 1 - travel if camera == 'pan_left' else travel if camera == 'pan_right' else None
+        down = 1 - travel if camera == 'pan_up' else None
+        return width, across, down
+
+    def _view(self, index, local, base_w, base_h):
+        """The part of the overscanned base the frame shows at this moment, in base pixels."""
+        scene, rw, rh = self.reel.scenes[index], self.rects[index][2], self.rects[index][3]
+        width, across, down = self._camera(index, local)
+        view_w = rw * width
         view_h = view_w * rh / rw
         fx, fy = (.5, .5) if scene.fit == 'blur' and scene.image_id else (scene.focal_x, scene.focal_y)
-        x = clamp(fx * base.width - view_w / 2, 0, base.width - view_w)
-        y = clamp(fy * base.height - view_h / 2, 0, base.height - view_h)
-        travel = ease_out(progress) if camera in ('pan_left', 'pan_right', 'pan_up') else 0
-        if camera == 'pan_left':  # the view travels across all the spare photo there is
-            x = (base.width - view_w) * (1 - travel)
-        elif camera == 'pan_right':
-            x = (base.width - view_w) * travel
-        elif camera == 'pan_up':
-            y = (base.height - view_h) * (1 - travel)
-        photo = resize_photo(base, (rw, rh), (x, y, x + view_w, y + view_h))
-        canvas = self._poster_page(index, local) if self.look == 'poster' else Image.new('RGB', (self.W, self.H), self.page)
-        canvas.paste(photo, (x0, y0), self._mask(rect))
-        return canvas
+        x = (base_w - view_w) * across if across is not None else clamp(fx * base_w - view_w / 2, 0, base_w - view_w)
+        y = (base_h - view_h) * down if down is not None else clamp(fy * base_h - view_h / 2, 0, base_h - view_h)
+        return x, y, view_w, view_h
 
     def _base(self, index):
         if index in self._bases:

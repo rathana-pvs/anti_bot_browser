@@ -76,7 +76,7 @@ export interface ReelScene {
 export interface SceneLayout {
   boxes: { role: StyleRole; x: number; y: number; w: number; h: number }[];
   /** Where the scene's photo shows, as fractions of the frame, when it is cropped and can be dragged. Absent from older backends. */
-  photo?: { x: number; y: number; w: number; h: number } | null;
+  photo?: { x: number; y: number; w: number; h: number; view?: { size: number; x: number | null; y: number | null } } | null;
   /** Where the line between photo and text sits on the photo_size scale, or null when this look or scene has none. */
   photo_size?: number | null;
   /** Poster: where the text sits on the text_y scale. */

@@ -1222,6 +1222,23 @@ def test_scene_layout_says_where_the_photo_can_be_dragged(creator, reel):
     assert creator.scene_layout(blurred, 0)['photo'] is None     # the whole photo shows: nothing to drag
 
 
+@pytest.mark.parametrize('motion', ['auto', 'none', 'zoom_out'])
+def test_scene_layout_gives_the_posters_camera_over_the_photo(creator, reel, monkeypatch, motion):
+    from backend.services.reel_creator.renderer import OVERSCAN
+    from backend.services.reel_creator.service import FPS, PREVIEW_WIDTH, plan_for
+    reel = reel.model_copy(update=dict(motion=motion))
+    images, logo, _ = creator.validate_assets(reel)
+    plan = plan_for(reel, PREVIEW_WIDTH, images, logo, FPS)
+    view = plan.layout(0)['photo']['view']
+    assert 0 < view['size'] <= 1 and view['x'] is None and view['y'] is None
+    seen = []
+    original = Plan._view
+    monkeypatch.setattr(Plan, '_view', lambda self, index, local, w, h: seen.append(self._camera(index, local)) or original(self, index, local, w, h))
+    plan.frame(plan.settled(0))                                   # the poster's own frame
+    width, across, down = seen[-1]
+    assert view['size'] == round(width / OVERSCAN, 4) and (across, down) == (None, None)
+
+
 @pytest.mark.parametrize('look', ['politics', 'editorial'])
 def test_photo_size_moves_the_line_between_photo_and_text(look):
     def plan(**scene):

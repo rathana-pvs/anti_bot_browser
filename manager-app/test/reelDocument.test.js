@@ -255,6 +255,20 @@ test('dragging the photo moves its focal point the opposite way, within the phot
   assert.deepEqual(doc.dragFocal(scene, -2, 0, view), { focal_x: 1, focal_y: .4 });        // never past the edge
 });
 
+test('the photo follows the pointer through the poster camera\'s zoomed view', () => {
+  const camera = { size: .9, x: null, y: null };               // the poster shows 90% of the overscanned base
+  const view = { x: .5, y: 1 };
+  const before = doc.photoSpan(.5, .5, .9, null);
+  assert.deepEqual(before, { start: .25 + .5 * .05, length: .45 });
+  const moved = doc.dragFocal({ focal_x: .5, focal_y: .4 }, .1, 0, view, camera);
+  const after = doc.photoSpan(moved.focal_x, .5, .9, null);
+  assert.ok(Math.abs(after.start - (before.start - .1 * before.length)) < .002);   // moved exactly a tenth of the box
+  assert.equal(moved.focal_y, .4);
+  assert.equal(doc.dragFocal({ focal_x: .5, focal_y: .4 }, 0, 0, view, camera).focal_x, .5);
+  // A pan fixes the view in the base; the photo still moves as its base crop does.
+  assert.equal(doc.dragFocal({ focal_x: .5, focal_y: .4 }, -5, 0, view, { size: .86, x: .7, y: null }).focal_x, 1);
+});
+
 test('a new photo starts at the face the app found, unzoomed', () => {
   const zoomed = { ...reel('Vote'), scenes: [{ ...doc.emptyScene(), headline: 'Vote', image_id: 'old', zoom: 2, focal_x: .1 }] };
   const scene = doc.setPhoto(zoomed, 0, asset('new', .7, .2)).scenes[0];

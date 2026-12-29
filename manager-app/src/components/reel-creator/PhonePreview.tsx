@@ -3,7 +3,7 @@ import { Move, Play, RotateCcw } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Spinner } from '../ui/Spinner';
 import { reelApi } from '../../services/reelCreator';
-import { dragFocal, photoView } from '../../services/reelDocument';
+import { dragFocal, photoSpan, photoView } from '../../services/reelDocument';
 import type { Reel, ReelJob, ReelScene, SceneLayout, StyleRole } from '../../types/reelCreator';
 import { roleName } from './StylePanel';
 import { useThumbnail } from './Thumb';
@@ -155,21 +155,48 @@ const percent = (box: Box) => ({ left: `${box.x * 100}%`, top: `${box.y * 100}%`
  */
 export function PhotoDrag({ scene, box, onFrame, poster }: { scene: FramedPhoto; box: Box; onFrame: (patch: Focal) => void; poster: string }) {
   const { url } = useThumbnail(scene.image_id);
+  const frame = useRef<HTMLDivElement>(null);
   const photo = useRef<HTMLImageElement>(null);
   const start = useRef<{ x: number; y: number; width: number; height: number; scene: FramedPhoto } | null>(null);
-  const [framing, setFraming] = useState<Focal | null>(null);
-  useEffect(() => { setFraming(null); }, [poster]);
-  const view = (width: number, height: number) => photo.current?.naturalWidth
-    ? photoView({ width: photo.current.naturalWidth, height: photo.current.naturalHeight }, { width, height }, scene.zoom ?? 1) : null;
+  const [framing, setFramingState] = useState<Focal | null>(null);
+  const latest = useRef<Focal | null>(null);   // the drag's last position, even before React has drawn it
+  const setFraming = (next: Focal | null) => { latest.current = next; setFramingState(next); };
+  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  useEffect(() => { latest.current = null; setFramingState(null); }, [poster]);
+  const loaded = () => {
+    const image = photo.current;
+    setNatural(image?.complete && image.naturalWidth ? { width: image.naturalWidth, height: image.naturalHeight } : null);
+  };
+  useEffect(loaded, [url]);
+  useEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const measure = () => { const rect = element.getBoundingClientRect(); setSize({ width: rect.width, height: rect.height }); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const camera = box.view ?? undefined;
+  const view = (width: number, height: number) => natural && width && height
+    ? photoView(natural, { width, height }, scene.zoom ?? 1) : null;
   const commit = (next: Focal | null) => {
     if (next && (next.focal_x !== scene.focal_x || next.focal_y !== scene.focal_y)) { setFraming(next); onFrame(next); }
     else setFraming(null);
   };
   const shown = framing ?? scene;
-  const place = `${shown.focal_x * 100}% ${shown.focal_y * 100}%`;
-  return <div className="absolute overflow-hidden" style={percent(box)}>
-    {url && <img ref={photo} src={url} alt="" draggable={false} className={`pointer-events-none h-full w-full object-cover ${framing ? '' : 'opacity-0'}`}
-      style={{ objectPosition: place, transform: `scale(${scene.zoom ?? 1})`, transformOrigin: place }} />}
+  // The photo placed so the box shows exactly the part the renderer's poster shows, camera zoom and pan included.
+  const shape = size && view(size.width, size.height);
+  const across = shape && photoSpan(shown.focal_x, shape.x, camera?.size ?? 1, camera?.x ?? null);
+  const down = shape && photoSpan(shown.focal_y, shape.y, camera?.size ?? 1, camera?.y ?? null);
+  const place = across && down ? {
+    width: `${100 / across.length}%`, height: `${100 / down.length}%`,
+    left: `${-100 * across.start / across.length}%`, top: `${-100 * down.start / down.length}%`,
+  } : { width: '100%', height: '100%', left: 0, top: 0 };
+  return <div ref={frame} className="absolute overflow-hidden" style={percent(box)}>
+    {url && <img ref={photo} src={url} alt="" draggable={false} onLoad={loaded}
+      className={`pointer-events-none absolute max-w-none ${framing && across ? '' : 'opacity-0'}`} style={place} />}
     <div role="application" tabIndex={0} aria-label="Photo framing. Drag the photo, or use the arrow keys, to choose what stays in frame."
       className="absolute inset-0 cursor-grab rounded-sm outline-none ring-2 ring-inset ring-violet-400/70 focus-visible:ring-violet-300 active:cursor-grabbing"
       onPointerDown={event => {
@@ -179,16 +206,16 @@ export function PhotoDrag({ scene, box, onFrame, poster }: { scene: FramedPhoto;
       }}
       onPointerMove={event => {
         const from = start.current, shape = from && view(from.width, from.height);
-        if (from && shape) setFraming(dragFocal(from.scene, (event.clientX - from.x) / from.width, (event.clientY - from.y) / from.height, shape));
+        if (from && shape) setFraming(dragFocal(from.scene, (event.clientX - from.x) / from.width, (event.clientY - from.y) / from.height, shape, camera));
       }}
-      onPointerUp={() => { if (start.current) { start.current = null; commit(framing); } }}
+      onPointerUp={() => { if (start.current) { start.current = null; commit(latest.current); } }}
       onPointerCancel={() => { start.current = null; setFraming(null); }}
       onKeyDown={event => {
         const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
         const rect = event.currentTarget.getBoundingClientRect(), shape = view(rect.width, rect.height);
         if (!step || !shape) return;
         event.preventDefault();
-        commit(dragFocal({ ...scene, ...framing }, step[0] * .05, step[1] * .05, shape));
+        commit(dragFocal({ ...scene, ...latest.current }, step[0] * .05, step[1] * .05, shape, camera));
       }} />
   </div>;
 }

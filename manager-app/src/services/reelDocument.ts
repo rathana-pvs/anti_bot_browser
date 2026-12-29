@@ -123,13 +123,45 @@ export function photoView(photo: { width: number; height: number }, box: { width
 }
 
 /**
- * The focal point after dragging the photo by (dx, dy), as fractions of the box it shows in. The focal point places
- * the crop like the renderer's: 0 keeps the left (or top) edge, 1 the right (or bottom). An axis with nothing cropped stays.
+ * The poster's camera over the photo: the view's share of the renderer's overscanned base, and where a pan has taken
+ * it across (x) or down (y) as a fraction of the spare base, or null where the view centres on the focal point.
  */
-export function dragFocal(scene: Pick<ReelScene, 'focal_x' | 'focal_y'>, dx: number, dy: number, view: { x: number; y: number }): Pick<ReelScene, 'focal_x' | 'focal_y'> {
-  const move = (focal: number, by: number, shown: number) => shown >= 1 ? focal : Math.min(1, Math.max(0, focal - by * shown / (1 - shown)));
+export interface PhotoCamera { size: number; x: number | null; y: number | null }
+const STILL: PhotoCamera = { size: 1, x: null, y: null };
+
+/**
+ * The part of the photo the poster shows along one axis, as fractions of the photo: its start and length. The
+ * renderer first cover-crops the photo to its base (shown of it, placed by the focal point), then cuts the camera's
+ * view out of that base, centred on the focal point unless a pan has placed it.
+ */
+export function photoSpan(focal: number, shown: number, size: number, pan: number | null): { start: number; length: number } {
+  const base = Math.min(1, shown), view = Math.min(1, size);
+  const at = pan ?? Math.min(1 - view, Math.max(0, focal - view / 2));
+  return { start: (1 - base) * focal + base * at, length: base * view };
+}
+
+/**
+ * The focal point after dragging the photo by (dx, dy), as fractions of the box it shows in, so the photo moves with
+ * the pointer in the renderer's own crop. 0 keeps the left (or top) edge, 1 the right (or bottom). An axis whose view
+ * cannot move stays.
+ */
+export function dragFocal(scene: Pick<ReelScene, 'focal_x' | 'focal_y'>, dx: number, dy: number, view: { x: number; y: number }, camera: PhotoCamera = STILL): Pick<ReelScene, 'focal_x' | 'focal_y'> {
+  const move = (focal: number, by: number, shown: number, pan: number | null) => {
+    const span = (f: number) => photoSpan(f, shown, camera.size, pan);
+    const from = span(focal);
+    const target = from.start - by * from.length;
+    if (!by || span(1).start - span(0).start < 1e-9) return focal;
+    if (target <= span(0).start) return 0;
+    if (target >= span(1).start) return 1;
+    let low = 0, high = 1;   // the start only grows with the focal point, so halve toward the target
+    for (let i = 0; i < 40; i++) {
+      const middle = (low + high) / 2;
+      if (span(middle).start < target) low = middle; else high = middle;
+    }
+    return (low + high) / 2;
+  };
   const round = (value: number) => Math.round(value * 1000) / 1000;
-  return { focal_x: round(move(scene.focal_x, dx, view.x)), focal_y: round(move(scene.focal_y, dy, view.y)) };
+  return { focal_x: round(move(scene.focal_x, dx, view.x, camera.x)), focal_y: round(move(scene.focal_y, dy, view.y, camera.y)) };
 }
 
 /** A written draft replaces the words only; photos already chosen stay with their scene position. */
