@@ -13,7 +13,11 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Profile } from '../types/profile';
 import { CreateBatchParams, WarmingOptions } from '../types/automation';
 import type { CreatedReelMedia } from '../types/reelCreator';
-import { createBatch, uploadMediaFiles, getSharedMediaUrl, fetchQueue, fetchAutoWarming } from '../services/api';
+import { createBatch, uploadMediaFiles, importMediaFolder, getSharedMediaUrl, fetchQueue, fetchAutoWarming } from '../services/api';
+import type { MediaItem } from '../types/automation';
+import { pickFolder } from '../services/pageInfo';
+import { isDesktopApp } from '../services/desktopEnvironment';
+import { assignOneEach, networkGroup, newAssignmentSeed } from './itemAssignment';
 import {
   UploadCloud,
   Trash2,
@@ -32,6 +36,8 @@ import {
   Users,
   Plus,
   Flame,
+  FolderOpen,
+  Shuffle,
 } from 'lucide-react';
 import { Checkbox } from './ui/Checkbox';
 import { Select } from './ui/Select';
@@ -206,6 +212,20 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
   const selectedProfileIds = savedProfileIds.filter(id => profiles.some(p => p.id === id && !p.account?.on_hold && (!hasLive || p.live?.configured)));
   const heldLeftOut = savedProfileIds.filter(id => profiles.some(p => p.id === id && p.account?.on_hold)).length;
 
+  // Every item for every account, or one item each (shared evenly when there are fewer items than accounts).
+  const [distribution, setDistribution] = useState<'every' | 'one_each'>(() =>
+    mode === 'posts' && localStorage.getItem(storageKey('distribution')) === 'one_each' ? 'one_each' : 'every');
+  const oneEach = mode === 'posts' && distribution === 'one_each';
+  const [assignSeed, setAssignSeed] = useState(newAssignmentSeed);
+  useEffect(() => { if (mode === 'posts') localStorage.setItem(storageKey('distribution'), distribution); }, [distribution]);
+  const postIdsKey = posts.map(p => p.id).join(',');
+  const assignment = useMemo<Record<string, string[]>>(() => {
+    if (!oneEach) return {};
+    const chosen = profiles.filter(p => selectedProfileIds.includes(p.id)).map(p => ({ id: p.id, group: networkGroup(p) }));
+    return assignOneEach(posts.map(p => p.id), chosen, assignSeed);
+  }, [oneEach, postIdsKey, selectedProfileIds.join(','), profiles, assignSeed]);
+  const profileName = (id: string) => profiles.find(p => p.id === id)?.name || id;
+
   // UI state
   const [isUploading, setIsUploading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -287,23 +307,68 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
       });
 
       const res = await uploadMediaFiles(formData);
-      const newRows: DraftPostRow[] = res.files.map((file, idx) => ({
-        id: `draft_${Date.now()}_${idx}`,
-        type: liveMode ? 'live' : file.type === 'reel' ? videoUploadType : file.type,
-        media_file: file.filename,
-        media_name: file.original_name || file.filename,
-        preview_url: getSharedMediaUrl(file.filename),
-        caption: '',
-        first_comment: '',
-      }));
-
-      setPosts((prev) => [...prev, ...newRows]);
+      addMediaRows(res.files);
       setSuccessMsg(`Added ${res.files.length} file${res.files.length === 1 ? '' : 's'}.`);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to upload media files');
     } finally {
       setIsUploading(false);
     }
+  };
+  const addMediaRows = (files: MediaItem[]) => {
+    const stamp = Date.now();
+    setPosts((prev) => [...prev, ...files.map((file, idx): DraftPostRow => ({
+      id: `draft_${stamp}_${idx}`,
+      type: liveMode ? 'live' : file.type === 'reel' ? videoUploadType : file.type,
+      media_file: file.filename,
+      media_name: file.original_name || file.filename,
+      preview_url: getSharedMediaUrl(file.filename),
+      caption: '',
+      first_comment: '',
+    }))]);
+  };
+
+  // A folder of videos: each becomes an item, and each account gets one of them.
+  const folderInput = React.useRef<HTMLInputElement>(null);
+  const importFolder = async () => {
+    if (isUploading) return;
+    setErrorMsg(null);
+    if (!isDesktopApp()) {
+      folderInput.current?.click();
+      return;
+    }
+    let folder: string | null;
+    try {
+      folder = await pickFolder('Choose a folder of videos');
+    } catch (err: any) {
+      setErrorMsg(err?.message || String(err));
+      return;
+    }
+    if (!folder) return;
+    setIsUploading(true);
+    try {
+      const res = await importMediaFolder(folder);
+      addMediaRows(res.files);
+      setDistribution('one_each');
+      setSuccessMsg(`Added ${res.count} video${res.count === 1 ? '' : 's'} from the folder${res.skipped ? `, skipped ${res.skipped} other file${res.skipped === 1 ? '' : 's'}` : ''}. Each account gets one.`);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not read the videos in that folder');
+    } finally {
+      setIsUploading(false);
+    }
+  };
+  const handleFolderInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    // Only the videos directly inside the folder, in name order, as in the desktop app.
+    const videos = Array.from(e.currentTarget.files || [])
+      .filter(file => /\.(mp4|mov|webm)$/i.test(file.name) && !file.name.startsWith('.') && (file.webkitRelativePath || '').split('/').length <= 2)
+      .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    e.currentTarget.value = '';
+    if (!videos.length) {
+      setErrorMsg('No MP4, MOV or WebM videos in that folder.');
+      return;
+    }
+    setDistribution('one_each');
+    void importMedia(videos);
   };
   const handleBulkMediaUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.currentTarget.files || []);
@@ -445,12 +510,13 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
       list.push('Set a duration between 1 and 2 minutes. Loop needs a duration.');
     }
     if (posts.some(p => !p.caption.trim() && !p.media_file)) list.push('Each post needs a photo, video, or caption.');
+    if (oneEach && posts.some(p => p.readMore?.enabled || p.readMore?.uniqueCaptions)) list.push('Read more can’t be used with One item each. Turn it off, or post every item to every account.');
     if (posts.some(p => (p.readMore?.enabled || p.readMore?.uniqueCaptions) && p.hook?.enabled)) list.push('Disable opening hook preparation when using unique or Read more captions.');
-    const readMore = posts.map(p => readMoreProblem(p.readMore, p.type, p.media_file, p.caption, selectedProfileIds)).find(Boolean);
+    const readMore = oneEach ? null : posts.map(p => readMoreProblem(p.readMore, p.type, p.media_file, p.caption, selectedProfileIds)).find(Boolean);
     if (readMore) list.push(readMore);
     if (posts.some(p => !hookIsApproved(p.caption, p.media_file, p.type, p.hook))) list.push('Preview and approve each caption hook, or keep the original caption.');
     return list;
-  }, [selectedProfileIds.join(','), warmupMode, liveMode, posts, playbackMode, loopVideo, durationMinutes, timing, startDay, planProblem]);
+  }, [selectedProfileIds.join(','), warmupMode, liveMode, posts, playbackMode, loopVideo, durationMinutes, timing, startDay, planProblem, oneEach]);
 
   const handleSubmitBatch = async () => {
     setErrorMsg(null);
@@ -479,7 +545,7 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
         },
         posts: warmupMode
           ? [{ type: 'warming', media_file: '', base_caption: '', scrolls: 4, warming_options: warmingOptions, ai_spin: false }]
-          : posts.map((p) => ({
+          : posts.filter(p => !oneEach || assignment[p.id]?.length).map((p) => ({
             type: p.type,
             ...(p.type === 'live' ? {title: (p.title || '').trim(), pinned_comment: (p.pinned_comment || '').trim(), end_after_comment: Boolean(p.pinned_comment?.trim()), playback_mode: playbackMode, loop: playbackMode === 'manual' && loopVideo, muted, max_duration_seconds: playbackMode === 'manual' && durationMinutes ? Number(durationMinutes) * 60 : undefined} : {}),
             media_file: p.media_file,
@@ -488,6 +554,7 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
             ...(p.hook?.enabled ? { hook_approval: p.hook.approval } : {}),
             first_comment: p.type === 'live' ? undefined : p.first_comment.trim() || undefined,
             ai_spin: p.type === 'live' || p.hook?.enabled ? false : aiSpinAll,
+            ...(oneEach ? { assigned_profiles: assignment[p.id] } : {}),
           })),
       };
 
@@ -506,7 +573,20 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
   };
 
   const itemCount = warmupMode ? 1 : posts.length;
-  const totalExecutions = selectedProfileIds.length * itemCount;
+  // Posts each account makes in this batch.
+  const postsEach = oneEach ? Math.min(1, posts.length) : itemCount;
+  const usedItems = oneEach ? Object.values(assignment).filter(ids => ids.length).length : itemCount;
+  const totalExecutions = selectedProfileIds.length * postsEach;
+  const shareSizes = Object.values(assignment).map(ids => ids.length).filter(Boolean);
+  const shareSummary = (() => {
+    if (!oneEach || !posts.length || !selectedProfileIds.length) return null;
+    if (posts.length > selectedProfileIds.length) return `${usedItems} of ${posts.length} items are used, one per account. The other ${posts.length - usedItems} wait for another batch.`;
+    const most = Math.max(...shareSizes), least = Math.min(...shareSizes);
+    if (most === 1) return `Each account gets a different item.`;
+    if (most === least) return `Each item goes to ${most} accounts.`;
+    const many = shareSizes.filter(size => size === most).length;
+    return `${many} item${many === 1 ? '' : 's'} go to ${most} accounts, ${shareSizes.length - many} to ${least}.`;
+  })();
   const selectedProfiles = profiles.filter(p => selectedProfileIds.includes(p.id));
   const busySelected = selectedProfiles.filter(p => busyProfileIds.includes(p.id));
   const erroredSelected = selectedProfiles.filter(p => p.status === 'error');
@@ -527,7 +607,7 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
     if (view.health?.proxy_restart) return [{ profile: p, view, note: `Restarted after a proxy change. Posting before ${restartEnds(view.health)} is riskier${
       view.health.proxy_restart.visited ? '' : '; its posts wait for the first warming visit from the new IP'}.` }];
     const left = view.health ? view.health.daily_limit - view.health.posts_today : Infinity;
-    return itemCount > left ? [{ profile: p, view, note: `${Math.max(0, left)} suggested post${left === 1 ? '' : 's'} left today; this batch has ${itemCount}.` }] : [];
+    return postsEach > left ? [{ profile: p, view, note: `${Math.max(0, left)} suggested post${left === 1 ? '' : 's'} left today; this batch has ${postsEach}.` }] : [];
   });
 
 
@@ -571,6 +651,14 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
+                  {mode === 'posts' && <>
+                    <input ref={folderInput} type="file" multiple className="hidden" onChange={handleFolderInput}
+                      {...{ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>} />
+                    <button type="button" onClick={() => { void importFolder(); }} disabled={isUploading}
+                      className="px-2.5 py-1.5 rounded-lg border border-zinc-700 text-xs text-zinc-300 hover:bg-zinc-800 flex items-center gap-1.5 transition-colors disabled:opacity-50">
+                      <FolderOpen className="w-3.5 h-3.5" /><span>Choose folder</span>
+                    </button>
+                  </>}
                   <button type="button" onClick={handleAddEmptyRow}
                     className="px-2.5 py-1.5 rounded-lg border border-zinc-700 text-xs text-zinc-300 hover:bg-zinc-800 flex items-center gap-1.5 transition-colors">
                     <Plus className="w-3.5 h-3.5" /><span>{liveMode ? 'Add video' : 'Add text post'}</span>
@@ -598,6 +686,33 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
                   <span className="text-[11px] text-zinc-500 mt-1">{liveMode ? 'MP4, MOV, or WebM' : 'Photos · MP4, MOV, or WebM videos'}</span>
                 </>}
               </label>
+
+              {mode === 'posts' && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs text-zinc-400">Each account posts</span>
+                    <div role="group" aria-label="What each account posts" className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
+                      {([['every', 'Every item'], ['one_each', 'One item each']] as const).map(([value, label]) => (
+                        <button key={value} type="button" aria-pressed={distribution === value} onClick={() => setDistribution(value)}
+                          className={`px-2.5 py-1 rounded-md text-xs transition-colors ${distribution === value ? 'bg-blue-600 text-white' : 'text-zinc-400 hover:text-zinc-200'}`}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {oneEach && posts.length > 0 && selectedProfileIds.length > 0 && (
+                      <button type="button" onClick={() => setAssignSeed(newAssignmentSeed())}
+                        className="ml-auto px-2.5 py-1 rounded-lg border border-zinc-700 text-xs text-zinc-300 hover:bg-zinc-800 flex items-center gap-1.5 transition-colors">
+                        <Shuffle className="w-3.5 h-3.5" /><span>Reshuffle</span>
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-zinc-500">
+                    {oneEach
+                      ? shareSummary || 'Each account gets one item. With fewer items than accounts, items are shared evenly, on different proxies where possible.'
+                      : 'Every selected account posts every item.'}
+                  </p>
+                </div>
+              )}
             </div>
 
           {/* Posts List */}
@@ -610,7 +725,7 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
                 >
                   {/* Row Header: Number, Type Badge, Filename, Delete */}
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span className="w-5 h-5 rounded-full bg-zinc-800 text-[10px] font-mono text-zinc-300 flex items-center justify-center font-bold">
                         {idx + 1}
                       </span>
@@ -639,6 +754,17 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
+
+                  {oneEach && selectedProfileIds.length > 0 && (
+                    assignment[post.id]?.length ? (
+                      <p className="flex items-start gap-1.5 text-[11px] text-zinc-400">
+                        <Users className="w-3.5 h-3.5 shrink-0 mt-px text-blue-400" />
+                        <span><span className="text-zinc-200">{assignment[post.id].length} account{assignment[post.id].length === 1 ? '' : 's'}:</span> {assignment[post.id].map(profileName).join(', ')}</span>
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-zinc-500">Not used this time: there are more items than accounts.</p>
+                    )
+                  )}
 
                   {/* Row Body: Thumbnail & Inputs */}
                   <div className="flex gap-3">
@@ -770,9 +896,10 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
                       </div>}
                     </div>}
                   </div>
-                  <ReadMorePanel value={post.readMore} onChange={readMore => handleUpdateRow(post.id, { readMore })}
+                  {/* With One item each, a Read more already on stays visible so it can be turned off. */}
+                  {(!oneEach || post.readMore?.enabled || post.readMore?.uniqueCaptions) && <ReadMorePanel value={post.readMore} onChange={readMore => handleUpdateRow(post.id, { readMore })}
                     type={post.type} media={post.media_file} caption={post.caption} disabled={isSubmitting} reelSource={post.reelSource}
-                    profiles={profiles.filter(profile => selectedProfileIds.includes(profile.id))} />
+                    profiles={profiles.filter(profile => selectedProfileIds.includes(profile.id))} />}
                 </div>
               ))}
             </div>
@@ -834,7 +961,7 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
 
           <div className={`${card} space-y-3`}>
             <span className={sectionTitle}>When</span>
-            <BatchSchedule profileIds={selectedProfileIds} postsPerAccount={warmupMode ? 1 : Math.max(1, posts.length)}
+            <BatchSchedule profileIds={selectedProfileIds} postsPerAccount={warmupMode ? 1 : Math.max(1, postsEach)}
               mode={executionMode} onMode={setExecutionMode} onPlan={(seed, issue) => { setPlanSeed(seed); setPlanProblem(issue); }}
               date={startDay.date} time={startDay.time} onStart={(date, time) => setStartDay({ date, time })}
               spread={spreadMinutes} onSpread={setSpreadMinutes} follow={followActiveHours} onFollow={setFollowActiveHours} />
@@ -886,7 +1013,7 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
             <input value={batchName} onChange={(e) => setBatchName(e.target.value)} aria-label="Campaign name" maxLength={120}
               className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 focus:outline-none focus:border-blue-500" />
             <div className="text-xs text-zinc-400">
-              <p>{itemCount} {warmupMode ? 'warm-up' : itemCount === 1 ? 'item' : 'items'} × {selectedProfileIds.length} accounts</p>
+              <p>{oneEach ? `${usedItems} ${usedItems === 1 ? 'item' : 'items'} shared across ${selectedProfileIds.length} accounts, one each` : `${itemCount} ${warmupMode ? 'warm-up' : itemCount === 1 ? 'item' : 'items'} × ${selectedProfileIds.length} accounts`}</p>
               <p className="mt-1 text-2xl font-semibold text-zinc-100">{totalExecutions} <span className="text-sm font-normal text-zinc-400">{warmupMode ? 'warm-ups' : liveMode ? 'broadcasts' : 'jobs'}</span></p>
               <p className="mt-1">{startLabel}</p>
             </div>

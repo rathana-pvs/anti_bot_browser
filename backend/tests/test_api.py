@@ -160,6 +160,46 @@ def test_scheduled_batch_spreads_accounts_and_shows_when_each_starts(client):
     assert [a["profile_id"] for a in preview.json()["accounts"]] in (["profile_001"], [])
 
 
+def test_one_each_batch_gives_each_account_only_its_own_item(client):
+    from datetime import datetime, timedelta, timezone
+    start = datetime.now(timezone.utc) + timedelta(hours=2)
+    accounts = [f"spread_{i}" for i in range(5)]
+    assigned = [accounts[0:2], accounts[2:4], accounts[4:5]]
+    res = client.post("/api/queue/batch", json={
+        "name": "Spread videos", "target_profiles": accounts,
+        "schedule_window": {"timing": "exact", "start_at": start.isoformat(), "spread_minutes": 30,
+                            "batch_iteration_delay_seconds": 0, "session_preparation_mode": "off"},
+        "posts": [{"type": "reel", "media_file": f"clip_{i}.mp4", "base_caption": "Hi", "ai_spin": False,
+                   "assigned_profiles": ids} for i, ids in enumerate(assigned)],
+    })
+    assert res.status_code == 200, res.text
+    body = res.json()
+    batch = body["batch"]
+    assert body["total_executions"] == 5 and batch["distribution"] == "one_each"
+    for post, ids in zip(batch["posts"], assigned):
+        assert sorted(e["profile_id"] for e in post["executions"]) == sorted(ids)
+        assert sorted(post["assigned_profiles"]) == sorted(ids)
+    for pid in accounts:
+        assert len(batch["posting_order_per_profile"][pid]) == 1
+    client.delete(f"/api/queue/batch/{batch['batch_id']}")
+
+
+def test_one_each_batch_refuses_accounts_left_out_or_given_twice(client):
+    window = {"timing": "now", "batch_iteration_delay_seconds": 0, "session_preparation_mode": "off"}
+    def create(assigned, targets=("a", "b")):
+        return client.post("/api/queue/batch", json={
+            "name": "Bad spread", "target_profiles": list(targets), "schedule_window": window,
+            "posts": [{"type": "reel", "media_file": "v.mp4", "base_caption": "", "assigned_profiles": ids} for ids in assigned]})
+    assert create([["a"], ["a", "b"]]).status_code == 400
+    assert create([["a"]]).status_code == 400
+    assert create([["a"], []]).status_code == 400
+    mixed = client.post("/api/queue/batch", json={
+        "name": "Mixed", "target_profiles": ["a", "b"], "schedule_window": window,
+        "posts": [{"type": "reel", "media_file": "v.mp4", "base_caption": "", "assigned_profiles": ["a", "b"]},
+                  {"type": "reel", "media_file": "w.mp4", "base_caption": ""}]})
+    assert mixed.status_code == 400
+
+
 def test_follow_active_hours_batch_is_planned_without_a_time(client, monkeypatch):
     from datetime import datetime, timezone
     from types import SimpleNamespace

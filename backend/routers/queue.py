@@ -424,6 +424,34 @@ async def create_batch(payload: dict = Body(...)):
     return result
 
 
+def one_each_assignments(posts: list, target_profiles: list) -> list[list[str]] | None:
+    """Each post's own accounts when the batch gives every account one item, or None when every
+    account posts every item. A one-each batch names `assigned_profiles` on every post: together
+    they cover each selected account exactly once. Raises ValueError."""
+    named = [isinstance(post, dict) and "assigned_profiles" in post for post in posts]
+    if not any(named):
+        return None
+    if not all(named):
+        raise ValueError("Give every item its accounts, or none of them.")
+    seen: set[str] = set()
+    assignments = []
+    for post in posts:
+        if post.get("type") not in ("photo", "reel"):
+            raise ValueError("Only feed posts and Reels can be given one per account.")
+        if post.get("read_more"):
+            raise ValueError("Read more can't be used when each account gets one item.")
+        ids = post.get("assigned_profiles")
+        if not isinstance(ids, list) or not ids or not all(isinstance(pid, str) for pid in ids):
+            raise ValueError("Each item needs at least one account.")
+        if seen.intersection(ids) or len(set(ids)) != len(ids):
+            raise ValueError("An account can get only one item.")
+        seen.update(ids)
+        assignments.append(ids)
+    if seen != set(target_profiles):
+        raise ValueError("Every selected account needs exactly one item.")
+    return assignments
+
+
 def _create_batch(payload: dict) -> tuple[dict, bool]:
     name = payload.get("name")
     target_profiles = payload.get("target_profiles")
@@ -454,6 +482,11 @@ def _create_batch(payload: dict) -> tuple[dict, bool]:
                 post["warming_options"] = normalize_warming_options(post.get("warming_options"))
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        assigned = one_each_assignments(posts, target_profiles)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
 
     if any(post.get("type") == "live" for post in posts):
         from backend.services import live_service
@@ -564,10 +597,17 @@ def _create_batch(payload: dict) -> tuple[dict, bool]:
     previous_last = previous_order[-1] if previous_order else None
     profile_execution_order = shuffled_profile_order(accepted_profiles, previous_last)
 
+    if assigned is not None:
+        # A skipped account's item is left out; an item whose accounts were all skipped goes too.
+        accepted = set(accepted_profiles)
+        kept = [(post, [pid for pid in ids if pid in accepted]) for post, ids in zip(posts, assigned)]
+        kept = [(post, ids) for post, ids in kept if ids]
+        posts = [post for post, _ in kept]
+        assigned = [set(ids) for _, ids in kept]
+
     posting_orders = {}
     for pid in accepted_profiles:
-        order = list(range(len(posts)))
-        posting_orders[pid] = order
+        posting_orders[pid] = [idx for idx in range(len(posts)) if assigned is None or pid in assigned[idx]]
 
     spread_offsets = spread_offsets_ms(len(profile_execution_order), spread_minutes) if spread_minutes is not None else None
     # Follow active hours: each account's posts get their own planned times (gap and daily limit).
@@ -577,7 +617,7 @@ def _create_batch(payload: dict) -> tuple[dict, bool]:
         for pid in profile_execution_order:
             try:
                 planned[pid] = plan_account(queue, pid, active_hours._profile_config(pid, plan_cache), plan_now,
-                                            len(posts), plan_seed, plan)
+                                            len(posting_orders[pid]), plan_seed, plan)
             except posting_plan.NoRoom as error:
                 raise HTTPException(status_code=409, detail=f"{pid}: {error}") from None
 
@@ -612,6 +652,8 @@ def _create_batch(payload: dict) -> tuple[dict, bool]:
         executions = []
 
         for p_idx, pid in enumerate(profile_execution_order):
+            if post_idx not in posting_orders[pid]:
+                continue
             slot_idx = posting_orders[pid].index(post_idx)
             jitter = 0
 
@@ -666,6 +708,7 @@ def _create_batch(payload: dict) -> tuple[dict, bool]:
             "warming_options": post.get("warming_options"),
             **({"title": post.get("title", ""), "pinned_comment": post.get("pinned_comment"), "end_after_comment": post.get("end_after_comment", False), "loop": post.get("loop", False), "muted": post.get("muted", False), "max_duration_seconds": post.get("max_duration_seconds"), "playback_mode": post.get("playback_mode", "auto")} if post.get("type") == "live" else {}),
             "ai_spin": post.get("ai_spin") is not False,
+            **({"assigned_profiles": [pid for pid in profile_execution_order if pid in assigned[post_idx]]} if assigned is not None else {}),
             "executions": executions,
         })
 
@@ -690,6 +733,8 @@ def _create_batch(payload: dict) -> tuple[dict, bool]:
             **({"spread_minutes": spread_minutes} if spread_minutes is not None else {}),
         },
         "posting_order_per_profile": posting_orders,
+        # one_each: each account got one of the items; every: each account posts all of them.
+        "distribution": "one_each" if assigned is not None else "every",
         "posts": formatted_posts,
     }
 
@@ -704,7 +749,7 @@ def _create_batch(payload: dict) -> tuple[dict, bool]:
         "batch_id": batch_id,
         "accepted_profiles": accepted_profiles,
         "skipped_profiles": skipped_profiles,
-        "total_executions": len(accepted_profiles) * len(posts),
+        "total_executions": sum(len(post["executions"]) for post in formatted_posts),
         "batch": new_batch,
     }, bool(is_start_now)
 

@@ -1468,6 +1468,21 @@ export async function fetchMediaList(): Promise<import('../types/automation').Me
   return res.json();
 }
 
+/** Copies the videos directly inside a folder picked in the desktop app into shared media, in name order. */
+export async function importMediaFolder(
+  folder: string
+): Promise<{ success: boolean; count: number; skipped: number; files: import('../types/automation').MediaItem[] }> {
+  const res = await fetch(`${API_BASE}/media/import-folder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folder }),
+  });
+  if (!res.ok) {
+    throw await apiError(res, 'Could not read the videos in that folder');
+  }
+  return res.json();
+}
+
 export async function uploadMediaFiles(
   formData: FormData
 ): Promise<{ success: boolean; count: number; files: import('../types/automation').MediaItem[] }> {

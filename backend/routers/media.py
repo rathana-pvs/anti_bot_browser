@@ -2,7 +2,7 @@ import os
 import shutil
 import uuid
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, UploadFile, File
+from fastapi import APIRouter, Body, HTTPException, UploadFile, File
 from backend.config import SHARED_MEDIA_DIR
 
 router = APIRouter(prefix="/api/media", tags=["media"])
@@ -38,6 +38,48 @@ def upload_media(files: list[UploadFile] = File(...)):
         })
 
     return {"success": True, "count": len(uploaded), "files": uploaded}
+
+
+MAX_FOLDER_VIDEOS = 500
+
+
+@router.post("/import-folder")
+def import_folder(payload: dict = Body(...)):
+    """Copy the videos directly inside a folder the person picked into shared media, in name order.
+    Other files and subfolders are left alone; `skipped` counts the other files."""
+    folder = Path(str(payload.get("folder") or "").strip()).expanduser()
+    if not str(payload.get("folder") or "").strip() or not folder.is_dir():
+        raise HTTPException(status_code=400, detail="Folder not found.")
+    try:
+        entries = sorted((item for item in folder.iterdir() if item.is_file() and not item.name.startswith(".")),
+                         key=lambda item: item.name.lower())
+    except OSError:
+        raise HTTPException(status_code=400, detail="The folder could not be read.") from None
+    videos = [item for item in entries if item.suffix.lower() in VIDEO_EXTS and item.stat().st_size > 0]
+    if not videos:
+        raise HTTPException(status_code=400, detail="No MP4, MOV or WebM videos in that folder.")
+    if len(videos) > MAX_FOLDER_VIDEOS:
+        raise HTTPException(status_code=400, detail=f"That folder has {len(videos)} videos; use a folder with at most {MAX_FOLDER_VIDEOS}.")
+    SHARED_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    imported = []
+    for video in videos:
+        clean_filename = f"{uuid.uuid4().hex}_{video.name}"
+        dest_path = SHARED_MEDIA_DIR / clean_filename
+        try:
+            shutil.copyfile(video, dest_path)
+        except OSError:
+            dest_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=f"{video.name} could not be copied.") from None
+        imported.append({
+            "filename": clean_filename,
+            "original_name": video.name,
+            "size_bytes": dest_path.stat().st_size,
+            "type": "reel",
+            "url": f"/shared_media/{clean_filename}",
+            "path": str(dest_path),
+        })
+    return {"success": True, "count": len(imported), "files": imported, "skipped": len(entries) - len(videos)}
+
 
 @router.get("/list")
 def list_media():

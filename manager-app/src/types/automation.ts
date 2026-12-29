@@ -462,6 +462,8 @@ export interface CreateBatchParams {
   warming_options?: WarmingOptions;
     first_comment?: string;
     ai_spin?: boolean;
+    /** One item each: the accounts that post this item. Every selected account is on exactly one item. */
+    assigned_profiles?: string[];
   }[];
 }
 
