@@ -1,3 +1,26 @@
+# Version 4.5.0
+
+- **Phone accounts open again while the companion app updates.** Opening an
+  account crashed with "name 'normalize_stored_log' is not defined" whenever
+  the companion app on the phone was updated, failed to update or had to wait.
+  Posts, first comments, warming and rechecks all stopped before posting.
+- **Long captions no longer hide Share now.** Some phone keyboards stay open
+  after the caption is pasted, and a long caption then pushed Share now out of
+  sight, so the reel stopped before posting. The keyboard is now closed first.
+- **First comments find tall reels.** On a Page, a tall reel's comment button
+  can sit below the screen while its time label slides under the tab bar. The
+  reel was live, but the comment was skipped as "the post did not show on the
+  profile". The comment now goes on the right reel.
+- **Stalled reel uploads restart Facebook once.** A reel stuck at 0 % for 240 s
+  restarts Facebook in that account, which sends it. A reel that still ends
+  unconfirmed is looked for again later, without posting anything.
+- **Page posts are found on 1440-wide phones**, such as the Galaxy S10 5G.
+- **Desktop windows reload** when their page process dies, instead of going
+  blank.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** when prompted.
+
 # Version 3.4.9
 
 - **Reels wait for Reel settings to load.** On some accounts, Facebook opens
