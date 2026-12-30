@@ -98,6 +98,7 @@ def prepare(root: Path) -> Path:
         raise
     # Only the installer's final dependency checks may mark the new venv ready.
     (root / 'data' / 'runtime-installed-version').unlink(missing_ok=True)
+    (root / 'data' / 'runtime-installed-dependencies').unlink(missing_ok=True)
     print(f'Python {PYTHON_VERSION} application environment prepared.', flush=True)
     return python
 

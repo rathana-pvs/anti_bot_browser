@@ -81,6 +81,11 @@ be supplied through the frontend commands.
 After restart, completed dependency setup is tracked in
 `data/runtime-installed-version`. If it does not match the bundled VERSION, Setup
 Center requests install/repair and the desktop defers automation service startup.
+The exception is a code-only release: the payload carries `RUNTIME_DEPENDENCIES`, a
+hash of everything setup turns into packages, the Python environment, OCR models or the
+browser image (see `scripts/stage_setup_payload.mjs`). Setup records it in
+`data/runtime-installed-dependencies`; when a newer release has the same hash, its code
+copy is enough and the app starts without Setup and repair.
 The marker is written atomically only after the installer's verification passes.
 Code copy alone cannot claim dependency compatibility. User data and Brain choices
 remain outside the bundled code payload.

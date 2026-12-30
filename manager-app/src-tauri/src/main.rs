@@ -698,10 +698,19 @@ fn detect_gpu_compatibility(
 }
 
 
-fn runtime_version_current(root: &Path) -> bool {
-    let expected = std::fs::read_to_string(root.join("VERSION")).unwrap_or_default();
-    let installed = std::fs::read_to_string(root.join("data/runtime-installed-version")).unwrap_or_default();
+fn markers_match(root: &Path, expected: &str, installed: &str) -> bool {
+    let expected = std::fs::read_to_string(root.join(expected)).unwrap_or_default();
+    let installed = std::fs::read_to_string(root.join(installed)).unwrap_or_default();
     !expected.trim().is_empty() && expected.trim() == installed.trim()
+}
+
+/// The installed dependencies serve this app's code: either setup ran for this exact version, or it
+/// ran for a release whose dependency inputs (install.sh, requirements, bootstrap scripts, browser
+/// image) are identical, so this update only changed code, which every start copies in.
+fn runtime_version_current(root: &Path) -> bool {
+    markers_match(root, "VERSION", "data/runtime-installed-version")
+        || (root.join("data/runtime-installed-version").is_file()
+            && markers_match(root, "RUNTIME_DEPENDENCIES", "data/runtime-installed-dependencies"))
 }
 
 fn setup_state(root: Option<&PathBuf>) -> (bool, bool, bool, bool, bool) {
@@ -1578,6 +1587,26 @@ mod tests {
         assert!(!runtime_version_current(&root));
         std::fs::write(root.join("data/runtime-installed-version"), "1.1.0\n").unwrap();
         assert!(runtime_version_current(&root));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn code_only_update_keeps_installed_dependencies() {
+        let root = std::env::temp_dir().join(format!("runtime-deps-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("VERSION"), "4.5.3\n").unwrap();
+        std::fs::write(root.join("RUNTIME_DEPENDENCIES"), "sha256:aa\n").unwrap();
+        // Setup for an older release without a dependency marker still needs one run.
+        std::fs::write(root.join("data/runtime-installed-version"), "4.5.2\n").unwrap();
+        assert!(!runtime_version_current(&root));
+        std::fs::write(root.join("data/runtime-installed-dependencies"), "sha256:aa\n").unwrap();
+        assert!(runtime_version_current(&root));
+        std::fs::write(root.join("data/runtime-installed-dependencies"), "sha256:bb\n").unwrap();
+        assert!(!runtime_version_current(&root));
+        // An environment rebuild that did not finish removes the version marker.
+        std::fs::write(root.join("data/runtime-installed-dependencies"), "sha256:aa\n").unwrap();
+        std::fs::remove_file(root.join("data/runtime-installed-version")).unwrap();
+        assert!(!runtime_version_current(&root));
         std::fs::remove_dir_all(root).unwrap();
     }
 

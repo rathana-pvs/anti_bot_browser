@@ -618,6 +618,11 @@ echo
 if run_checks; then
   install -m 0644 "${ROOT_DIR}/VERSION" "${ROOT_DIR}/data/runtime-installed-version.new"
   mv -f "${ROOT_DIR}/data/runtime-installed-version.new" "${ROOT_DIR}/data/runtime-installed-version"
+  # Later releases with the same dependency inputs start without another setup run.
+  if [ -f "${ROOT_DIR}/RUNTIME_DEPENDENCIES" ]; then
+    install -m 0644 "${ROOT_DIR}/RUNTIME_DEPENDENCIES" "${ROOT_DIR}/data/runtime-installed-dependencies.new"
+    mv -f "${ROOT_DIR}/data/runtime-installed-dependencies.new" "${ROOT_DIR}/data/runtime-installed-dependencies"
+  fi
   echo
   print_ocr_summary
   echo "READY: Automat FB Beta installation completed successfully."
