@@ -1805,6 +1805,90 @@ class PublishTests(unittest.TestCase):
                     run(flows._compose_from_gallery())
                 self.assertNotIn(("tap", (100.0, 1190.0)), device.actions)
 
+    def test_a_composer_whose_caption_field_draws_late_is_waited_for_not_skipped(self):
+        """profile_071, December 2026: "New post" with Next drew its caption field over 2 s later; Next was
+        tapped and the job landed on Post settings with no caption."""
+        bare = lines(("New post", 90), ("Next", 1190))
+        composer = lines(("New post", 90), ("What's on your mind?", 300), ("Next", 1190))
+        device = FakeDevice([bare] * 12 + [composer])
+        events = []
+        flows = Flows(device, lambda **e: events.append(e))
+
+        async def gallery():
+            return (100.0, 200.0)
+        with patch.object(flows, "open_gallery", gallery):
+            run(flows._compose_from_gallery())
+        self.assertNotIn(("tap", (100.0, 1190.0)), device.actions)
+        self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 1)  # the gallery cell only
+        self.assertIn("Next is the composer's, not the picker's", [e.get("reason") for e in events])
+
+    # profile_071's New post composer as OCR read it on the phone (December 2026): the hint split in two.
+    SPLIT_COMPOSER = [Line("X", (40.0, 99.0)), Line("New post", (288.0, 99.0)), Line("Next", (509.0, 93.0)),
+                      Line("Polonn Tessa", (190.0, 189.0)), Line("Music", (86.0, 282.0)),
+                      Line("Tag/collaborate", (249.0, 282.0)), Line("What's on", (60.0, 363.0)),
+                      Line("your mind?", (175.0, 364.0)), Line("Add media", (108.0, 485.0)),
+                      Line("Public", (86.0, 1207.0))]
+
+    def test_a_caption_hint_split_in_two_is_recognised_and_next_left_alone(self):
+        device = FakeDevice([self.SPLIT_COMPOSER])
+        flows = Flows(device, lambda **e: None)
+
+        async def gallery():
+            return (100.0, 200.0)
+        with patch.object(flows, "open_gallery", gallery):
+            run(flows._compose_from_gallery())
+        self.assertNotIn(("tap", (509.0, 93.0)), device.actions)
+        self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
+
+    def test_a_split_caption_hint_is_tapped_and_pasted_into(self):
+        written = [Line("New post", (288.0, 99.0)), Line("Next", (509.0, 93.0)), Line("hello", (60.0, 363.0))]
+        device = FakeDevice([self.SPLIT_COMPOSER, written])
+        flows = Flows(device, lambda **e: None)
+        run(flows.write_caption(PostItem("photo", "hello")))
+        self.assertEqual([a for a in device.actions if a[0] == "tap"][0], ("tap", (60.0, 363.0)))
+        self.assertIn(("paste", "hello"), device.actions)
+        self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
+
+    def test_rows_are_joined_left_to_right_only_within_their_row(self):
+        found = [Line("your mind?", (175.0, 364.0)), Line("Music", (86.0, 282.0)), Line("What's on", (60.0, 363.0)),
+                 Line("Location", (400.0, 282.0)), Line("Public", (86.0, 1207.0))]
+        self.assertEqual(sorted(line.text for line in screen.joined_rows(found, 10)),
+                         ["Music Location", "What's on your mind?"])
+
+    def test_a_composer_that_never_shows_its_caption_fails_without_tapping_next(self):
+        device = FakeDevice([lines(("New post", 90), ("Next", 1190))])
+        flows = Flows(device, lambda **e: None)
+
+        async def gallery():
+            return (100.0, 200.0)
+        with patch.object(flows, "open_gallery", gallery), self.assertRaisesRegex(StepFailed, "composer with media"):
+            run(flows._compose_from_gallery())
+        self.assertNotIn(("tap", (100.0, 1190.0)), device.actions)
+
+    def test_post_settings_before_the_caption_is_backed_out_of(self):
+        settings = lines(("← Post settings", 90), ("SHARE", 90), ("Post audience", 200))
+        composer = lines(("New post", 90), ("What's on your mind?", 300), ("Next", 1190))
+
+        class BackToComposer(FakeDevice):
+            async def key(self, code):
+                await super().key(code)
+                if code == flows_module.KEY_BACK:
+                    self.screens = [composer]
+
+        device = BackToComposer([settings])
+        flows = Flows(device, lambda **e: None)
+        run(flows._wait_for_caption_field())
+        self.assertEqual([a for a in device.actions if a[0] == "key"], [("key", flows_module.KEY_BACK)])
+        self.assertNotIn(("tap", (100.0, 90.0)), device.actions)  # SHARE
+
+    def test_post_settings_that_will_not_go_back_fails_without_sharing(self):
+        device = FakeDevice([lines(("Post settings", 90), ("SHARE", 90))])
+        flows = Flows(device, lambda **e: None)
+        with self.assertRaisesRegex(StepFailed, "composer with media"):
+            run(flows._wait_for_caption_field())
+        self.assertFalse(any(a[0] == "tap" for a in device.actions))
+        self.assertEqual(sum(a == ("key", flows_module.KEY_BACK) for a in device.actions), 1)
+
     def test_picker_with_next_is_still_tapped(self):
         device = FakeDevice([lines(("Gallery", 200), ("Next", 60)), lines(("Gallery", 200), ("Next", 60)),
                              lines(("What's on your mind?", 300))])

@@ -167,6 +167,18 @@ KEYBOARD_WAIT_S = 3.0  # for the keyboard after a tap on a text field, before ty
 # straight from the picker, with no editor (and so no Next) before it.
 REEL_CAPTION_PROMPTS = ["Describe your reel", "Add a description", "Add a caption"]
 CAPTION_PROMPTS = [FEED_PROMPT, PHOTO_PROMPT, *REEL_CAPTION_PROMPTS]  # an empty caption field
+# Screens past the post composer's caption, reached by its Next: backed out of before the caption is written.
+PAST_CAPTION_SCREENS = ("Post settings", "Post audience")
+SKIPPED_CAPTION_BACKS = 1  # Back presses from such a screen to the composer before the step fails
+# The Gallery picker, with its Next that leads to the composer (not past it).
+PICKER_MARKS = ("Gallery", "Select multiple")
+CAPTION_ROW_PX = 20  # 1080-wide px: pieces of a caption hint OCR split in two are this close up or down
+
+
+def _picker_shown(lines: list[Line]) -> bool:
+    return any(match(lines, mark, exact=True) for mark in PICKER_MARKS)
+
+
 # The comment box's placeholder: "Write a comment..." on posts, "Add a comment" in the reel player, and
 # "Comment as NAME" under the "Get the ball rolling" sheet of a post with no comments yet.
 COMMENT_BOX = ["Write a comment", "Add a comment", "Comment as"]
@@ -323,12 +335,13 @@ class Flows:
     async def wait_for(self, step: str, any_of: list[str], timeout: float = 20.0, exact: bool = False,
                        handle_interruptions: bool = True, evidence: bool = True,
                        discard_old: bool = False, whole: tuple[str, ...] = (),
-                       icons: tuple[str, ...] = ()) -> tuple[str, Point, list[Line]]:
+                       icons: tuple[str, ...] = (), rows: bool = False) -> tuple[str, Point, list[Line]]:
         """Until one of the texts (or else one of the `icons` templates, returned by name) shows; known
         pop-ups are closed meanwhile. A caller that recovers from a
         miss passes `evidence=False`, so only real failures leave a fail_ screenshot. `discard_old` is for a
         step before this job has made anything: a prompt about an earlier job's post is answered with discard.
-        The texts in `whole` must fill their line (see `match`)."""
+        The texts in `whole` must fill their line (see `match`). With `rows`, a text may also be split
+        across pieces of one row (see `screen.joined_rows`), as OCR splits a caption field's hint."""
         dev = self.device
         deadline = dev.now() + timeout
         lines: list[Line] = []
@@ -340,8 +353,9 @@ class Flows:
                 await dev.tap(old_post)
                 await dev.settle(timeout=2.0)
                 continue
+            seen = lines + self._joined_rows(lines) if rows else lines
             for wanted in any_of:
-                point = match(lines, wanted, exact, whole=wanted in whole)
+                point = match(seen, wanted, exact, whole=wanted in whole)
                 if point:
                     return wanted, point, lines
             for icon in icons:
@@ -355,6 +369,14 @@ class Flows:
         if evidence:
             dev.snapshot(f"fail_{step.replace(' ', '_')}_{int(time.time())}")
         raise StepFailed(f"{step}: none of {any_of} appeared; screen shows {texts(lines)}")
+
+    def _joined_rows(self, lines: list[Line]) -> list[Line]:
+        return screen.joined_rows(lines, self.device.pt(0, CAPTION_ROW_PX)[1])
+
+    def _caption_prompt(self, lines: list[Line]) -> Point | None:
+        """An empty caption field's hint, also when OCR split it in two on its row."""
+        seen = lines + self._joined_rows(lines)
+        return next((point for point in (match(seen, prompt) for prompt in CAPTION_PROMPTS) if point), None)
 
     def check_account(self, lines: list[Line]) -> None:
         if screen.logged_out(lines):
@@ -969,8 +991,29 @@ class Flows:
         if found == VIDEO_PROMPT:
             raise NotAReel("reel: Facebook opened a plain video post, not a reel; the video may not be 9:16")
         if found == "Next":
-            await dev.tap(nxt)
-        await self.wait_for("composer with media", CAPTION_PROMPTS, timeout=30)
+            if _picker_shown(lines):
+                await dev.tap(match(lines, "Next", whole=True) or nxt)
+            else:
+                # The composer's own Next leads past the caption to Post settings, so it is never tapped before
+                # the caption (profile_071, December 2026: OCR read the hint as "What's on" and "your mind?", so
+                # the composer was not recognised, Next was tapped, and the post reached Post settings).
+                self.log(event="wait", step="composer with media", reason="Next is the composer's, not the picker's")
+        await self._wait_for_caption_field()
+
+    async def _wait_for_caption_field(self) -> None:
+        """The composer's empty caption field. A screen past it (Post settings) is backed out of, never shared:
+        the caption has to go in first."""
+        dev = self.device
+        for attempt in range(1, SKIPPED_CAPTION_BACKS + 2):
+            last = attempt > SKIPPED_CAPTION_BACKS
+            found, _, _ = await self.wait_for("composer with media",
+                                              CAPTION_PROMPTS + ([] if last else [*PAST_CAPTION_SCREENS]),
+                                              timeout=30, rows=True)
+            if found in CAPTION_PROMPTS:
+                return
+            self.log(event="leftover", screen=found, action="back to the caption", attempt=attempt)
+            await dev.key(KEY_BACK)
+            await dev.settle(timeout=2.0)
 
     async def _compose_from_create_reel(self) -> None:
         """From the feed: the profile's Create reel button, the newest video in its picker, then Next."""
@@ -1331,7 +1374,7 @@ class Flows:
         """Paste never drops text, so the caption is not read back (OCR misreads it); the field only has to
         have left its empty prompt. A prompt still showing is given a moment, as the paste may still be drawing."""
         dev = self.device
-        _, field_point, _ = await self.wait_for("caption field", CAPTION_PROMPTS, timeout=15)
+        _, field_point, _ = await self.wait_for("caption field", CAPTION_PROMPTS, timeout=15, rows=True)
         if not item.caption:
             # A post with no caption: the composer is open and its field is left empty.
             self.log(event="caption", action="none, the post has no caption")
@@ -1345,17 +1388,17 @@ class Flows:
             await dev.key(KEY_ESCAPE)
             lines = await dev.read()
             for _ in range(3):
-                if not item.caption or not any(match(lines, prompt) for prompt in CAPTION_PROMPTS):
+                if not item.caption or not self._caption_prompt(lines):
                     break
                 await dev.settle(timeout=1.0)
                 lines = await dev.read()
             # Only a field still showing its empty prompt is pasted into again, so the caption cannot double.
-            prompt = next((p for p in (match(lines, prompt) for prompt in CAPTION_PROMPTS) if p), None)
+            prompt = self._caption_prompt(lines)
             if not item.caption or not prompt or attempt == CAPTION_TRIES:
                 break
             self.log(event="retry", step="caption", attempt=attempt + 1, reason="the field stayed empty")
             field_point = prompt
-        if item.caption and any(match(lines, prompt) for prompt in CAPTION_PROMPTS):
+        if item.caption and self._caption_prompt(lines):
             dev.snapshot(f"fail_caption_{int(time.time())}")
             raise StepFailed(f"caption: the field is still empty after paste; screen shows {texts(lines, 10)}")
         done = match(lines, "Done", exact=True)

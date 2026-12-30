@@ -50,6 +50,24 @@ def match(lines: list[Line], wanted: str, exact: bool = False, whole: bool = Fal
     return None
 
 
+def joined_rows(lines: list[Line], tolerance: float) -> list[Line]:
+    """Each row of two or more pieces (centres within `tolerance` up or down) as one line, read left to right,
+    at its leftmost piece. OCR can split a light grey hint in two at a word gap (profile_071, December 2026:
+    the New post composer's "What's on your mind?" read as "What's on" and "your mind?")."""
+    rows: list[list[Line]] = []
+    for line in sorted(lines, key=lambda line: line.point[1]):
+        if rows and abs(line.point[1] - rows[-1][0].point[1]) <= tolerance:
+            rows[-1].append(line)
+        else:
+            rows.append([line])
+    joined = []
+    for row in rows:
+        if len(row) > 1:
+            row.sort(key=lambda line: line.point[0])
+            joined.append(Line(" ".join(line.text for line in row), row[0].point))
+    return joined
+
+
 # Facebook's top bar: the "facebook" logo, or in its video-first layout (December 2026) "Feed" with the ☰ before
 # it, which OCR may read into the same line ("≡ Feed"). The title only counts among the screen's top lines
 # (the status bar's come first), so a post's text that says "Feed" is never taken for it.
