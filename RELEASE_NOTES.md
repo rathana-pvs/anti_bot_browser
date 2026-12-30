@@ -1,3 +1,28 @@
+# Version 4.5.3
+
+- **Fewer Setup and repair runs after an update.** An update that only changes
+  the app's code now starts straight away. Setup and repair is asked for only
+  when the setup itself changed (system packages, the Python environment, OCR
+  models or the browser image).
+- **A frozen reel "Processing" dialog is recovered.** When Facebook's
+  Processing dialog after the reel editor never closes, Facebook is restarted
+  and the reel is made once more. Nothing was posted before it, so this cannot
+  post twice.
+- **"I fixed it on the phone".** A phone account flagged by a Facebook check
+  can be cleared once the check is done on the phone, and a held phone account
+  can be released, without a visit. A later block flags it again.
+- **A post that may have been sent is never retried as unsent.** A task that
+  reached any publishing step ends as uncertain instead of failed before
+  publish.
+- **Comment Retry looks for the post since it was published,** not a post of
+  any age.
+
+Includes everything in 4.5.2.
+
+**Linux only.** After installing, run **Settings → Setup and repair → Install /
+update runtime** if prompted. This is the last update that asks for it every
+time; later code-only updates skip it.
+
 # Version 4.5.2
 
 - **Batches of 100+ videos are easier to set up.** One caption and first
