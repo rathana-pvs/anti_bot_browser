@@ -143,14 +143,25 @@ async def run_post(device, item: PostItem, media_path: str, log: Callable[..., N
     return result
 
 
-async def run_comment(device, item: PostItem, log: Callable[..., None], *, published_ago: float | None = None) -> dict:
+# A retried comment's post may be dated by the publish tap or by when its upload finished: any post since
+# the tap, plus this slack. An older post's time label is older than that, so it ends the look.
+RETRY_AGE_SLACK_MINUTES = 15
+
+
+async def run_comment(device, item: PostItem, log: Callable[..., None], *, published_ago: float | None = None,
+                      posted_ago: float | None = None) -> dict:
     """The first comment of an already published post: a follow-up job. `published_ago` is the time
     since the publish was confirmed: the looks keep their timing, and looks already missed become one
-    look now. Without it, the post is looked for at any age."""
+    look now. `posted_ago` (a person's Retry, which may come hours later) is the time since the publish
+    tap: a few looks now for a post no older than that. With neither, the post is looked for at any age,
+    which takes the newest post that shows a time label."""
     flows = Flows(device, log)
     result: dict = {"status": "published", "kind": item.kind, "stage": "comment"}
     try:
-        if published_ago is None:
+        if posted_ago is not None:
+            allowed = posted_ago / 60 + RETRY_AGE_SLACK_MINUTES
+            result.update(await _comment(flows, item, device.now(), waits=(0, 25, 25), max_age_minutes=allowed))
+        elif published_ago is None:
             result.update(await _comment(flows, item, device.now(), waits=(0, 25, 25), max_age_minutes=10 ** 6))
         else:
             result.update(await _comment(flows, item, device.now() - published_ago,

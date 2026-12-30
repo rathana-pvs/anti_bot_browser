@@ -282,7 +282,7 @@ def test_runner_dying_after_the_send_tap_is_unverified(world, monkeypatch):
     assert execution(world)["first_comment_status"] == "submitted_unverified"
 
 
-def test_not_found_comment_can_be_retried_at_any_age(world, monkeypatch):
+def test_not_found_comment_retry_looks_for_a_post_since_the_publish_tap(world, monkeypatch):
     _published(world)
     execution(world)["first_comment_status"] = "failed_input_not_found"
     android_jobs.request_comment_retry("e1")
@@ -293,7 +293,10 @@ def test_not_found_comment_can_be_retried_at_any_age(world, monkeypatch):
         android_jobs.dispatch_comments(set())
         await asyncio.sleep(0.05)
     asyncio.run(go())
-    assert "--published-ago" not in world["runs"][0]
+    args = world["runs"][0]
+    assert "--published-ago" not in args  # the Retry looks now, without the first comment's timing
+    tapped = datetime.fromisoformat(execution(world)["publish_tapped_at"]).timestamp()
+    assert abs(float(args[args.index("--posted-ago") + 1]) - (time.time() - tapped)) <= 5
 
 
 def warming_claim(state, options=None):

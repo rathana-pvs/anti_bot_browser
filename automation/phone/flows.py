@@ -1824,7 +1824,9 @@ class Flows:
             anchor = fresh[0] if fresh else None
             icon, label_hidden = None, False
             if anchor:
-                icon = dev.find_icon("comment", below=anchor[1])
+                # Another recent post below it on screen bounds the search: its button is not this one's.
+                after = [point[1] for point in fresh[1:] if point[1] > anchor[1]]
+                icon = dev.find_icon("comment", below=anchor[1], above=min(after) if after else None)
                 # A tall reel keeps its comment row below the screen, and the swipe that brings the row up
                 # can hide the time label under the sticky tab bar (Perra Chell, Pixel 6, December 2026).
                 fresh_above = icon is None

@@ -6,7 +6,7 @@ the account and phone locks and has checked the account's network before startin
 
   phone_runner.py --serial S --user 11 --task photo|reel --media FILE [--caption TEXT] [--comment TEXT]
   phone_runner.py --serial S --user 11 --task comment --kind photo|reel [--caption TEXT] --comment TEXT
-                  [--published-ago SECONDS]
+                  [--published-ago SECONDS | --posted-ago SECONDS]
   phone_runner.py --serial S --user 11 --task recheck --kind reel [--caption TEXT] --published-ago SECONDS
                   [--media-uri URI]   (an unconfirmed reel: Facebook restarted, looked for; nothing sent)
   phone_runner.py --serial S --user 11 --task get_ready     (setup: Facebook's first screens, no post)
@@ -81,7 +81,8 @@ async def main(args) -> dict:
                                      media_uri=args.media_uri)
         if args.task == "comment":
             item = PostItem(args.kind, args.caption, args.comment)
-            return await run_comment(device, item, emit, published_ago=args.published_ago)
+            return await run_comment(device, item, emit, published_ago=args.published_ago,
+                                     posted_ago=args.posted_ago)
         item = PostItem(args.task, args.caption, args.comment or "")
         return await run_post(device, item, args.media, emit, comment_now=not args.comment_later)
     finally:
@@ -98,6 +99,8 @@ if __name__ == "__main__":
     parser.add_argument("--caption", default="")
     parser.add_argument("--comment", default="")
     parser.add_argument("--published-ago", type=float, help="comment and recheck tasks: seconds since the publish tap")
+    parser.add_argument("--posted-ago", type=float,
+                        help="comment task, a retry: seconds since the publish tap; looks now for a post no older")
     parser.add_argument("--media-uri", help="recheck task: the reel's video left on the phone, removed once it is found")
     parser.add_argument("--comment-later", action="store_true", help="leave the first comment pending")
     parser.add_argument("--profile", default="", help="warming task: the account, to notice a request to stop")

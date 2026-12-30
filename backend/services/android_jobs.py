@@ -780,6 +780,12 @@ async def run_comment(execution_id: str, runtime: dict, post: dict) -> None:
             confirmed = execution.get("published_at") or execution.get("publish_tapped_at")
             if confirmed and not execution.get("phone_comment_any_age"):
                 args += ["--published-ago", str(max(0, int(time.time() - datetime.fromisoformat(confirmed).timestamp())))]
+            elif execution.get("phone_comment_any_age"):
+                # A Retry, maybe hours later: any post since the publish tap. At any age the newest post with
+                # a time label in view would do, and a tall reel's label hides under the profile's tab bar.
+                tapped = execution.get("publish_tapped_at") or confirmed
+                if tapped:
+                    args += ["--posted-ago", str(max(0, int(time.time() - datetime.fromisoformat(tapped).timestamp())))]
             result = await _run_runner(args, record, lambda e: sent.append(True) if e.get("event") == "about_to_comment" else None,
                                        (serial, holder))
     except Exception as error:

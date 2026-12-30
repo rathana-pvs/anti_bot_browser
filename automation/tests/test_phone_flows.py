@@ -1898,6 +1898,27 @@ class FindPostTests(unittest.TestCase):
         self.assertFalse(any(a[0] == "tap" for a in device.actions))
         self.assertEqual(events[-1]["event"], "stop")
 
+    def test_a_recent_post_below_ours_bounds_the_comment_button_search(self):
+        # Two posts within the allowed age on one screen: the button under the lower one is not ours.
+        device = FakeDevice([lines(("Cedyn Martn", 400), ("13h", 430), ("Cedyn Martn", 770), ("20h", 800))])
+        device.icons["comment"] = (93.0, 900.0)
+        flows = Flows(device, lambda **e: None)
+        with patch.object(device, "find_icon", wraps=device.find_icon) as find:
+            run(flows.scan_profile(PostItem("reel", "x"), 10 ** 6, 1))
+        self.assertEqual(find.call_args_list[0].kwargs, {"below": 430, "above": 800})
+
+    def test_a_retried_comment_skips_the_older_post_under_a_hidden_label(self):
+        # Cedyn Martn, December 2026: the Retry hours after the publish. Our 13-hour-old reel's label goes under
+        # the tab bar; the day-old post below is older than the publish tap, so the button above it is ours.
+        seen = lines(("All", 98), ("Cedyn Martn", 400), ("13h", 430))
+        row_up = lines(("All", 98), ("See insights", 1000), ("Comment", 1092), ("Cedyn Martn", 1158), ("1d", 1180))
+        device = FakeDevice([seen, row_up, lines(("Write a comment...", 1100))])
+        device.icons["comment"] = self.icons_in_turn(None, (93.0, 1092.0))
+        events = []
+        flows = Flows(device, lambda **e: events.append(e))
+        self.assertTrue(run(flows.scan_profile(PostItem("reel", "x"), 13 * 60 + 25, 1)))
+        self.assertIn(("tap", (93.0, 1092.0)), device.actions)
+
     def test_a_confirm_look_counts_a_reel_whose_label_went_under_the_tab_bar(self):
         device = FakeDevice([lines(("Perra Chell", 400), ("Just now", 430)), lines(("19h", 1180))])
         device.icons["comment"] = self.icons_in_turn(None, (93.0, 1100.0))
@@ -2737,6 +2758,20 @@ class JobTests(unittest.TestCase):
         self.assertGreaterEqual(device.now(), 9)
         self.assertEqual([a[0] for a in device.actions], ["swipe", "key"])
         self.assertEqual(device.actions[-1], ("key", phone_device.KEY_HOME))
+
+    def test_a_retried_comment_looks_for_a_post_no_older_than_the_publish_tap(self):
+        device = FakeDevice([lines(("facebook", 100), ("What's on your mind?", 200))])
+        seen = {}
+
+        async def commented(flows, item, published_at, waits=None, max_age_minutes=None):
+            seen.update(waits=waits, max_age=max_age_minutes)
+            return 1
+
+        with patch.object(Flows, "find_and_comment", commented), patch.object(job.random, "uniform", return_value=4.0):
+            result = run(job.run_comment(device, PostItem("reel", "Clip", "First!"), lambda **e: None,
+                                         posted_ago=13 * 3600))
+        self.assertEqual(result["comment"], "posted")
+        self.assertEqual(seen, {"waits": (0, 25, 25), "max_age": 13 * 60 + job.RETRY_AGE_SLACK_MINUTES})
 
     def test_optional_browsing_failure_keeps_publication_confirmed(self):
         async def dropped(*args):
