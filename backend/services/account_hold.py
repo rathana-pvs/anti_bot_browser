@@ -32,8 +32,9 @@ TRAVEL_ABROAD = 20          # another country
 TRAVEL_UNKNOWN = 8
 # Keys only the server writes; the account settings form never changes them. `facebook_uid` is the
 # Facebook identity the account is (Phone Manager); once set it never changes. `page_id` is the
-# Page the account works as (Page Manager).
-SERVER_KEYS = ("on_hold", "proxy_restart", "facebook_uid", "page_id")
+# Page the account works as (Page Manager). `attention_cleared_at` is when the person said they fixed a
+# Facebook check on the phone.
+SERVER_KEYS = ("on_hold", "proxy_restart", "facebook_uid", "page_id", "attention_cleared_at")
 NETWORK_KEYS = ("mode", "proxy_id", "proxy_host", "proxy_port", "proxy_user")
 WAITING_STATUSES = ("pending", "ready")
 

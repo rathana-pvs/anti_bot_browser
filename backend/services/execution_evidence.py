@@ -54,7 +54,14 @@ def resolve_execution_evidence(profiles: Path, execution: dict, post_type: str) 
         return directory if directory != root and directory.is_relative_to(root) and directory.is_dir() else None
     if not root.is_dir():
         return None
-    lease = execution.get('scheduler_lease') or execution.get('last_scheduler_lease') or {}
+    # A phone job writes into a folder named after its execution, but saves that path only when it
+    # finishes; a run interrupted by a restart still finds its screenshots here.
+    execution_id = str(execution.get('execution_id') or '')
+    if execution_id and execution_id not in {'.', '..'} and Path(execution_id).name == execution_id:
+        own = root / execution_id
+        if own.is_dir() and not own.is_symlink():
+            return own
+    lease =execution.get('scheduler_lease') or execution.get('last_scheduler_lease') or {}
     task_name = {'reel': 'FacebookReelTask', 'photo': 'FacebookPostTask',
                  'post': 'FacebookPostTask', 'warming': 'FacebookWarmingTask'}.get(post_type)
     if not task_name:

@@ -57,8 +57,13 @@ REEL_COMMENT_WAITS = (30, 60, 120, 120)
 # A "New reel" composer can spin for a while before its caption field draws (a long or large video).
 REEL_COMPOSER_LOAD_S = 60
 # How long Facebook's "Processing" dialog after the reel editor's Next may stay up. Slow phones took over two
-# minutes (profile_402, December 2026); Next is never tapped again meanwhile.
-REEL_PROCESSING_S = 240
+# minutes (profile_402, December 2026); Next is never tapped again meanwhile. Past this the dialog is frozen:
+# it stayed up for the whole 240 s on three phones (late December 2026), Back could not close it, and the
+# same reel went from Next to published in 50 s on the retry. Facebook is then restarted.
+REEL_PROCESSING_S = 180
+# Times a reel is made again after Facebook was restarted over a frozen Processing dialog. Nothing was posted
+# before it (the caption and Share come after), so making it again cannot post twice.
+REEL_PROCESSING_RETRIES = 1
 
 
 def _reel_composer_shown(lines: list[Line]) -> bool:
@@ -246,6 +251,11 @@ def blocked_fields(blocked: AccountBlocked) -> dict:
     """What a result says about a stopped account."""
     kind = getattr(blocked, "kind", None)
     return {"account_blocked": True, **({"account_block": kind} if kind else {})}
+
+
+class ProcessingStuck(StepFailed):
+    """Facebook's "Processing" dialog after the reel editor's Next never closed, and Facebook was restarted
+    over it. Nothing was posted: the reel may be made again from the feed."""
 
 
 class UploadRetried(Exception):
@@ -692,8 +702,8 @@ class Flows:
     async def discard_until_feed(self) -> None:
         """Back to the feed without publishing anything: a draft left by an earlier job is discarded."""
         dev = self.device
-        home_taps = reveals = launches = 0
-        feedless_frame = False
+        home_taps = reveals = launches = editor_backs = 0
+        feedless_frame = restarted = False
         for _ in range(8):
             try:
                 found, _, lines = await self.wait_for("open facebook", [
@@ -731,6 +741,22 @@ class Flows:
                                          "Log this account in again on the phone.", kind=LOGGED_OUT)
                 # The screen's own words, not the list of what was looked for: the list hid a logged-out
                 # screen for days (December 2026).
+                # A frozen "Processing" dialog over the reel editor takes no Back (December 2026: eight Backs left
+                # the editor up and the next job found the phone there). Nothing was posted from it.
+                editor = screen.reel_editor_shown(lines)
+                if not restarted and (_reel_processing(lines) or (editor and editor_backs >= 2)):
+                    restarted = True
+                    self.log(event="unknown screen", action="restart facebook",
+                             reason="processing dialog" if _reel_processing(lines) else "reel editor stays after Back",
+                             screen=shown[:400])
+                    try:
+                        await asyncio.to_thread(dev.restart_facebook)
+                    except PhoneError as refused:
+                        self.log(event="unknown screen", action="restart failed", reason=str(refused)[:200])
+                    else:
+                        await dev.settle(quiet=1.0, timeout=LAUNCH_WAIT_S)
+                        continue
+                editor_backs += editor
                 self.log(event="unknown screen", action="back", screen=shown[:400])
                 await dev.key(KEY_BACK)
                 continue
@@ -1133,8 +1159,19 @@ class Flows:
                 break
         else:
             dev.snapshot(f"fail_reel_processing_{int(time.time())}")
-            raise StepFailed(f"reel editor: Facebook was still processing the video after {REEL_PROCESSING_S} s; "
-                             "nothing was posted")
+            stuck = f"reel editor: Facebook was still processing the video after {REEL_PROCESSING_S} s; nothing was posted"
+            # Back does not close a frozen dialog: only a restart leaves it. The unfinished reel Facebook may
+            # offer back afterwards is discarded by the picker.
+            self.log(event="reel editor", state="processing stuck", action="restart facebook", seconds=REEL_PROCESSING_S)
+            try:
+                activity = await asyncio.to_thread(dev.restart_facebook)
+            except PhoneError as refused:
+                self.log(event="reel editor", state="processing stuck", action="restart failed",
+                         reason=str(refused)[:200])
+                raise StepFailed(stuck) from refused
+            self.log(event="reel editor", state="restarted", activity=activity)
+            await dev.settle(quiet=1.0, timeout=LAUNCH_WAIT_S)
+            raise ProcessingStuck(stuck)
         await self.wait_for("composer with media", REEL_CAPTION_PROMPTS, timeout=REEL_COMPOSER_LOAD_S)
 
     async def _wait_loading_composer(self) -> list[Line]:

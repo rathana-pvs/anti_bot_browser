@@ -38,6 +38,18 @@ from modules import build_publishing_pipeline
 BRAINS_ROOT = automation_dir() / "brains"
 
 
+# Mirrors backend PUBLICATION_STAGES: once any of these is reached, Post may have been sent.
+_PUBLICATION_STAGES = {"publish_authorized", "publish_clicked", "verifying",
+                       "pending_profile_verification", "published", "commenting"}
+
+
+def _post_may_be_sent(task) -> bool:
+    stages = {getattr(task, "current_stage", "")}
+    stages.update(e.get("stage") for e in getattr(task, "stage_history", []) or [] if isinstance(e, dict))
+    attempted = getattr(task, "publish_attempted", None)
+    return bool(stages & _PUBLICATION_STAGES) or bool(callable(attempted) and attempted())
+
+
 def main():
     parser = argparse.ArgumentParser(description="Isolated Browser Automation Runner")
     parser.add_argument("--profile", required=True, help="Profile ID (e.g. profile_001)")
@@ -169,7 +181,7 @@ def main():
         stage_history = getattr(task, "stage_history", [])
 
         if task_status == "running":
-            task_status = "completed" if success else ("uncertain" if current_stage in ("publish_clicked", "verifying") else "failed_before_publish")
+            task_status = "completed" if success else ("uncertain" if _post_may_be_sent(task) else "failed_before_publish")
 
         result["status"] = task_status
         result["current_stage"] = current_stage
@@ -226,7 +238,7 @@ def main():
         result["stage_history"] = getattr(task, "stage_history", []) if "task" in locals() else []
         telemetry = getattr(task, "telemetry", None) if "task" in locals() else None
         # Invariant: If process failed after publish_clicked, status MUST be uncertain, never failed!
-        if task_stage in ("publish_clicked", "verifying"):
+        if "task" in locals() and _post_may_be_sent(task):
             result["status"] = "uncertain"
             result["error"] = f"Fatal error after publish click: {e}"
             if telemetry is not None:

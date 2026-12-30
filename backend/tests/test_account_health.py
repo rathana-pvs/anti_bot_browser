@@ -301,3 +301,34 @@ def test_skip_repair_does_not_release_unverified_or_active_attempts(overrides):
     before = dict(execution)
     assert not repair_identity_verification_skip(execution)
     assert execution == before
+
+
+@pytest.mark.parametrize("blocked", [
+    dict(entry(5, status="needs_review"), attention_reason="identity_verification_required"),
+    entry(5, status="skipped_auth_required"),
+])
+def test_i_fixed_it_on_the_phone_clears_a_check_until_the_next_block(blocked):
+    fixed = (NOW - timedelta(hours=2)).isoformat()
+    assert compute(config(), posts(12) + [blocked], NOW)["stage"] == "attention"
+    assert compute(config(attention_cleared_at=fixed), posts(12) + [blocked], NOW)["stage"] != "attention"
+    again = dict(blocked, at=(NOW - timedelta(hours=1)).isoformat())
+    assert compute(config(attention_cleared_at=fixed), posts(12) + [blocked, again], NOW)["stage"] == "attention"
+    held = config(attention_cleared_at=fixed, on_hold={"since": fixed, "note": "identity"})
+    assert compute(held, posts(12) + [blocked], NOW)["stage"] == "on_hold"
+
+
+def test_i_fixed_it_on_the_phone_is_for_phone_accounts(monkeypatch, tmp_path):
+    saved = {}
+    pc = config()
+    phone = dict(config(), runtime={"kind": "android_user"})
+    monkeypatch.setattr(profiles, "_profile_dir", lambda profile_id: tmp_path / profile_id)
+    monkeypatch.setattr(profiles.account_store, "exists", lambda path: True)
+    monkeypatch.setattr(profiles, "migrate_profile", lambda data, path: (data, False))
+    monkeypatch.setattr(profiles.account_store, "write", lambda path, data: saved.update(data=data))
+    monkeypatch.setattr(profiles.account_store, "read", lambda path: json.loads(json.dumps(pc)))
+    with pytest.raises(HTTPException) as refused:
+        profiles.clear_phone_attention("profile_001")
+    assert refused.value.status_code == 400 and not saved
+    monkeypatch.setattr(profiles.account_store, "read", lambda path: json.loads(json.dumps(phone)))
+    profiles.clear_phone_attention("profile_001")
+    assert saved["data"]["account"]["attention_cleared_at"]

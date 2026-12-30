@@ -271,14 +271,20 @@ def compute(config: dict, entries: list[dict], now: datetime | None = None) -> d
     checks = [entry for entry in entries if entry["status"] == "completed"
               and str(entry.get("execution_id", "")).startswith(CHECK_EXECUTION_PREFIX)]
     cleared_at = max(posts[-1]["at"] if posts else "", checks[-1]["at"] if checks else "")
-    if restriction and restriction["at"] > cleared_at:
+    # "I fixed it on the phone": the person says Facebook's check is done. A later block flags it again.
+    marked = _parse((config.get("account") or {}).get("attention_cleared_at"))
+
+    def cleared(entry: dict) -> bool:
+        return bool(marked and marked >= _parse(entry["at"]))
+
+    if restriction and restriction["at"] > cleared_at and not cleared(restriction):
         reason = (ACCOUNT_BLOCK_ERRORS['account_locked'] if restriction['attention_reason'] == 'account_locked'
                   else "Facebook requires identity verification before this Page can publish. Complete the verification requested by Facebook.")
         return attention(reason, restriction)
 
     last_success = successes[-1]["at"] if successes else ""
     checkpoint = next((entry for entry in reversed(entries) if entry["status"] == "skipped_auth_required"), None)
-    if checkpoint and checkpoint["at"] > last_success:
+    if checkpoint and checkpoint["at"] > last_success and not cleared(checkpoint):
         reason = (ACCOUNT_BLOCK_ERRORS['account_locked'] if checkpoint.get('error') == ACCOUNT_BLOCK_ERRORS['account_locked']
                   else "Facebook asked to log in or verify this account.")
         return attention(reason, checkpoint)

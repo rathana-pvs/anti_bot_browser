@@ -22,8 +22,8 @@ from backend.services.adb_client import AdbError
 
 from phone.device import KEY_HOME, PhoneError, media_mime
 from phone.media_fix import is_fragmented_mp4, remux_to_plain_mp4
-from phone.flows import (comment_looks, AccountBlocked, CommentUncertain, Flows, PostItem, PublishUncertain, StepFailed,
-                         blocked_fields)
+from phone.flows import (comment_looks, AccountBlocked, CommentUncertain, Flows, PostItem, ProcessingStuck,
+                         PublishUncertain, REEL_PROCESSING_RETRIES, StepFailed, blocked_fields)
 
 
 EXTENSION = {"image/jpeg": ".jpg", "image/png": ".png", "video/mp4": ".mp4"}
@@ -98,7 +98,21 @@ async def run_post(device, item: PostItem, media_path: str, log: Callable[..., N
         result["stage"] = "identity"
         await _require_page(flows)
         result["stage"] = "compose"
-        await flows.start_post(item)
+        for retry in range(REEL_PROCESSING_RETRIES + 1):
+            try:
+                await flows.start_post(item)
+                break
+            except ProcessingStuck as stuck:
+                if retry == REEL_PROCESSING_RETRIES:
+                    raise
+                # Facebook was restarted before anything was posted: the reel is made again, and the Page
+                # checked again first, as a restart could leave Facebook on another identity.
+                result["processing_restarts"] = retry + 1
+                log(event="retry", step="compose", attempt=retry + 2, reason=str(stuck)[:200])
+                result["stage"] = "identity"
+                await flows.discard_until_feed()
+                await _require_page(flows)
+                result["stage"] = "compose"
         result["stage"] = "publish"
         tapped = await flows.publish(before_publish)
         result["stage"] = "confirm"

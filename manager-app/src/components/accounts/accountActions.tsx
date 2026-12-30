@@ -1,7 +1,7 @@
 import { AlertTriangle, Copy, Download, Eye, Eraser, Shuffle, FolderInput, FolderMinus, FolderPlus, Hand, ImagePlus, Mail, Pause, PencilLine, Play, Square, Trash2, ExternalLink, Wand2 } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import type { ActionMenuItem } from '../ui/ActionMenu';
-import { isAndroid, type AccountTab } from './accountModel';
+import { isAndroid, phoneHoldReleasable, type AccountTab } from './accountModel';
 import type { PhoneDrop } from './PhoneFilesDialog';
 
 export type ProfileAction = 'start' | 'stop' | 'pause' | 'unpause';
@@ -85,6 +85,9 @@ export function accountMenu(profile: Profile, handlers: AccountHandlers, { inclu
         hint: profile.account?.facebook_uid ? 'Flag this Facebook account for a later look, with an optional note; also shown in the Library. Asks to clear an existing mark.'
           : 'Its Facebook ID isn’t known yet.',
         onSelect: () => handlers.markAttention(profile) },
+      ...(phoneHoldReleasable(profile) ? [{ label: 'Release hold', icon: <Play className={icon} />,
+        hint: 'Do this once Facebook’s check is done on the phone: queued phone jobs and Create Page run on it again.',
+        onSelect: () => handlers.toggleHold(profile) }] : []),
       { label: 'Copy account ID', icon: <Copy className={icon} />, onSelect: () => handlers.copyId(profile) },
       { label: 'Clean phone user…', icon: <Eraser className={icon} />, danger: true, divider: true,
         hint: 'Clears Facebook, the companion app and the gallery in this Android user, then deletes the account. The user stays, empty.',

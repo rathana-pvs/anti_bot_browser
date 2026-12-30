@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
 import { ChevronDown, ChevronRight, ExternalLink, FileUp, Flag, FolderOpen, FolderPlus, ListChecks, Loader2, Monitor, Plus, Rows3, Search, Smartphone, Users, X } from 'lucide-react';
 import { Profile } from '../../types/profile';
@@ -126,11 +126,14 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
   // Account health is independent of job failures and the table's activity period.
   const stages = useMemo(() => new Map(profiles.map(p => [p.id, stageView(p, health[p.id])])),
     [profiles, health]);
+  // A held account whose Facebook checkpoint shows it as Attention is listed under On hold too.
+  const inStage = useCallback((p: Profile, stage: string) => stages.get(p.id)?.stage === stage
+    || (stage === 'on_hold' && !!(p.account?.on_hold || health[p.id]?.held_since)), [stages, health]);
   const systemFolders: SystemFolder[] = STAGE_ORDER.map(stage => {
     const meta = STAGE_META[stage];
     const Icon = meta.icon;
     return { key: stageFolder(stage), label: meta.label, icon: <Icon className={`h-3.5 w-3.5 ${meta.tone}`} />, tone: meta.tone, hint: meta.suggestion,
-      count: profiles.filter(p => stages.get(p.id)?.stage === stage).length };
+      count: profiles.filter(p => inStage(p, stage)).length };
   });
   // Older links to the Needs attention view open its system folder.
   const activeFolder = folder === ATTENTION ? stageFolder('attention') : folder;
@@ -180,7 +183,7 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
     const onProxy = filterProxy ? new Set(proxyHolders(filterProxy)) : null;
     const filtered = profiles.filter(p => {
       if (onProxy && !onProxy.has(p.id)) return false;
-      if (stageFilter && stages.get(p.id)?.stage !== stageFilter) return false;
+      if (stageFilter && !inStage(p, stageFilter)) return false;
       if (folder === NO_FOLDER && p.group) return false;
       if (!stageFilter && !deviceFilter && ![ALL_FOLDERS, NO_FOLDER].includes(folder) && (p.group || '') !== folder) return false;
       if (status === 'running' && p.status !== 'running') return false;
@@ -193,7 +196,7 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
     // A clicked column sorts the whole list; otherwise group accounts by folder, then name.
     if (sort) return sortRows(filtered, sort, (p, key) => accountSortValue(p, key, { devices, proxies, activity, pages: pageNames }));
     return filtered.sort((a, b) => Number(!a.group) - Number(!b.group) || (a.group || '').localeCompare(b.group || '') || a.name.localeCompare(b.name));
-  }, [profiles, devices, proxies, status, deviceFilter, folder, search, stages, stageFilter, sort, activity, filterProxy, pageNames, pageFilter]);
+  }, [profiles, devices, proxies, status, deviceFilter, folder, search, stages, inStage, stageFilter, sort, activity, filterProxy, pageNames, pageFilter]);
 
   // Grouped, each device's accounts keep the list's order under that device's header.
   const sections = useMemo(() => {

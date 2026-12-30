@@ -34,6 +34,7 @@ from backend.services.docker_service import (
     get_scheduler_config,
     CONTAINER_START_SPACING_MS,
 )
+from backend.services.publication_evidence import PUBLICATION_STAGES
 from backend.services.queue_scheduler import (
     is_lease_active,
     scheduler_snapshot,
@@ -1298,6 +1299,8 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     proc = await _launch_runner(profile_id, args, worker_env)
     task_record["process"] = proc
 
+    stages_seen: set[str] = set()
+
     async def read_out():
         async for line_b in _iter_process_lines(proc.stdout):
             line = line_b.decode("utf-8", errors="replace").strip()
@@ -1321,6 +1324,7 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
             stage_match = re.match(r"^\[(.*?)\]\s*\[(.*?)\]\s*\[STAGE\]\s*Execution stage:\s*([a-z_]+)\s*$", line, re.IGNORECASE)
             if stage_match:
                 task_record["current_stage"] = stage_match.group(3)
+                stages_seen.add(stage_match.group(3))
                 # Awaited before the next line, so stages (publish_clicked above all) are saved in order.
                 await asyncio.to_thread(persist_queue_execution_stage, execution_id, stage_match.group(3),
                                         stage_match.group(1), lease_id)
@@ -1342,7 +1346,10 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
     res = task_record.get("result") or {}
     reported_status = res.get("status")
     stage = res.get("current_stage") or task_record.get("current_stage")
-    reached_publish = stage in ("publish_clicked", "verifying")
+    # A runner stopped after Post (even after it saw the Reel published) must never look retryable.
+    stages_seen.add(stage)
+    stages_seen.update(item.get("stage") for item in res.get("stage_history") or [] if isinstance(item, dict))
+    reached_publish = bool(stages_seen & PUBLICATION_STAGES)
 
     if reported_status and reported_status.startswith("skipped_"):
         final_status = reported_status

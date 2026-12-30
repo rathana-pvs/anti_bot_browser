@@ -169,3 +169,44 @@ def test_page_info_retry_completes_without_starting_a_container_when_all_fields_
     assert execution["logs"] == [message]
     page_info.record_result.assert_called_once_with("profile-test", "exec-test", "completed", None, None)
     svc.ensure_profile_container_ready.assert_not_awaited()
+
+
+@pytest.mark.parametrize("last_stage,expected", [
+    ("published", "uncertain"),        # killed during the post-publish linger
+    ("publish_authorized", "uncertain"),
+    ("composing", "failed_before_publish"),
+])
+def test_a_runner_killed_after_post_is_never_retryable(monkeypatch, last_stage, expected):
+    lease = {"lease_id": "lease-test", "kind": "publisher"}
+    execution = {"execution_id": "exec-test", "profile_id": "profile-test", "status": "running", "scheduler_lease": lease}
+    post = {"type": "reel", "executions": [execution]}
+    queue = {"daily_batches": [{"posts": [post]}]}
+    monkeypatch.setattr(svc, "claim_queue_execution", Mock(return_value={
+        "targetExec": execution, "targetPost": post, "leaseId": "lease-test", "lease": lease}))
+    for module in (svc, queue_service):
+        patch_queue_loads(monkeypatch, module, lambda: queue)
+        monkeypatch.setattr(module, "save_posting_queue", Mock(return_value=True))
+    monkeypatch.setattr(svc, "persist_queue_execution_stage", Mock())
+    monkeypatch.setattr(svc, "active_automation_tasks", {})
+    monkeypatch.setattr(svc, "resolve_brain_pin", lambda *_: None)
+    monkeypatch.setattr(svc, "automation_worker_env", lambda: {})
+    monkeypatch.setattr(svc, "_delayed_dispatch", AsyncMock())
+    monkeypatch.setattr(svc, "stop_profile_container_after_report", AsyncMock(return_value={"stopped": True}))
+    monkeypatch.setattr(svc, "ensure_profile_container_ready", AsyncMock(return_value={"started": True, "status": "running"}))
+    stages = ["preparing", "composing", "ready_to_publish", "publish_authorized", "publish_clicked", "verifying", "published"]
+    stages = stages[:stages.index(last_stage) + 1]
+    out = "".join(f"[t] [profile-test] [STAGE] Execution stage: {s}\n" for s in stages).encode()
+    proc = SimpleNamespace(stdout=SimpleNamespace(read=AsyncMock(side_effect=[out, b""])),
+                           stderr=SimpleNamespace(read=AsyncMock(return_value=b"")), wait=AsyncMock(return_value=-15))
+    monkeypatch.setattr(svc.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+
+    async def run():
+        token = svc.lifecycle.OWNER_TOKEN.set("owner-test")
+        try:
+            return await svc._execute_queue_item_inner("exec-test", "publisher")
+        finally:
+            svc.lifecycle.OWNER_TOKEN.reset(token)
+
+    asyncio.run(run())
+    assert execution["status"] == expected
+    assert svc.active_automation_tasks["profile-test"]["status"] == expected.replace("failed_before_publish", "failed")

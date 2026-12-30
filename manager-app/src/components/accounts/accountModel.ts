@@ -65,6 +65,11 @@ export function activityFor(profileId: string, executions: QueueExecutionItem[],
 
 /** Accounts that live on an Android user of a physical phone, not a browser container. */
 export const isAndroid = (profile: Profile) => profile.runtime?.kind === 'android_user';
+// The hold a half-finished phone proxy change sets; it ends by itself once the proxy is known (android_ownership).
+const PROXY_REVIEW_NOTE = "A proxy change on the phone didn't finish. Check this account's proxy.";
+/** A phone account's hold the person may release: a job's hold (identity check, logged out), not a proxy review. */
+export const phoneHoldReleasable = (profile: Profile) =>
+  isAndroid(profile) && !!profile.account?.on_hold && profile.account.on_hold.note !== PROXY_REVIEW_NOTE;
 
 export function phoneOf(profile: Profile, devices: AndroidDevice[]) {
   return profile.runtime ? devices.find(device => (device.serial === profile.runtime!.device_serial || device.aliases?.includes(profile.runtime!.device_serial))) : undefined;

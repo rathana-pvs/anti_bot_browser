@@ -601,6 +601,22 @@ def release_profile(profile_id: str):
     return _set_hold(profile_id, None)
 
 
+@router.post("/{profile_id}/attention-cleared")
+def clear_phone_attention(profile_id: str):
+    """"I fixed it on the phone": clears a phone account's Facebook check from its stage without a visit.
+    Nothing is checked; the next job that meets the check flags the account again."""
+    profile_dir = _profile_dir(profile_id)
+    if not account_store.exists(profile_dir):
+        raise HTTPException(status_code=404, detail="Profile not found")
+    config, _ = migrate_profile(account_store.read(profile_dir), profile_dir)
+    if (config.get("runtime") or {}).get("kind") != ANDROID_RUNTIME:
+        raise HTTPException(status_code=400, detail="Use Check now on PC accounts.")
+    config.setdefault("account", {})["attention_cleared_at"] = datetime.now(timezone.utc).isoformat()
+    config["updated_at"] = utc_now()
+    account_store.write(profile_dir, config)
+    return config
+
+
 @router.post("/{profile_id}/check")
 async def check_profile(profile_id: str):
     """Check now: one short read-only visit that confirms a fixed account."""

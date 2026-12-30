@@ -179,3 +179,24 @@ def test_a_later_comment_screenshot_comes_after_the_upload_ones(evidence):
     os.utime(run / "comment_posted.png", (300, 300))
     assert queue_router.list_execution_evidence("exec-1")["images"] == [
         "01_composer.png", "02_post_clicked.png", "comment_posted.png"]
+
+
+def test_an_interrupted_phone_run_shows_its_screenshots(evidence, tmp_path):
+    """A phone job saves its folder only when it finishes; a restart mid-run must not hide its screenshots."""
+    execution, _ = evidence
+    phone_run = tmp_path / "profile-1" / "automation_evidence" / "exec-1"
+    phone_run.mkdir()
+    (phone_run / "publish_confirmed.png").write_bytes(b"png")
+    execution.pop("evidence_dir")
+    execution.update(status="uncertain", stage_history=[{"stage": "uncertain", "reason": "manager_restart_recovery"}])
+    assert queue_router.list_execution_evidence("exec-1") == {"images": ["publish_confirmed.png"]}
+
+
+def test_a_symlinked_phone_folder_is_not_followed(evidence, tmp_path):
+    execution, _ = evidence
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "x.png").write_bytes(b"png")
+    (tmp_path / "profile-1" / "automation_evidence" / "exec-1").symlink_to(outside)
+    execution.pop("evidence_dir")
+    assert queue_router.list_execution_evidence("exec-1") != {"images": ["x.png"]}

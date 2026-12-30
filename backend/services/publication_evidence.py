@@ -1,5 +1,7 @@
 """Shared publication boundary check, including explicit operator resolutions."""
 FINAL_CLICK_STAGES = {"publish_clicked", "verifying"}
+# Any of these means Post may have been sent: never offer an automatic retry.
+PUBLICATION_STAGES = FINAL_CLICK_STAGES | {"publish_authorized", "pending_profile_verification", "published", "commenting"}
 
 
 def has_publication_evidence(execution: dict) -> bool:
@@ -14,4 +16,4 @@ def has_publication_evidence(execution: dict) -> bool:
         stages.add(execution.get('last_active_stage'))
     stages.update(item.get('stage') for item in history)
     return bool(execution.get('published_at') or execution.get('publish_attempted') or
-                stages & (FINAL_CLICK_STAGES | {'publish_authorized', 'pending_profile_verification', 'published', 'commenting'}))
+                stages & PUBLICATION_STAGES)

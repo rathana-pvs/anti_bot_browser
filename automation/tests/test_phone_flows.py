@@ -2729,6 +2729,39 @@ class JobTests(unittest.TestCase):
                 item.stop()
         return result, device, events
 
+    def test_a_reel_is_made_again_once_after_facebook_was_restarted_over_frozen_processing(self):
+        calls, checks = [], []
+
+        async def start(self_, item):
+            calls.append(item)
+            if len(calls) == 1:
+                raise flows_module.ProcessingStuck("reel editor: Facebook was still processing the video")
+
+        async def acting(flows):
+            checks.append(1)
+            return "page"
+
+        with patch.object(job, "acting_as", acting):
+            result, _, events = self.run_job(start=start)
+        self.assertEqual(result["status"], "published")
+        self.assertEqual((len(calls), len(checks), result["processing_restarts"]), (2, 2, 1))
+        self.assertIn(("retry", "compose"), [(e["event"], e.get("step")) for e in events])
+
+    def test_frozen_processing_twice_fails_before_publishing(self):
+        calls, published = [], []
+
+        async def start(self_, item):
+            calls.append(item)
+            raise flows_module.ProcessingStuck("reel editor: Facebook was still processing the video")
+
+        async def publish(self_, before_tap):
+            published.append(1)
+            return 10.0
+
+        result, _, _ = self.run_job(start=start, publish=publish, kind="reel")
+        self.assertEqual((result["status"], result["stage"]), ("failed", "compose"))
+        self.assertEqual((len(calls), published), (2, []))
+
     def test_published_with_comment(self):
         async def commented(self_, item, at, waits, max_age):
             return 2
@@ -3029,12 +3062,57 @@ class PostingScreenFixTests(unittest.TestCase):
         self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)   # the gallery cell, then Next once
         self.assertFalse(any(a[0] == "snapshot" for a in device.actions))
 
-    def test_processing_that_never_ends_fails_without_posting(self):
+    def test_processing_that_never_ends_restarts_facebook_without_posting(self):
+        # Late December 2026: the dialog stayed up on three phones and Back could not close it.
         device = self.processing_device(ready_at=10_000)
-        with self.assertRaisesRegex(StepFailed, "still processing"):
+        with self.assertRaisesRegex(flows_module.ProcessingStuck, "still processing"):
             run(Flows(device, lambda **e: None)._pick_reel())
         self.assertEqual(len([a for a in device.actions if a[0] == "tap"]), 2)
         self.assertTrue(any(a[0] == "snapshot" and a[1].startswith("fail_reel_processing") for a in device.actions))
+        self.assertEqual(device.actions.count(("restart_facebook",)), 1)
+        snapshot = next(i for i, a in enumerate(device.actions) if a[0] == "snapshot")
+        self.assertLess(snapshot, device.actions.index(("restart_facebook",)))  # the frozen dialog is kept first
+
+    def test_a_refused_restart_over_frozen_processing_is_a_plain_failure_not_retried(self):
+        device = self.processing_device(ready_at=10_000)
+
+        def refuse():
+            device.actions.append(("restart_facebook",))
+            raise phone_device.PhoneError("force-stop refused")
+        device.restart_facebook = refuse
+        with self.assertRaisesRegex(StepFailed, "still processing") as failure:
+            run(Flows(device, lambda **e: None)._pick_reel())
+        self.assertNotIsInstance(failure.exception, flows_module.ProcessingStuck)
+
+    def test_cleanup_restarts_facebook_over_a_frozen_processing_dialog_instead_of_backing(self):
+        processing = [*toolbar("Next"), Line("Processing", (130.0, 615.0))]
+        feed = lines(*self.FEED)
+
+        class Frozen(FakeDevice):
+            async def read(self):
+                self.t += 0.3
+                return feed if ("restart_facebook",) in self.actions else processing
+
+        device = Frozen()
+        device.images = [toolbar_image()]
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual(device.actions.count(("restart_facebook",)), 1)
+        self.assertFalse([a for a in device.actions if a[0] in ("tap", "key")])
+
+    def test_cleanup_restarts_facebook_once_over_a_reel_editor_back_cannot_leave(self):
+        editor = toolbar("Next")
+        feed = lines(*self.FEED)
+
+        class Stuck(FakeDevice):
+            async def read(self):
+                self.t += 0.3
+                return feed if ("restart_facebook",) in self.actions else editor
+
+        device = Stuck()
+        device.images = [toolbar_image()]
+        run(Flows(device, lambda **e: None).discard_until_feed())
+        self.assertEqual(device.actions.count(("restart_facebook",)), 1)
+        self.assertEqual([a for a in device.actions if a[0] == "key"], [("key", phone_device.KEY_BACK)] * 2)
 
     INTRO = [Line("4:43", (60.0, 30.0)), Line("Skip", (540.0, 97.0)),
              Line("Introducing Feed specifically for", (288.0, 583.0)), Line("DailyVox", (288.0, 620.0)),

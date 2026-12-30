@@ -140,6 +140,8 @@ export interface ProfileAccount {
   stage_override?: AccountStageOverride | '' | null;
   /** Set by the user: nothing automatic runs until the hold is released. */
   on_hold?: { since: string; note: string } | null;
+  /** When the person said they fixed a Facebook check on the phone. */
+  attention_cleared_at?: string;
   /** The Facebook identity the account is, once known. Set by the server only. */
   facebook_uid?: string | null;
   /** The Page the account works as (Page Manager). Set by the server only. */

@@ -4,12 +4,12 @@ import { AccountHealth, Profile } from '../../types/profile';
 import { ProxyItem } from '../../types/proxy';
 import { QueueExecutionItem } from '../../types/automation';
 import { AndroidDevice } from '../../types/device';
-import { checkProfile, checkProfileFacebookResponse, checkProfileProxySpeed, FacebookResponseResult, ProxySpeedResult } from '../../services/api';
+import { checkProfile, checkProfileFacebookResponse, clearPhoneAttention, checkProfileProxySpeed, FacebookResponseResult, ProxySpeedResult } from '../../services/api';
 import { Button } from '../ui/Button';
 import { cn } from '../ui/cn';
 import { FAILED_STATUSES, describe, formatTime, kindLabel } from '../queue/queueModel';
 import { ProxyShareBadge } from './ProxyShareBadge';
-import { AccountActivity, AccountTab, STATUS_LABEL, STATUS_TONE, TONE_CLASS, browserNotes, isAndroid, liveSignal, networkSignal, openItemSignals, phoneStatus } from './accountModel';
+import { AccountActivity, AccountTab, STATUS_LABEL, STATUS_TONE, TONE_CLASS, browserNotes, isAndroid, liveSignal, networkSignal, openItemSignals, phoneHoldReleasable, phoneStatus } from './accountModel';
 import { STAGE_META, StageBadge, StageView, refreshAccountHealth, restartEnds, travelEnds, stageView, todayCount, useAccountHealth } from './accountHealth';
 import { Alert } from '../ui/Alert';
 import { DeviceChip } from './DeviceChip';
@@ -55,7 +55,7 @@ export function AccountOverview({ active = true, profile, proxies, profiles, dev
         <dt>Stage</dt><dd className="space-y-0.5">
           <span className="flex items-center gap-2">
             <StageBadge view={stage} />
-            {!android && <button type="button" onClick={onToggleHold} className="text-[11px] text-zinc-500 underline decoration-dotted underline-offset-2 hover:text-zinc-300 hover:decoration-solid">
+            {(!android || phoneHoldReleasable(profile)) && <button type="button" onClick={onToggleHold} className="text-[11px] text-zinc-500 underline decoration-dotted underline-offset-2 hover:text-zinc-300 hover:decoration-solid">
               {profile.account?.on_hold ? 'Release hold' : 'Put on hold…'}</button>}
           </span>
           <p className="text-zinc-400">{stage.reason}{todayCount(stage) && ` ${todayCount(stage)}`}</p>
@@ -72,6 +72,7 @@ export function AccountOverview({ active = true, profile, proxies, profiles, dev
             {restartSummary(stage.health.proxy_restart, travelEnds(stage.health), restartEnds(stage.health))}</p>}
           <p className="text-zinc-500">{STAGE_META[stage.stage].suggestion}{stage.health?.manual ? ' Set by hand in Settings.' : ''}</p>
           {!android && <AccountCheck profile={profile} stage={stage} recent={activity.recent} onOpenQueue={onOpenQueue} />}
+          {android && stage.health?.stage === 'attention' && <PhoneAttentionClear profile={profile} onChanged={onChanged} />}
         </dd>
         <dt>Today</dt><dd className="text-zinc-200">{activity.posted} posted{activity.warmed ? ` · ${activity.warmed} warmed` : ''}</dd>
         {openItemSignals(activity).length > 0 && <><dt>Needs you</dt><dd className="flex flex-wrap gap-x-2">{openItemSignals(activity).map(s =>
@@ -151,6 +152,34 @@ function AccountCheck({ profile, stage, recent, onOpenQueue }: {
       <button type="button" onClick={() => onOpenQueue(last.execution_id)}
         className={cn('underline decoration-dotted underline-offset-2 hover:decoration-solid', last.status === 'completed' ? 'text-emerald-300' : 'text-amber-300')}>{result}</button>
     </p>}
+    {error && <p role="alert" className="text-[11px] text-red-400">{error}</p>}
+  </div>;
+}
+
+/** Phone accounts can't be checked yet, so the person says the Facebook check is done on the phone. */
+function PhoneAttentionClear({ profile, onChanged }: { profile: Profile; onChanged: () => Promise<void> | void }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const clear = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      await clearPhoneAttention(profile.id);
+      refreshAccountHealth();
+      await onChanged();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Couldn’t clear the flag.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <div className="space-y-1 pt-1">
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" onClick={() => void clear()} disabled={saving}>
+        {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}I fixed it on the phone</Button>
+      <span className="text-[11px] text-zinc-500">Clears the flag without checking. If Facebook still blocks the account, its next job flags it again.
+        {profile.account?.on_hold ? ' The hold stays; release it separately.' : ''}</span>
+    </div>
     {error && <p role="alert" className="text-[11px] text-red-400">{error}</p>}
   </div>;
 }

@@ -249,6 +249,13 @@ export async function releaseProfileHold(profileId: string): Promise<Profile> {
   return res.json();
 }
 
+/** "I fixed it on the phone": clears a phone account's Facebook check from its stage; nothing is checked. */
+export async function clearPhoneAttention(profileId: string): Promise<Profile> {
+  const res = await fetch(`${API_BASE}/profiles/${profileId}/attention-cleared`, { method: 'POST' });
+  if (!res.ok) throw await apiError(res, 'Couldn’t clear the flag');
+  return res.json();
+}
+
 /** Stop was refused because the account is in the middle of a job; `job` says which, e.g. "a warm-up". */
 export class AccountBusyError extends Error {
   constructor(message: string, readonly job: string) { super(message); }
