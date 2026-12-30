@@ -1,3 +1,13 @@
+# Version 4.5.4
+
+- **Phone photo posts on a Page find their caption box again.** On some
+  phones Facebook's "New post" screen was not recognised, so the post skipped
+  past the caption to Post settings and failed before publishing. The caption
+  box is now found, and the post never moves past it before the caption is in.
+
+Includes everything in 4.5.3. This is a code-only update: it starts without
+Setup and repair.
+
 # Version 4.5.3
 
 - **Fewer Setup and repair runs after an update.** An update that only changes
