@@ -1,3 +1,21 @@
+# Version 4.5.5
+
+- **Restoring into a cleaned phone user works.** A cleaned or freshly
+  reinstalled user has Facebook's folders but no data in them, and its restore
+  failed with "The backup has no app files." before writing anything. It now
+  skips the empty "Before restore" backup and restores.
+- **Restore pickers start with identities ready to use.** Restoring into
+  several users fills in only identities that are unused, admin no Page and
+  need no attention. Restoring into one user opens on "Ready to use", and
+  identities that need attention are marked.
+- **Sort Pages by followers.** The Pages list can be sorted by name or by
+  follower count, most followers first, in the app and in Web access.
+- **Check followers** and other phone fixes: gallery markers, waiting for the
+  phone to start, and more dependable phone flows.
+
+Includes everything in 4.5.4. This is a code-only update: it starts without
+Setup and repair.
+
 # Version 4.5.4
 
 - **Phone photo posts on a Page find their caption box again.** On some
