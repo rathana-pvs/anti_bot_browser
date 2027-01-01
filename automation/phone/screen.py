@@ -559,6 +559,11 @@ SAME_ROW = 22  # 1080-wide px: OCR pieces of one line ("The" + "Express Desk") a
 MAX_PAGE_NAME = 80
 
 
+def profile_count_line(lines: list[Line]) -> bool:
+    """A profile header's count line is on screen: "1.2K followers", "16 following" or "500 friends"."""
+    return any(_COUNT_LINE.search(line.text) for line in lines)
+
+
 def personal_header(lines: list[Line]) -> bool:
     """A personal profile's header is on screen: its count line names friends ("500 friends")."""
     return any(_FRIENDS_LINE.search(line.text) for line in lines)

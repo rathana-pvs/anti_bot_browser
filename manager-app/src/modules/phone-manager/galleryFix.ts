@@ -3,6 +3,7 @@ export interface GalleryFixMatch {
   serial: string;
   gallery_fixed: boolean | null;
   magisk_root: boolean;
+  adb_root_possible?: boolean;
   flashing_available: boolean;
   usb: boolean;
 }
@@ -18,8 +19,11 @@ export function galleryFixState(match: GalleryFixMatch | null, serial: string, c
   if (!match || match.serial !== serial || match.gallery_fixed == null) return { kind: 'hidden' };
   if (match.gallery_fixed) return { kind: 'fixed' };
   if (match.magisk_root) return { kind: 'needed', possible: true, how: 'Change the setting through su' };
+  if (match.adb_root_possible) {
+    return { kind: 'needed', possible: true, how: 'Change the setting through ADB root, then turn ADB back to the shell user' };
+  }
   if (match.flashing_available && match.usb && canRoot) {
     return { kind: 'needed', possible: true, how: 'Root with the matching pair, change the setting, then flash the original back' };
   }
-  return { kind: 'needed', possible: false, how: 'Needs su on the phone, or a matching image pair with an unlocked bootloader on USB' };
+  return { kind: 'needed', possible: false, how: 'Needs su or Rooted debugging on the phone, or a matching image pair with an unlocked bootloader on USB' };
 }

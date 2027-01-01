@@ -313,18 +313,16 @@ async def create_on_phone(body: CreateOnPhone) -> dict:
             "rehearse": body.rehearse}
 
 
-@router.post("/switch-on-phone")
-async def switch_on_phone(body: SwitchOnPhone) -> dict:
-    """Queues one Switch to Page run per account: an account acting as the person switches into its first
-    Page; one already on a Page is marked done without a tap. Accounts that cannot run now are listed with why."""
+async def _queue_phone_runs(profile_ids: list[str], service) -> dict:
+    """One run per account through `service` (its `ready_reason` and `add_run`), saved in one queue write.
+    Accounts that cannot run now are listed with why."""
     import asyncio
     from datetime import datetime, timezone
 
-    from backend.services import page_switch
     from backend.services.automation_service import dispatch_pending_queue
     from backend.services.queue_service import load_posting_queue, save_posting_queue, with_queue_claim_lock
 
-    wanted = list(dict.fromkeys(profile_id for profile_id in body.profile_ids if profile_id))
+    wanted = list(dict.fromkeys(profile_id for profile_id in profile_ids if profile_id))
     if not wanted:
         raise HTTPException(status_code=400, detail="Choose at least one account.")
 
@@ -333,11 +331,11 @@ async def switch_on_phone(body: SwitchOnPhone) -> dict:
         now = datetime.now(timezone.utc)
         queued, refused = [], {}
         for profile_id in wanted:
-            reason = page_switch.ready_reason(profile_id, queue)
+            reason = service.ready_reason(profile_id, queue)
             if reason:
                 refused[profile_id] = reason
                 continue
-            execution = page_switch.add_run(queue, profile_id, now)
+            execution = service.add_run(queue, profile_id, now)
             queued.append({"profile_id": profile_id, "execution_id": execution["execution_id"]})
         if queued and not save_posting_queue(queue):
             raise HTTPException(status_code=500, detail="Could not save the queue")
@@ -354,3 +352,19 @@ async def switch_on_phone(body: SwitchOnPhone) -> dict:
     if queued:
         asyncio.create_task(dispatch_pending_queue())
     return {"queued": queued, "refused": refused}
+
+
+@router.post("/switch-on-phone")
+async def switch_on_phone(body: SwitchOnPhone) -> dict:
+    """Queues one Switch to Page run per account: an account acting as the person switches into its first
+    Page; one already on a Page is marked done without a tap. Accounts that cannot run now are listed with why."""
+    from backend.services import page_switch
+    return await _queue_phone_runs(body.profile_ids, page_switch)
+
+
+@router.post("/check-followers-on-phone")
+async def check_followers_on_phone(body: SwitchOnPhone) -> dict:
+    """Queues one Check followers run per account: the phone opens the account's profile, reads its Page's
+    follower count once (no browsing) and Page Manager adds it to the Page's follower history."""
+    from backend.services import followers_check
+    return await _queue_phone_runs(body.profile_ids, followers_check)

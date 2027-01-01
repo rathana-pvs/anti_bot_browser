@@ -40,6 +40,10 @@ class PhoneError(RuntimeError):
     pass
 
 
+class GalleryMarkersFull(PhoneError):
+    """The gallery refused the file for want of its per-user marker (many Android users)."""
+
+
 class ApprovalScreenUp(PhoneError):
     """Facebook's login approval screen stayed up: a person looks at it; nothing is tapped."""
 
@@ -464,7 +468,22 @@ class PhoneDevice:
     # --- media --------------------------------------------------------------------------------
     def put_media(self, path: str, name: str) -> str:
         """The companion app saves the file to this user's gallery as its own item, like
-        any app saving a download. Returns the gallery item's content URI."""
+        any app saving a download. Returns the gallery item's content URI. When the phone ran out of
+        gallery markers and has su (a rooted Samsung, say), the markers are turned off and the file is
+        saved once more under a fresh name."""
+        try:
+            return self._put_media_once(path, name)
+        except GalleryMarkersFull:
+            from backend.services import android_files
+            if not android_files.turn_gallery_markers_off(self.client, self.serial):
+                raise PhoneError(android_files.MARKERS_FULL) from None
+            stem, dot, ext = name.rpartition(".")
+            try:
+                return self._put_media_once(path, f"{stem}_2.{ext}" if dot else f"{name}_2")
+            except GalleryMarkersFull:
+                raise PhoneError(android_files.MARKERS_FULL) from None
+
+    def _put_media_once(self, path: str, name: str) -> str:
         mime = media_mime(path)
         uri = f"content://{AGENT_AUTHORITY}/media?name={name}&mime={mime}"
         self.client.write_content(self.serial, self.user_id, uri, path, stop_when=lambda: self._media_failed(name))
@@ -479,7 +498,7 @@ class PhoneDevice:
                 if "custom scalar function" in str(status.get("error")):
                     from backend.services import android_files
                     if android_files.gallery_markers_full(android_files._read_gallery_log(self.client, self.serial)):
-                        raise PhoneError(android_files.MARKERS_FULL)
+                        raise GalleryMarkersFull(android_files.MARKERS_FULL)
                 raise PhoneError(f"The companion app could not save the media: {status.get('error')}")
             time.sleep(0.5)
         raise PhoneError("The companion app did not finish saving the media")

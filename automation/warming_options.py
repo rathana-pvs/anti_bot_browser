@@ -23,6 +23,8 @@ DEFAULT_WARMING_OPTIONS = {
     "create_page": False,
     # "Switch to Page": a phone account acting as the person switches into its first Page; one on a Page is left.
     "switch_page": False,
+    # "Check followers": a phone account reads its Page's follower count from its profile once; no browsing.
+    "check_followers": False,
 }
 
 
@@ -35,7 +37,7 @@ def normalize_warming_options(value=None):
     if unknown:
         raise ValueError(f"Unknown warming options: {', '.join(sorted(unknown))}")
     options = {**DEFAULT_WARMING_OPTIONS, **value}
-    for key in ("random_scrolls", "reread", "long_breaks", "cursor_movement", "return_to_top", "auto", "check", "page_info", "add_email", "create_page", "switch_page"):
+    for key in ("random_scrolls", "reread", "long_breaks", "cursor_movement", "return_to_top", "auto", "check", "page_info", "add_email", "create_page", "switch_page", "check_followers"):
         if not isinstance(options[key], bool):
             raise ValueError(f"{key} must be a boolean")
     for key, lower, upper in (("min_scrolls", 1, 30), ("max_scrolls", 1, 30), ("max_seconds", 15, 900)):

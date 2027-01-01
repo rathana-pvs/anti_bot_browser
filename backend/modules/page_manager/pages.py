@@ -384,8 +384,20 @@ def _suggestions(active: list[dict], known_pages: list[dict]) -> list[dict[str, 
     for uid, person in _identity_names().items():
         people.setdefault(person.casefold(), set()).add(uid)
     by_name: dict[str, list[str]] = {}
+    # Accounts already a current admin of a Page with this name, by profile_id and UID: they are
+    # listed under that Page, so they are not suggested to it again (a listed admin whose working
+    # Page is unset would otherwise be both the Page's admin and a suggestion for the same name).
+    admins_by_name: dict[str, set[str]] = {}
     for page in known_pages:
         by_name.setdefault(page["name"].casefold(), []).append(page["page_id"])
+        members = admins_by_name.setdefault(page["name"].casefold(), set())
+        for admin in page.get("admins", []):
+            if admin.get("removed_at"):
+                continue
+            if admin.get("account"):
+                members.add(admin["account"]["profile_id"])
+            if admin.get("uid"):
+                members.add(admin["uid"])
     groups: dict[str, dict[str, Any]] = {}
     for account in active:
         reading = account["reading"] or {}
@@ -397,6 +409,9 @@ def _suggestions(active: list[dict], known_pages: list[dict]) -> list[dict[str, 
         if logins and not own_login:
             continue
         if not (same_name(name, account["name"]) or name.casefold() in by_name) or _pc_personal(account):
+            continue
+        listed = admins_by_name.get(name.casefold())
+        if listed and (account["profile_id"] in listed or (account["uid"] and account["uid"] in listed)):
             continue
         group = groups.setdefault(name.casefold(), {"name": name, "accounts": [], "followers": None,
                                                     "matching_pages": by_name.get(name.casefold(), []),

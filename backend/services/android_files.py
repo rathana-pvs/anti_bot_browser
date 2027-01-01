@@ -12,6 +12,7 @@ again afterwards, so the phone is left as it was. Nothing is copied while the ph
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 import threading
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from backend.config import PROFILES_DIR
 from backend.services import android_devices
-from backend.services.adb_client import AdbClient, AdbError
+from backend.services.adb_client import AdbClient, AdbError, SuClient
 from backend.services.android_agent import AGENT_AUTHORITY, agent_call
 from backend.services.android_devices import ANDROID_RUNTIME, DeviceNotFound
 from backend.services.profile_service import atomic_write_json, utc_now
@@ -35,6 +36,7 @@ SAVE_TIMEOUT_S = 120.0
 FILES_NAME = "phone_files.json"
 _PROFILE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _FILE_ID = re.compile(r"[0-9a-f]{12}")
+logger = logging.getLogger(__name__)
 _records_lock = threading.Lock()
 _phone_locks: dict[str, threading.Lock] = {}
 _phone_locks_guard = threading.Lock()
@@ -164,16 +166,38 @@ def gallery_cause(log: str) -> str | None:
 # phone with many users (about 24 or more) that folder runs out of room, the newest users get no
 # marker, and every gallery save for them fails. Clearing the gallery does not help.
 _MARKERS_FULL = re.compile(r"Cannot find next row id xattr|extdbnextrowid\d+ not found|setxattr failed: E2BIG")
+GALLERY_PROP = "persist.sys.fuse.backup.nextrowid_enabled"
 MARKERS_FULL = ("The phone's gallery can't take new files for this account. Android ran out of room for its "
                 "per-user gallery markers, which happens on phones with many Android users (about 24 or more), "
-                "so screenshots fail on it too. Fix it once on the phone: Phone Manager, Pixel boot images, "
-                "Check model and build, then Fix gallery (it sets persist.sys.fuse.backup.nextrowid_enabled "
-                "to false, rooting only for the change).")
+                "so screenshots fail on it too. A phone with su is fixed by itself on the next try. Otherwise "
+                "fix it once on the phone: Phone Manager, Pixel boot images, Check model and build, then Fix "
+                "gallery (it sets persist.sys.fuse.backup.nextrowid_enabled to false through su, Rooted "
+                "debugging, or a root flashed only for the change).")
 
 
 def gallery_markers_full(log: str) -> bool:
     """Whether the phone's log shows the gallery failing for want of its per-user marker."""
     return bool(_MARKERS_FULL.search(log))
+
+
+def turn_gallery_markers_off(client: AdbClient, serial: str) -> bool:
+    """Turns the gallery markers off through the phone's own su (Magisk or KernelSU, as on a rooted
+    Samsung), the way Phone Manager's Fix gallery does. True only when the setting changed now, so a
+    save is worth trying again; False on a phone without su, or when the markers were off already.
+    ADB itself stays the shell user."""
+    try:
+        if client.shell(serial, f"getprop {GALLERY_PROP}").strip() == "false":
+            return False
+        su = client.su_path(serial)
+        if not su:
+            return False
+        SuClient(client, su).shell(serial, "setprop", GALLERY_PROP, "false", timeout=60)
+        fixed = client.shell(serial, f"getprop {GALLERY_PROP}").strip() == "false"
+    except AdbError:
+        return False
+    if fixed:
+        logger.warning("Turned the gallery markers off on %s (%s=false) through su", serial, GALLERY_PROP)
+    return fixed
 
 
 def _read_gallery_log(client: AdbClient, serial: str) -> str:
@@ -222,7 +246,9 @@ def _save_to_gallery(client: AdbClient, serial: str, user_id: int, local: Path, 
     happens again, the phone's own logged reason is reported, since the database error alone says
     nothing about the cause."""
     timeout = max(120.0, size / (2 * 1024 ** 2))
-    for attempt in (1, 2):
+    attempts, attempt = 2, 0
+    while attempt < attempts:
+        attempt += 1
         token = secrets.token_hex(6)
         name = phone_name(original_name, token)
         uri = f"content://{AGENT_AUTHORITY}/media?name={name}&mime={mime}"
@@ -231,9 +257,12 @@ def _save_to_gallery(client: AdbClient, serial: str, user_id: int, local: Path, 
         try:
             return token, name, _wait_saved(client, serial, user_id, name)
         except GalleryRefused as error:
-            if attempt == 2:
+            if attempt == attempts:
                 log = _read_gallery_log(client, serial)
                 if gallery_markers_full(log):
+                    if attempts == 2 and turn_gallery_markers_off(client, serial):
+                        attempts += 1   # one more try now that the markers are off
+                        continue
                     raise AdbError(MARKERS_FULL) from None
                 cause = gallery_cause(log)
                 detail = f"{error} (phone's reason: {cause})" if cause else str(error)

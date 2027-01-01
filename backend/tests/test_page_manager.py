@@ -201,6 +201,21 @@ def test_accounts_reading_the_same_page_name_are_suggested_together_never_merged
     assert page_of()["followers"] == 1200
 
 
+def test_a_listed_admin_whose_working_page_is_cleared_is_not_also_suggested(env):
+    # An account that works as a Page is added as its admin by UID. Clearing the working Page keeps
+    # the admin row, so the account is still listed under the Page: it must not reappear as a
+    # suggestion for that same name, which would look like a duplicate Page.
+    library.create_page(PAGE, "Daily News")
+    env["account"]("a", "Daily News", ANN,
+                   reading={"kind": "page", "name": "Daily News", "followers": 221,
+                            "seen_at": "2026-12-01T00:00:00+00:00"})
+    pages.set_working_page("a", PAGE)
+    pages.set_working_page("a", None)  # working Page gone, admin row by UID stays
+    assert "page_id" not in config(env, "a")["account"]
+    assert [admin["uid"] for admin in page_of()["admins"]] == [ANN]
+    assert pages.overview()["suggestions"] == []
+
+
 def test_a_persons_own_facebook_name_is_never_suggested_as_a_page(env):
     # A phone account still on its personal profile (which shows followers) reads its own name.
     env["names"] = {ANN: "Williams Stephen", BOB: "Wm Sean"}

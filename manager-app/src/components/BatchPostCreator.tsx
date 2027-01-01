@@ -587,8 +587,12 @@ export const BatchPostCreator: React.FC<BatchPostCreatorProps> = ({
       const res = await createBatch(payload);
       setSuccessMsg(`Created “${res.batch.name}” with ${res.total_executions} jobs.`);
       if (!warmupMode) {
+        // The posted content goes with it: items, the shared caption and 1st comment, and the campaign's
+        // name. Settings (accounts, distribution, Vary captions, schedule) stay for the next batch.
         setPosts([]);
         localStorage.removeItem(storageKey('draft_posts'));
+        setShared({ caption: '', comment: '' });
+        setBatchName(`${DEFAULT_NAME[mode]} ${new Date().toLocaleDateString()}`);
       }
       onBatchCreated();
     } catch (err: any) {

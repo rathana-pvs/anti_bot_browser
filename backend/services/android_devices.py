@@ -20,7 +20,9 @@ from typing import Any, Callable
 from backend.config import DATA_DIR, PROFILES_DIR
 from backend.core.resources import phone_reservations
 from backend.services import proxy_service
-from backend.services.adb_client import AdbClient, AdbError, FACEBOOK_PACKAGE, validate_serial, wifi_endpoint_serial
+from backend.services.adb_client import (
+    STARTUP_COMMAND, AdbClient, AdbError, FACEBOOK_PACKAGE, parse_startup_state, validate_serial, wifi_endpoint_serial,
+)
 from backend.services.android_agent import AGENT_PACKAGE
 from backend.services.profile_service import (
     DEFAULT_RESOURCE_LIMITS, PROFILE_SCHEMA_VERSION, allocate_profile_identity, atomic_write_json,
@@ -981,7 +983,7 @@ def set_timezone(serial: str, zone: str, client: AdbClient | None = None) -> dic
 phone_reservations.use_identity(canonical_serial)
 
 JOB_ACTIVITY = {"post": "posting", "warming": "warming up", "comment": "commenting", "setup": "getting ready",
-                "page_info": "filling Page info", "email": "updating email", "page_create": "creating a Page", "page_switch": "switching to a Page",
+                "page_info": "filling Page info", "email": "updating email", "page_create": "creating a Page", "page_switch": "switching to a Page", "followers_check": "checking followers",
                 "maintenance": "under maintenance"}
 
 
@@ -1033,6 +1035,52 @@ def phone_rooted(serial: str | None) -> bool:
         return False
     cached = _root_cache.get(serial)
     return bool(cached and cached[1] and time.monotonic() - cached[0] < _ROOT_CACHE_S)
+
+
+STARTING_MESSAGE = "The phone is still starting up (it restarted); the job waits until it is ready"
+# After a restart the phone needs a while past "booted" before every user's proxy is up: a job that starts
+# sooner can find traffic leaving on the phone's own IP. Jobs wait this long after the phone booted, or
+# after a claim last found it still starting (a restart of Android alone keeps the boot clock running).
+STARTUP_SETTLE_S = 120.0
+_STARTING_CACHE_S = 30.0
+_starting_cache: dict[str, tuple[float, bool]] = {}
+_starting_seen: dict[str, float] = {}
+
+
+def phone_startup_state(serial: str, client: AdbClient | None = None) -> dict | None:
+    """The phone's answer to `STARTUP_COMMAND`, or None when it can't be asked (whatever was about
+    to use it then fails or waits on its own)."""
+    try:
+        return parse_startup_state((client or _client()).shell(canonical_serial(serial), STARTUP_COMMAND))
+    except AdbError:
+        return None
+
+
+def _check_starting(serial: str, client: AdbClient | None = None) -> bool:
+    """Asks the phone whether it is still starting (or only just started) and remembers the answer
+    for `phone_starting`. Android refuses user switches until the owner user is unlocked, and lists
+    no users while it starts, so a job claimed then fails part-way instead of waiting."""
+    serial = canonical_serial(serial)
+    state = phone_startup_state(serial, client)
+    now = time.monotonic()
+    if state and state["starting"]:
+        _starting_seen[serial] = now
+    seen = _starting_seen.get(serial)
+    uptime = state["uptime_s"] if state else None
+    starting = bool(state and (state["starting"] or (uptime is not None and uptime < STARTUP_SETTLE_S)
+                               or (seen is not None and now - seen < STARTUP_SETTLE_S)))
+    _starting_cache[serial] = (now, starting)
+    return starting
+
+
+def phone_starting(serial: str | None) -> bool:
+    """Whether the last claim found the phone still starting, within the last half minute. Never asks
+    the phone: the scheduler and the queue's wait reasons call this for every waiting item."""
+    serial = canonical_serial(serial or "")
+    if not serial:
+        return False
+    cached = _starting_cache.get(serial)
+    return bool(cached and cached[1] and time.monotonic() - cached[0] < _STARTING_CACHE_S)
 
 
 OFFLINE_MESSAGE = ("The phone is not connected; the job waits for it, and is skipped if the phone is still away "
@@ -1139,8 +1187,8 @@ def _switching(serial: str) -> bool:
 
 def hold_for_job(serial: str, holder: str, profile_id: str | None = None) -> bool:
     """Reserves the phone for one queued job; False when another job has it, someone is switching
-    its users by hand, ADB runs as root, or the phone is not connected, so the job waits instead of
-    failing part-way."""
+    its users by hand, ADB runs as root, the phone is not connected or is still starting up, so the
+    job waits instead of failing part-way."""
     serial = canonical_serial(serial)
     connected = phone_connected_now(serial)
     if connected is False:
@@ -1151,6 +1199,8 @@ def hold_for_job(serial: str, holder: str, profile_id: str | None = None) -> boo
     if connected:
         _note_connection(serial, False)
     if _check_root(serial):  # the one root check a queued job gets, always asked
+        return False
+    if _check_starting(serial):  # a phone that just restarted: wait, don't fail on the first switch
         return False
     with _store_lock:
         if _switching(serial):

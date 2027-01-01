@@ -447,6 +447,29 @@ def parse_foreground_clipboard(output: str) -> tuple[int, str | None] | None:
     return int(user.group(1)), parse_clipboard_reply(output)
 
 
+# Whether the phone has finished starting: boot done, the owner user unlocked (Android refuses every user
+# switch until it is, `UserSwitchabilityResult=4`), and how long ago it booted.
+STARTUP_COMMAND = ('echo "boot=$(getprop sys.boot_completed)"; echo "uptime=$(cut -d " " -f1 /proc/uptime)"; '
+                   'echo "owner=$(am get-started-user-state 0 2>&1)"')
+# Owner states that mean the phone is still starting. Anything else (RUNNING_UNLOCKED, or an answer this
+# phone's Android words differently) does not hold jobs back.
+_OWNER_STARTING = re.compile(r"BOOTING|RUNNING_LOCKED|RUNNING_UNLOCKING|not started|Can't find service", re.I)
+
+
+def parse_startup_state(output: str) -> dict:
+    """`STARTUP_COMMAND`'s answer: `starting` is True only for a line that clearly says so, and
+    `uptime_s` is None when unreadable. A missing line counts as started."""
+    values = dict(re.findall(r"^(boot|uptime|owner)=(.*)$", output, re.MULTILINE))
+    booting = "boot" in values and values["boot"].strip() != "1"
+    owner_locked = bool(values.get("owner") and _OWNER_STARTING.search(values["owner"]))
+    try:
+        uptime = float((values.get("uptime") or "").split()[0])
+    except (ValueError, IndexError):
+        uptime = None
+    return {"starting": booting or owner_locked, "booting": booting, "owner_locked": owner_locked,
+            "uptime_s": uptime}
+
+
 def wifi_endpoint_serial(endpoint: str) -> str | None:
     """The phone's own serial from a wireless debugging name, e.g. `adb-SERIAL-abc123._adb-tls-connect._tcp`."""
     match = _WIFI_ENDPOINT_RE.fullmatch(endpoint)

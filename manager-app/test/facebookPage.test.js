@@ -17,11 +17,11 @@ test('follower counts are shown short', () => {
   assert.equal(shortCount(1_500_000), '1.5M');
 });
 
-test('a page shows its name and followers with when warming saw them', () => {
+test('a page shows its name and followers with when they were read', () => {
   const cells = pageCells({ name: 'News 429M', kind: 'page', followers: 3400, seen_at: '2026-11-11T07:00:00Z' }, NOW);
   assert.equal(cells.page, 'News 429M');
   assert.equal(cells.followers, '3.4K');
-  assert.match(cells.pageHint, /^Page: News 429M · seen 2 h ago while warming$/);
+  assert.match(cells.pageHint, /^Page: News 429M · seen 2 h ago$/);
   assert.match(cells.followersHint, /^3,400 followers · seen 2 h ago/);
   assert.equal(cells.sortFollowers, 3400);
 });

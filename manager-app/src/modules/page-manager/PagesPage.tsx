@@ -58,6 +58,7 @@ export function PagesPage({ active, focus, onOpenAccount }: {
   const [status, setStatus] = useState<'active' | 'archived' | 'all'>('active');
   const [healthFilter, setHealthFilter] = useState<'any' | 'attention' | 'danger' | 'ok'>('any');
   const [linkFilter, setLinkFilter] = useState<'any' | 'linked' | 'unlinked'>('any');
+  const [sort, setSort] = useState<'name' | 'followers'>('name');
   const [scanning, setScanning] = useState(false);
   const { showAlert, showConfirm, showToast } = useAppDialog();
   const [transferring, setTransferring] = useState<'export' | 'import' | null>(null);
@@ -145,7 +146,15 @@ export function PagesPage({ active, focus, onOpenAccount }: {
       return { key: `noid:${suggestion.name}`, name: suggestion.name, page: null, unlinked: suggestion, live, admins: suggestion.accounts.length,
         level: live === 0 ? 'danger' : live < (overview?.min_live_admins ?? 2) ? 'warning' : 'success' };
     }),
-  ].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })), [visible, unlinked, overview]);
+  ].sort((a, b) => {
+    if (sort === 'followers') {
+      // Most followers first; Pages whose count is unknown fall to the end, then by name.
+      const fa = a.page?.followers ?? a.unlinked?.followers ?? -1;
+      const fb = b.page?.followers ?? b.unlinked?.followers ?? -1;
+      if (fa !== fb) return fb - fa;
+    }
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  }), [visible, unlinked, overview, sort]);
 
   const current = overview?.pages.find(page => page.page_id === selected) ?? null;
   const currentUnlinked = overview?.suggestions.find(suggestion => `noid:${suggestion.name}` === selected) ?? null;
@@ -269,13 +278,17 @@ export function PagesPage({ active, focus, onOpenAccount }: {
             <Select value={linkFilter} onValueChange={value => setLinkFilter(value as typeof linkFilter)} ariaLabel="Page link status"
               options={[{ value: 'any', label: 'Any link status' }, { value: 'linked', label: 'Has a link' }, { value: 'unlinked', label: 'No link yet' }]} />
           </div>
-          <Select value={healthFilter} onValueChange={value => setHealthFilter(value as typeof healthFilter)} ariaLabel="Page health"
-            options={[
-              { value: 'any', label: 'Any health status' },
-              { value: 'attention', label: 'Needs attention' },
-              { value: 'danger', label: 'No live admin' },
-              { value: 'ok', label: 'No health issues' },
-            ]} />
+          <div className="grid grid-cols-2 gap-2">
+            <Select value={healthFilter} onValueChange={value => setHealthFilter(value as typeof healthFilter)} ariaLabel="Page health"
+              options={[
+                { value: 'any', label: 'Any health status' },
+                { value: 'attention', label: 'Needs attention' },
+                { value: 'danger', label: 'No live admin' },
+                { value: 'ok', label: 'No health issues' },
+              ]} />
+            <Select value={sort} onValueChange={value => setSort(value as typeof sort)} ariaLabel="Sort Pages"
+              options={[{ value: 'name', label: 'Sort by name' }, { value: 'followers', label: 'Sort by followers' }]} />
+          </div>
           <div className="flex min-h-6 items-center justify-between gap-2 text-xs">
             <span className="text-zinc-400" role="status">{plural(rows.length, 'Page')} shown</span>
             {canResetFilters && <Button size="sm" variant="ghost" className="min-h-6 px-2 py-0" onClick={resetFilters}>Reset filters</Button>}

@@ -130,7 +130,7 @@ def _entry(execution: dict, kind: str) -> dict | None:
 
 
 def history_kind(post: dict) -> str | None:
-    """The item's kind in the history. Update email and Create Page run as warming items in the queue but
+    """The item's kind in the history. Update email, Create Page, Switch to Page and Check followers run as warming items in the queue but
     browse nothing, so they are never counted as warm-up visits."""
     if post.get("type") == "warming" and (post.get("warming_options") or {}).get("add_email"):
         return "email_update"
@@ -138,6 +138,8 @@ def history_kind(post: dict) -> str | None:
         return "page_create"
     if post.get("type") == "warming" and (post.get("warming_options") or {}).get("switch_page"):
         return "page_switch"
+    if post.get("type") == "warming" and (post.get("warming_options") or {}).get("check_followers"):
+        return "followers_check"
     return post.get("type")
 
 

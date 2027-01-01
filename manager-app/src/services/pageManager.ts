@@ -238,3 +238,9 @@ export const createOnPhone = (request: { profile_id: string; name: string; categ
 export const switchOnPhone = (profileIds: string[]) =>
   send<{ queued: { profile_id: string; execution_id: string }[]; refused: Record<string, string> }>(
     '/switch-on-phone', 'POST', { profile_ids: profileIds }, 'Could not queue Switch to Page');
+
+/** Queues Check followers for each account: the phone reads its Page's follower count once, without browsing,
+ *  and Page Manager adds it to the Page's follower history. `refused` holds why an account was not queued. */
+export const checkFollowersOnPhone = (profileIds: string[]) =>
+  send<{ queued: { profile_id: string; execution_id: string }[]; refused: Record<string, string> }>(
+    '/check-followers-on-phone', 'POST', { profile_ids: profileIds }, 'Could not queue Check followers');

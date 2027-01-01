@@ -74,6 +74,9 @@ export function PixelImagesSection({ phones, refreshKey }: { phones: AndroidDevi
     if (!match) return;
     const ok = await showConfirm(match.magisk_root
       ? `Turn the gallery markers off on ${serial}?\n\nThe phone has su, so the setting is changed directly. Nothing is flashed.`
+      : match.adb_root_possible
+      ? `Turn the gallery markers off on ${serial}?\n\nADB restarts as root for this one setting, then restarts as the shell user `
+        + 'so jobs can use the phone again. Nothing is flashed. A Wi-Fi debugging connection may need reconnecting.'
       : `Fix the gallery on ${serial}?\n\nOn a phone with many Android users, Android runs out of room for its per-user gallery `
         + 'markers and new photos, videos and screenshots fail for the newest users. One setting turns the markers off, and only root '
         + 'may change it, so the phone is rooted with the matching Magisk patch, the setting is changed, and the original is flashed '

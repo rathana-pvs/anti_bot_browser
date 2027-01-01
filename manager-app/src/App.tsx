@@ -661,7 +661,7 @@ export const App: React.FC = () => {
             {/* Kept mounted behind an open account, so Back returns to the same folder, filters and scroll. */}
             <div className={`flex min-h-0 min-w-0 flex-1 ${currentAccount && openAccount ? 'hidden' : ''}`}>
               <AccountsPage active={page === 'accounts'} profiles={profiles} proxies={proxies} devices={devices} onOpenDevice={openDevice} groups={profileGroups} executions={executions} handlers={handlers} folderHandlers={folderHandlers}
-                busyIds={busyIds} deviceFocus={accountsDevice} onDeviceFocused={() => setAccountsDevice(null)} onCreate={() => { setPhonePreset(null); setIsCreateModalOpen(true); }} onImport={() => setImportOpen(true)} />
+                busyIds={busyIds} deviceFocus={accountsDevice} onDeviceFocused={() => setAccountsDevice(null)} onCreate={() => { setPhonePreset(null); setIsCreateModalOpen(true); }} onImport={() => setImportOpen(true)} onOpenPage={openPageManagerPage} />
             </div>
           </RetainedPage>
         </main>

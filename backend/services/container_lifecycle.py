@@ -185,8 +185,29 @@ async def release(profile_id, token, stop):
             _write(owners)
     return result
 
-async def recover(stop, terminate, force=False):
+def _extend_live_owner(profile_id, token, now):
+    """Renew a heartbeat that lapsed while this manager's worker kept running."""
+    with _locked():
+        owners = _read()
+        owner = owners.get(profile_id)
+        if (not owner or owner['token'] != token or owner['state'] != 'active'
+                or now >= owner['hard_deadline_at']):
+            return False
+        owner['heartbeat_expires_at'] = now + HEARTBEAT_SECONDS
+        _write(owners)
+        return True
+
+
+async def recover(stop, terminate, force=False, worker_alive=None):
+    """Stop workers and containers whose owner died, expired or failed cleanup.
+
+    `worker_alive(profile_id, token)` says whether this manager still runs that
+    owner's worker. A lapsed heartbeat then means a slow backend, not a dead
+    one: the owner is renewed instead of killing a post mid-publication. The
+    absolute deadline and the worker silence limit still bound a stuck worker.
+    """
     now = time.time()
+    doomed = []
     for profile_id, owner in snapshot().items():
         orphan = owner['manager_id'] != MANAGER_INSTANCE_ID
         if orphan and owner.get('backend_pid') and not force:
@@ -201,6 +222,11 @@ async def recover(stop, terminate, force=False):
         expired = now >= min(owner['heartbeat_expires_at'], owner['hard_deadline_at'])
         if not (force or orphan or expired or owner['state'] == 'cleanup_failed'):
             continue
+        if (expired and not force and not orphan and owner['state'] == 'active'
+                and now < owner['hard_deadline_at'] and worker_alive is not None
+                and worker_alive(profile_id, owner['token'])
+                and _extend_live_owner(profile_id, owner['token'], now)):
+            continue
         # A prior backend may have died during Stop; resume its persisted cleanup.
         if owner['state'] == 'stopping':
             if not orphan and not force and now - owner.get('cleanup_started_at', now) < 300:
@@ -211,12 +237,17 @@ async def recover(stop, terminate, force=False):
                 if current and current['token'] == owner['token']:
                     current['state'] = 'cleanup_failed'
                     _write(owners)
+        doomed.append((profile_id, owner['token']))
+    # Signal every expired worker before any slow container stop, so a worker
+    # queued behind other cleanups cannot reach an irreversible click meanwhile.
+    for profile_id, token in doomed:
         try:
-            await terminate(profile_id, owner['token'])
+            await terminate(profile_id, token)
         except Exception:
             pass  # Container stop still proceeds when worker termination fails.
+    for profile_id, token in doomed:
         try:
-            await release(profile_id, owner['token'], stop)
+            await release(profile_id, token, stop)
         except Exception:
             pass  # Persisted failure is retried on the next watchdog sweep.
 

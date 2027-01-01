@@ -394,11 +394,16 @@ def match_device(serial: str, client: AdbClient | None = None) -> dict:
             gallery = gallery_fixed(client, phone)
         except AdbError:
             gallery = None
+        try:   # Rooted debugging or a debuggable build (as on some Samsung ROMs): Fix gallery may use ADB root
+            adb_root = client.adb_root_possible(phone)
+        except AdbError:
+            adb_root = False
         return {"serial": phone, "device": device, "matching_ids": matches, "reason": reason,
                 "gallery_fixed": gallery,
                 "bootloader_unlocked": device["flash_locked"] == "0", "usb": read["connection"] in (None, "usb"),
                 # Only an `su` is root: the Magisk app alone is installed before rooting, to make the patch.
                 "magisk_root": bool(signs and "su" in signs["reasons"]),
+                "adb_root_possible": adb_root,
                 **_magisk_app(client, phone),
                 "flashing_available": bool(matches) and device["flash_locked"] == "0"}
     finally:

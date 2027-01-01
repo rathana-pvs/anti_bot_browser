@@ -301,6 +301,178 @@ async def run_warming(device, options: dict, log: Callable[..., None],
     return result
 
 
+REFRESH_WAIT_S = 6.0  # Facebook reloads the profile after a pull; the header's count comes with it
+# Pulls to refresh in one check: one to load the latest count, one more only when the header stayed unreadable.
+FOLLOWERS_MAX_REFRESHES = 2
+# Drags up to the profile's header before the refresh. A drag down at the top of the profile is itself a pull
+# to refresh, so this stays small and stops as soon as any header (a Page's or a person's) shows.
+HEADER_UP_SWIPES = 3
+HEADER_RELOAD_WAIT_S = 3.0  # an unreadable header right after a refresh is read again after this, not dragged
+
+
+PROFILE_SHOW_WAIT_S = 8.0  # after the profile tap, how long the profile has to show before the tap counts as missed
+
+
+def _header_on_screen(lines, width: float) -> bool:
+    """A profile header: its count line ("1.2K followers", "500 friends"). A feed post saying "friends" is not one."""
+    from phone import screen
+    return bool(screen.profile_count_line(lines) or screen.personal_header(lines) or screen.page_header(lines, width))
+
+
+def _profile_shown(lines, width: float) -> bool:
+    """The profile, positively: its header or its tabs, and no feed bar. open_profile alone also accepts a
+    screen that merely lacks the feed bar, which the feed shows too while its top bar is folded away."""
+    from phone import screen
+    if screen.feed_bar(lines):
+        return False
+    return bool(_header_on_screen(lines, width) or screen.match(lines, "Posts", exact=True)
+                or screen.match(lines, "All", exact=True))
+
+
+def _not_on_feed(lines, step: str) -> None:
+    """Stops the check on the feed: a drag or pull there would only refresh the feed."""
+    from phone import screen
+    if screen.feed_bar(lines):
+        raise StepFailed(f"followers check: the feed showed at {step}, not the profile; nothing more was refreshed")
+
+
+async def _profile_shows(flows: Flows) -> list | None:
+    """The screen's lines once the profile shows within PROFILE_SHOW_WAIT_S, else None. Nothing is dragged."""
+    device = flows.device
+    deadline = device.now() + PROFILE_SHOW_WAIT_S
+    while True:
+        await device.settle(timeout=2.0)
+        lines = await device.read()
+        if _profile_shown(lines, device.width):
+            return lines
+        if device.now() >= deadline:
+            return None
+        await device.sleep(1.0)
+
+
+async def _profile_from_menu(flows: Flows) -> None:
+    """The profile through Facebook's menu: its top card names the profile in use, and a tap on the name opens
+    it. The way in when the picture beside the composer does not (a ring round it opens the Page's story)."""
+    from phone.page_create import MENU_NAME_LEFT_PX, MENU_NAME_ROW_PX, SWITCHER_ARROW_X, menu_name_line
+    from phone.page_switch import PageSwitcher
+    device = flows.device
+    lines = await PageSwitcher(flows).open_menu()
+    name = menu_name_line(lines, device.pt(0, MENU_NAME_ROW_PX[0])[1], device.pt(0, MENU_NAME_ROW_PX[1])[1],
+                          device.pt(MENU_NAME_LEFT_PX, 0)[0], device.pt(SWITCHER_ARROW_X - 60, 0)[0])
+    if name is None:
+        device.snapshot("followers_check_no_menu_name")
+        raise StepFailed("followers check: the menu showed no profile name to open the profile from")
+    flows.log(event="followers_check", step="profile", via="menu", name=name.text.strip())
+    await device.tap(name.point)
+
+
+async def _open_profile_shown(flows: Flows) -> list:
+    """The account's profile, confirmed on screen before anything drags on it: first by the picture beside the
+    composer, then through the menu. When neither shows the profile the check fails without a single drag, so
+    the feed (or a story the picture opened) is never refreshed in its place."""
+    device = flows.device
+    await flows.open_profile(select_posts=False)
+    lines = await _profile_shows(flows)
+    if lines is not None:
+        return lines
+    flows.log(event="followers_check", step="profile", shown=False, via="picture")
+    device.snapshot("followers_check_no_profile_1")
+    await flows.discard_until_feed()  # closes what the tap opened (a story, a create screen)
+    await _profile_from_menu(flows)
+    lines = await _profile_shows(flows)
+    if lines is not None:
+        return lines
+    flows.log(event="followers_check", step="profile", shown=False, via="menu")
+    device.snapshot("followers_check_no_profile_2")
+    raise StepFailed("followers check: the profile did not open (the feed or another screen showed); nothing was refreshed")
+
+
+async def _to_header(flows: Flows, lines: list) -> tuple[list, bool]:
+    """The profile's lines with its header on screen, dragging up at most HEADER_UP_SWIPES times. Never drags
+    when the header already shows, since at the top of the profile a drag down refreshes it, and never on the feed."""
+    device = flows.device
+    for _ in range(HEADER_UP_SWIPES):
+        if _header_on_screen(lines, device.width):
+            return lines, True
+        _not_on_feed(lines, "the climb to the header")
+        await flows.scroll(device.pt(540, 800), device.pt(540, 2000))
+        await device.settle(timeout=2.0)
+        lines = await device.read()
+    found = _header_on_screen(lines, device.width)
+    if not found:
+        flows.log(event="followers_check", step="header", found=False)
+    return lines, found
+
+
+async def _pull_to_refresh(flows: Flows) -> None:
+    """One pull down at the top of the profile, so Facebook loads it again instead of showing the count it
+    kept from an earlier visit."""
+    device = flows.device
+    await flows.scroll(device.pt(540, 900), device.pt(540, 2000))
+    await device.sleep(1.5)  # the spinner shows before the reload starts
+    await device.settle(quiet=1.0, timeout=REFRESH_WAIT_S)
+    flows.log(event="followers_check", step="refresh")
+
+
+async def run_followers_check(device, log: Callable[..., None]) -> dict:
+    """Check followers: Facebook, the account's own profile, one read of its header, out. No browsing, so it is
+    quick and light. `completed` with ``account_snapshot`` (the Page's name and followers); `skipped` when the
+    account acts as the person (a friends count, no Page to read); `blocked` when it needs review; `failed`
+    when the header could not be read. Read-only: nothing is tapped but the profile picture."""
+    from phone import screen
+    flows = Flows(device, log)
+    result: dict = {"status": "failed", "stage": "open"}
+    try:
+        await flows.open_feed()
+        result["stage"] = "profile"
+        lines = await _open_profile_shown(flows)
+        lines, result["at_top"] = await _to_header(flows, lines)
+        snapshot = None
+        if screen.personal_header(lines):  # no Page to read: skipped before any refresh
+            result.update(status="skipped", reason="The account acts as the person, not a Page: switch it to its Page first.")
+        # Each round: one pull, then reads without dragging (a drag at the top would refresh again). A second
+        # pull only when the header stayed unreadable, so a check refreshes the profile at most twice.
+        refreshes = 0
+        while result["status"] != "skipped" and refreshes < FOLLOWERS_MAX_REFRESHES:
+            result["stage"] = "refresh"
+            _not_on_feed(lines, "the refresh")
+            await _pull_to_refresh(flows)
+            refreshes += 1
+            result["stage"] = "read"
+            for read in range(2):
+                if read:  # still loading: wait for it, do not drag
+                    await device.sleep(HEADER_RELOAD_WAIT_S)
+                await device.settle(timeout=2.0)
+                lines = await device.read()
+                _not_on_feed(lines, "the read")  # a feed post's "3 friends" is no personal header
+                if screen.personal_header(lines):
+                    result.update(status="skipped", reason="The account acts as the person, not a Page: switch it to its Page first.")
+                    break
+                snapshot = screen.page_header(lines, device.width)
+                if snapshot and "followers" in snapshot:
+                    break
+            if snapshot and "followers" in snapshot:
+                break
+        result["refreshes"] = refreshes
+        result["refreshed"] = refreshes > 0
+        if result["status"] != "skipped":
+            if snapshot and "followers" in snapshot:
+                result.update(status="completed", followers=snapshot["followers"], page_name=snapshot.get("name"),
+                              account_snapshot=snapshot)
+            else:
+                device.snapshot("followers_check_unreadable")
+                result["reason"] = "The Page's follower count was not readable on its profile."
+    except AccountBlocked as blocked:
+        result.update(status="blocked", reason=str(blocked), **blocked_fields(blocked))
+    except (StepFailed, PhoneError, AdbError) as failure:
+        result["reason"] = str(failure)[:400]
+    except Exception as failure:
+        result["reason"] = f"{type(failure).__name__}: {failure}"[:400]
+    log(event="followers_check", status=result["status"], followers=result.get("followers"), reason=result.get("reason"))
+    await _home(flows)
+    return result
+
+
 async def _comment_after_publish(flows: Flows, item: PostItem, published_at: float) -> dict:
     """The first comment inside the post's own job. The post is already confirmed, so nothing here may
     turn it back into failed or uncertain: a stopped account or a broken step only decides the comment."""

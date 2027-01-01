@@ -19,6 +19,8 @@ export interface WarmingOptions {
   create_page?: boolean;
   /** Switch to Page: a phone account on the person's profile switches into its first Page, not a warm-up. */
   switch_page?: boolean;
+  /** Check followers: a phone account reads its Page's follower count once, no browsing; not a warm-up. */
+  check_followers?: boolean;
 }
 
 export interface AutomationLog {
@@ -422,7 +424,7 @@ export interface AdaptiveLimitsUpdate {
 
 export type QueueWaitReason = 'scheduled' | 'planned' | 'replanning' | 'active_hours' | 'active_hours_limit' | 'travelling' | 'on_hold'
   | 'waiting_for_visit' | 'previous_post' | 'rest_between_posts' | 'network_recovery' | 'waiting_for_slot' | 'waiting_for_phone' | 'waiting_for_pc' | 'starting' | 'prepared'
-  | 'paused' | 'phone_rooted' | 'phone_offline';
+  | 'paused' | 'phone_rooted' | 'phone_offline' | 'phone_starting';
 
 export interface CreateBatchParams {
   name: string;

@@ -50,7 +50,7 @@ export function pageCells(snapshot: FacebookPageSnapshot | null | undefined, now
   }
   const seen = seenAgo(snapshot.seen_at, now);
   const kind = snapshot.kind === 'page' ? 'Page' : snapshot.kind === 'personal' ? 'Personal profile' : 'Profile';
-  const pageHint = snapshot.name ? `${kind}: ${snapshot.name}${seen ? ` · seen ${seen} while warming` : ''}`
+  const pageHint = snapshot.name ? `${kind}: ${snapshot.name}${seen ? ` · seen ${seen}` : ''}`
     : 'Facebook shows this Page’s name in a script the browser can’t display, so only the follower count was read.';
   const followers = typeof snapshot.followers === 'number' ? snapshot.followers : null;
   const followersSeen = seenAgo(snapshot.followers_seen_at ?? snapshot.seen_at, now);
@@ -59,7 +59,7 @@ export function pageCells(snapshot: FacebookPageSnapshot | null | undefined, now
     pageHint,
     followers: followers === null ? '—' : shortCount(followers),
     followersHint: followers === null ? 'Facebook did not show a follower count on the last visit.'
-      : `${followers.toLocaleString('en-US')} followers${followersSeen ? ` · seen ${followersSeen} while warming` : ''}`,
+      : `${followers.toLocaleString('en-US')} followers${followersSeen ? ` · seen ${followersSeen}` : ''}`,
     sortName: snapshot.name ?? null,
     sortFollowers: followers,
   };

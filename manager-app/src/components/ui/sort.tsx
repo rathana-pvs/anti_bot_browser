@@ -28,7 +28,13 @@ export function compareValues(a: string | number | null | undefined, b: string |
 export function sortRows<T, K extends string>(rows: T[], sort: SortState<K> | null, value: (row: T, key: K) => string | number | null | undefined): T[] {
   if (!sort) return rows;
   const direction = sort.dir === 'asc' ? 1 : -1;
-  return [...rows].sort((a, b) => direction * compareValues(value(a, sort.key), value(b, sort.key)));
+  return [...rows].sort((a, b) => {
+    const left = value(a, sort.key);
+    const right = value(b, sort.key);
+    // Empty values stay at the bottom in both directions.
+    if (left == null || right == null) return compareValues(left, right);
+    return direction * compareValues(left, right);
+  });
 }
 
 /** A clickable column header. Shows a direction arrow when active, and a faint one on hover otherwise. */

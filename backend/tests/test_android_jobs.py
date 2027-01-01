@@ -557,6 +557,47 @@ def test_switch_to_page_runs_are_queued_once_per_account():
     assert queue["daily_batches"][0]["posts"][0]["warming_options"]["switch_page"] is True
 
 
+def test_check_followers_runs_its_own_task_and_records_the_reading(world, monkeypatch):
+    from backend.services import facebook_page, followers_check
+    seen, recorded = [], []
+    monkeypatch.setattr(facebook_page, "record_from_result", lambda pid, result, eid=None: recorded.append(result))
+
+    async def fake(args, record, on_event, hold=None):
+        seen.append(args)
+        return {"status": "completed", "followers": 1200, "page_name": "Lens News",
+                "account_snapshot": {"kind": "page", "name": "Lens News", "followers": 1200}}
+    monkeypatch.setattr(android_jobs, "_run_runner", fake)
+    result = asyncio.run(android_jobs.execute_queue_phone(warming_claim(world, dict(followers_check.RUN_OPTIONS))))
+    ex = execution(world)
+    assert result["status"] == "completed" and ex["status"] == "completed"
+    assert seen[0][seen[0].index("--task") + 1] == "check_followers" and "--warming-options" not in seen[0]
+    assert ex["followers"] == 1200 and ex["page_name"] == "Lens News"
+    assert recorded[0]["account_snapshot"]["followers"] == 1200
+
+
+def test_check_followers_on_the_persons_profile_is_skipped_not_failed(world, monkeypatch):
+    from backend.services import followers_check
+
+    async def fake(args, record, on_event, hold=None):
+        return {"status": "skipped", "reason": "The account acts as the person, not a Page: switch it to its Page first."}
+    monkeypatch.setattr(android_jobs, "_run_runner", fake)
+    result = asyncio.run(android_jobs.execute_queue_phone(warming_claim(world, dict(followers_check.RUN_OPTIONS))))
+    assert result["status"] == "skipped_unsupported" and "acts as the person" in execution(world)["error"]
+
+
+def test_check_followers_runs_are_queued_once_per_account():
+    from backend.services import account_health, followers_check
+    queue = {"daily_batches": []}
+    now = datetime.now(timezone.utc)
+    first = followers_check.add_run(queue, "acc1", now)
+    followers_check.add_run(queue, "acc2", now)
+    assert len(queue["daily_batches"]) == 1 and len(queue["daily_batches"][0]["posts"]) == 2
+    assert followers_check.open_run(queue, "acc1") is first
+    post = queue["daily_batches"][0]["posts"][0]
+    assert post["warming_options"]["check_followers"] is True
+    assert account_health.history_kind(post) == "followers_check"  # never counted as a warm-up visit
+
+
 # --- upload rechecks -------------------------------------------------------------------------------
 
 def _reel(world):

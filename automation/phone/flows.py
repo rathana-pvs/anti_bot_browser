@@ -1092,7 +1092,7 @@ class Flows:
                     cell = (tile[0] + dev.pt(GRID_CELL_PX, 0)[0], tile[1])
                     self.log(event="reel picker", layout="selected media", action="tap the cell after View all media")
                 await dev.tap(cell)
-                button, lines = await self._wait_reel_editor()
+                button, lines = await self._wait_reel_editor(retap=(found, cell))
                 if button:
                     break
                 if _reel_composer_shown(lines):
@@ -1164,15 +1164,25 @@ class Flows:
         await dev.tap(again)
         return await self.wait_for("reel picker", anchors, exact=True, timeout=15)
 
-    async def _wait_reel_editor(self, timeout: float = 30.0) -> tuple[screen.ActionButton | None, list[Line]]:
+    async def _wait_reel_editor(self, timeout: float = 30.0, retap: tuple[str, Point] | None = None,
+                                retap_after: float = 10.0) -> tuple[screen.ActionButton | None, list[Line]]:
         """Until the editor's step-forward button shows (returned), or None: the unfinished-reel prompt, or the
         composer opened with no editor before it. The composer is checked before the button, as its own
-        Share now is blue and must not be taken for an editor that would post."""
+        Share now is blue and must not be taken for an editor that would post.
+        `retap` is the picker's anchor and the video cell tapped: a picker still up after `retap_after`
+        seconds ignored that tap (its grid still drawing a video just added), so the cell is tapped once more."""
         dev = self.device
-        deadline = dev.now() + timeout
+        start = dev.now()
+        deadline = start + timeout
         lines: list[Line] = []
         while dev.now() < deadline:
             lines = await dev.read()
+            if retap and dev.now() - start >= retap_after and match(lines, retap[0]) and match(lines, "Select multiple"):
+                self.log(event="retry", step="reel picker", action="tap the video again", reason="the picker is still up")
+                await dev.tap(retap[1])
+                retap = None
+                await dev.sleep(0.6)
+                continue
             if match(lines, screen.LEFT_UNFINISHED) or _reel_composer_shown(lines):
                 return None, lines
             if _reel_composer_loading(lines):

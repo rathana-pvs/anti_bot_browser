@@ -105,6 +105,8 @@ def _wait_message(serial: str) -> str:
         return android_devices.OFFLINE_MESSAGE
     if android_devices.phone_rooted(serial):
         return "ADB on the phone runs as root; the job waits until root is turned off"
+    if android_devices.phone_starting(serial):
+        return android_devices.STARTING_MESSAGE
     return "The phone is running another job"
 
 
@@ -466,8 +468,9 @@ async def execute_queue_warming(claim_res: dict) -> dict:
     add_email = options["add_email"] and not fill_page
     create_page = options["create_page"] and not fill_page and not add_email
     switch_page = options["switch_page"] and not fill_page and not add_email and not create_page
+    check_followers = options["check_followers"] and not (fill_page or add_email or create_page or switch_page)
     task = ("page_info" if fill_page else "email" if add_email else "page_create" if create_page
-            else "page_switch" if switch_page else "warming")
+            else "page_switch" if switch_page else "followers_check" if check_followers else "warming")
     # Create Page is not idempotent: once its runner started, a run with no result may have made the Page.
     runner = {"started": False}
 
@@ -556,6 +559,8 @@ async def execute_queue_warming(claim_res: dict) -> dict:
                     "--evidence-dir", str(evidence)]
         elif switch_page:
             args = ["--serial", serial, "--user", str(user_id), "--task", "switch_page", "--evidence-dir", str(evidence)]
+        elif check_followers:
+            args = ["--serial", serial, "--user", str(user_id), "--task", "check_followers", "--evidence-dir", str(evidence)]
         else:
             args = ["--serial", serial, "--user", str(user_id), "--task", "warming", "--profile", profile_id,
                     "--warming-options", json.dumps(options), "--evidence-dir", str(evidence)]
@@ -570,6 +575,8 @@ async def execute_queue_warming(claim_res: dict) -> dict:
             if switch_page:
                 # "already_page" (nothing tapped) or "switched", and the Page it ended on.
                 common.update(page_switch=result.get("page"), page_name=result.get("page_name"))
+            if check_followers:
+                common.update(followers=result.get("followers"), page_name=result.get("page_name"))
             return finish("completed", None, result, **common)
         if outcome == "blocked":
             # Attention and on hold. A Create Page run that may have tapped Create stays for review.
@@ -582,6 +589,10 @@ async def execute_queue_warming(claim_res: dict) -> dict:
         if create_page and outcome == "uncertain":
             record["status"] = "uncertain"
             return finish("uncertain", result.get("reason"), result, **common)
+        if check_followers and outcome == "skipped":
+            # The account acts as the person: no Page header to read until it is switched.
+            record["status"] = "skipped"
+            return finish("skipped_unsupported", result.get("reason"), result, **common)
         if switch_page and outcome == "skipped":
             # The switcher listed no Page: a retry would not help.
             record["status"] = "skipped"

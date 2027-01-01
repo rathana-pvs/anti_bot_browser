@@ -215,3 +215,71 @@ def test_legacy_migration_happens_only_once():
     asyncio.run(life.recover(stop, AsyncMock()))
     life.import_legacy_owners(queue)
     assert life.snapshot() == {}
+
+
+class _Proc:
+    def __init__(self, returncode=None):
+        self.returncode = returncode
+
+
+def _running_record(token, status='running', returncode=None):
+    svc.active_automation_tasks['profile-1'] = {
+        'profile_id': 'profile-1', 'status': status, 'container_owner_token': token,
+        'process': _Proc(returncode),
+    }
+
+
+def _sweep():
+    stop = AsyncMock(return_value={'stopped': True})
+    terminate = AsyncMock()
+    asyncio.run(life.recover(stop, terminate, worker_alive=svc._owned_worker_alive))
+    return stop, terminate
+
+
+def test_lapsed_heartbeat_spares_a_live_local_worker(monkeypatch):
+    """A slow backend that missed heartbeats must not kill a post mid-verification."""
+    token = own()
+    _running_record(token)
+    lapsed = life.snapshot()['profile-1']['heartbeat_expires_at'] + 5
+    monkeypatch.setattr(life.time, 'time', lambda: lapsed)
+    stop, terminate = _sweep()
+    terminate.assert_not_awaited()
+    stop.assert_not_awaited()
+    assert life.snapshot()['profile-1']['heartbeat_expires_at'] == lapsed + life.HEARTBEAT_SECONDS
+
+
+@pytest.mark.parametrize('status,returncode', [('running', 0), ('stale', None)])
+def test_lapsed_heartbeat_still_recovers_exited_or_stale_worker(monkeypatch, status, returncode):
+    token = own()
+    _running_record(token, status, returncode)
+    lapsed = life.snapshot()['profile-1']['heartbeat_expires_at'] + 5
+    monkeypatch.setattr(life.time, 'time', lambda: lapsed)
+    stop, terminate = _sweep()
+    terminate.assert_awaited_once_with('profile-1', token)
+    stop.assert_awaited_once()
+
+
+def test_live_worker_is_still_stopped_at_the_absolute_deadline(monkeypatch):
+    token = own()
+    _running_record(token)
+    deadline = life.snapshot()['profile-1']['hard_deadline_at']
+    monkeypatch.setattr(life.time, 'time', lambda: deadline + 1)
+    stop, terminate = _sweep()
+    terminate.assert_awaited_once_with('profile-1', token)
+    stop.assert_awaited_once()
+
+
+def test_every_expired_worker_is_signalled_before_any_container_stop(monkeypatch):
+    first = own()
+    second = life.acquire('profile-2', 'exec-2')
+    life.mark_used('profile-2', second)
+    lapsed = max(owner['heartbeat_expires_at'] for owner in life.snapshot().values()) + 5
+    monkeypatch.setattr(life.time, 'time', lambda: lapsed)
+    events = []
+    async def terminate(profile_id, _token):
+        events.append(('terminate', profile_id))
+    async def stop(profile_id):
+        events.append(('stop', profile_id))
+        return {'stopped': True}
+    asyncio.run(life.recover(stop, terminate, worker_alive=svc._owned_worker_alive))
+    assert [kind for kind, _ in events] == ['terminate', 'terminate', 'stop', 'stop']

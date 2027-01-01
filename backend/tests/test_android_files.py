@@ -215,6 +215,7 @@ def test_a_refused_file_stops_the_transfer_instead_of_waiting_for_adb(account, m
 
 def test_a_phone_out_of_gallery_markers_is_explained(account, monkeypatch):
     monkeypatch.setattr(android_files, "RETRY_DELAY_S", 0)
+    monkeypatch.setattr(android_files, "turn_gallery_markers_off", lambda client, serial: False)   # no su
     _, photo = account
     phone = FakePhone()
     phone.stalls, phone.media_state, phone.media_error, phone.log = True, "failed", SCALAR, MARKERS_FULL_LOG
@@ -331,3 +332,48 @@ def test_the_phones_log_is_filtered_before_it_is_cut(monkeypatch):
     log = android_files._read_gallery_log(Phone(), "PIXEL")
     assert "-t" not in asked[0] and "MediaProvider:E" in asked[0]
     assert log.splitlines() == [f"E/MediaProvider( 1): line {n}" for n in (7, 8, 9)]
+
+
+class SuPhone:
+    """Answers getprop and a setprop through su, as a rooted Samsung does."""
+
+    def __init__(self, su="/system/bin/su", value=""):
+        self.su, self.value, self.commands = su, value, []
+
+    def su_path(self, serial):
+        return self.su
+
+    def shell(self, serial, *command, timeout=None):
+        line = " ".join(command)
+        self.commands.append(line)
+        if line == f"getprop {android_files.GALLERY_PROP}":
+            return self.value + "\n"
+        if line == f"{self.su} -c 'setprop {android_files.GALLERY_PROP} false'":
+            self.value = "false"
+            return ""
+        raise AssertionError(line)
+
+
+def test_the_gallery_markers_are_turned_off_through_su():
+    phone = SuPhone()
+    assert android_files.turn_gallery_markers_off(phone, "R3CM40PSWKZ") is True
+    assert phone.value == "false"
+
+
+@pytest.mark.parametrize("phone", [SuPhone(su=None), SuPhone(value="false")], ids=["no su", "already off"])
+def test_the_markers_are_left_alone_without_su_or_when_already_off(phone):
+    assert android_files.turn_gallery_markers_off(phone, "R3CM40PSWKZ") is False
+    assert not any("setprop" in line for line in phone.commands)
+
+
+def test_a_phone_out_of_markers_is_fixed_through_su_and_saved_again(account, monkeypatch):
+    monkeypatch.setattr(android_files, "RETRY_DELAY_S", 0)
+    _, photo = account
+    phone = FakePhone()
+    phone.media_states = ["failed", "failed", "saved"]
+    phone.media_error, phone.log = SCALAR, MARKERS_FULL_LOG
+    fixes = []
+    monkeypatch.setattr(android_files, "turn_gallery_markers_off", lambda client, serial: fixes.append(serial) or True)
+    record = android_files.copy_file("profile_020", photo, "a.jpg", client=phone)
+    assert fixes == ["PIXEL"] and len(phone.written) == 3
+    assert record["uri"] == "content://media/external/images/media/77"

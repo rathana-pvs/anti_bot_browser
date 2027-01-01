@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
-import { ArrowLeftRight, BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, Mail, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldAlert, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
+import { ArrowLeftRight, BarChart3, BatteryCharging, BatteryMedium, Check, ChevronRight, CircleAlert, Loader2, Copy, Cpu, Flag, Mail, MemoryStick, ScanSearch, Monitor, PencilLine, Plus, Power, RefreshCw, ScanLine, ShieldAlert, ShieldCheck, Smartphone, Thermometer, Trash2, Usb, UserRound, Users, Wifi } from 'lucide-react';
 import { AndroidDevice, AndroidUserRow, DeviceListResponse } from '../../types/device';
 import { AutoWarmingDevice, AutoWarmingSummary } from '../../types/automation';
 import { Profile, SystemStats } from '../../types/profile';
@@ -24,7 +24,7 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { openEmailUpdate } from '../../services/emailUpdate';
 import { CreatePageOnPhoneDialog } from '../../modules/page-manager/CreatePageOnPhoneDialog';
-import { switchOnPhone } from '../../services/pageManager';
+import { checkFollowersOnPhone, switchOnPhone } from '../../services/pageManager';
 import { EmptyState } from '../ui/EmptyState';
 import { IconButton } from '../ui/IconButton';
 import { useAppDialog } from '../ui/AppDialogProvider';
@@ -922,6 +922,24 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
     }
   };
 
+  const [checkingFollowers, setCheckingFollowers] = useState(false);
+  const checkTickedFollowers = async () => {
+    const targets = linked.filter(user => ticked.has(user.profile_id!));
+    if (!targets.length) return;
+    setCheckingFollowers(true);
+    try {
+      const { queued, refused } = await checkFollowersOnPhone(targets.map(user => user.profile_id!));
+      const nameOf = (id: string) => targets.find(user => user.profile_id === id)?.profile_name || id;
+      const skipped = Object.entries(refused).map(([id, reason]) => `${nameOf(id)}: ${reason}`);
+      if (queued.length) showToast(`Queued Check followers for ${queued.length === 1 ? nameOf(queued[0].profile_id) : `${queued.length} accounts`}. The count shows on Accounts and in Page Manager.`, 'success');
+      if (skipped.length) await showAlert(skipped.join(' · '), { title: queued.length ? 'Some accounts were not queued' : 'Nothing was queued', variant: 'warning' });
+    } catch (error) {
+      await showAlert(error instanceof Error ? error.message : 'Could not queue Check followers', { title: 'Check followers', variant: 'danger' });
+    } finally {
+      setCheckingFollowers(false);
+    }
+  };
+
   const removeTicked = async () => {
     const targets = linked.filter(user => ticked.has(user.profile_id!));
     if (!targets.length) return;
@@ -1013,6 +1031,11 @@ function UsersTable({ device, profiles, proxies, onView, onSwitch, switchingUser
         title={ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Each ticked account on the person’s profile switches into its first Page. An account already on a Page is marked done.'}
         onClick={() => void switchTickedToPage()}>
         {!switchingPages && <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />}Switch to Page{ticked.size ? ` (${ticked.size})` : ''}</Button>}
+      {linked.length > 0 && <Button size="sm" variant="outline" loading={checkingFollowers}
+        disabled={removing || batchRunning || checkingFollowers || ticked.size === 0}
+        title={ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Each ticked account opens its Page’s profile and reads the follower count once. No browsing, so it is quick.'}
+        onClick={() => void checkTickedFollowers()}>
+        {!checkingFollowers && <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />}Check followers{ticked.size ? ` (${ticked.size})` : ''}</Button>}
       {linked.length > 0 && <Button size="sm" variant="outline" className="text-red-300 hover:text-red-200" loading={removing}
         disabled={removing || ticked.size === 0 || device.state !== 'device' || !!device.health?.adb_root}
         title={device.state !== 'device' ? 'Connect the phone to clean its users first.' : device.health?.adb_root ? 'Turn off rooted ADB before cleaning accounts.' : ticked.size === 0 ? 'Tick linked accounts in the table first' : 'Clear every app’s data and media in the selected users, then remove their PC accounts and free their proxies.'}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { setIds, useRangeSelect } from '../../hooks/useRangeSelect';
-import { ChevronDown, ChevronRight, ExternalLink, FileUp, Flag, FolderOpen, FolderPlus, ListChecks, Loader2, Monitor, Plus, Rows3, Search, Smartphone, Users, X } from 'lucide-react';
+import { ExternalLink, FileUp, Flag, FolderOpen, FolderPlus, ListChecks, Loader2, Plus, Search, Users, X } from 'lucide-react';
 import { Profile } from '../../types/profile';
 import { ProxyItem, proxyAddressLabel, proxyHolders } from '../../types/proxy';
 import { QueueExecutionItem } from '../../types/automation';
@@ -27,14 +27,12 @@ import { DeviceChip } from './DeviceChip';
 import { ProxyShareBadge } from './ProxyShareBadge';
 import { pageCells } from './facebookPage';
 import { PageName, fetchPageNames } from '../../services/pageManager';
-import { DeviceEntry, PC_DEVICE, deviceEntries, deviceKeyOf, deviceSummary } from './accountDevices';
+import { DeviceEntry, PC_DEVICE, deviceEntries, deviceKeyOf } from './accountDevices';
 import { DeviceList } from './DeviceList';
 import type { ActionMenuItem } from '../ui/ActionMenu';
 
 /** Folder value of a device's folder: the prefix, then This PC's key or a phone's serial. */
 const DEVICE_FOLDER_PREFIX = 'device:';
-const GROUP_BY_DEVICE_KEY = 'accounts.groupByDevice';
-const readGroupByDevice = () => { try { return localStorage.getItem(GROUP_BY_DEVICE_KEY) === '1'; } catch { return false; } };
 
 type StatusFilter = 'all' | 'running' | 'stopped';
 type AccountSortKey = 'name' | 'page' | 'followers' | 'device' | 'status' | 'network' | 'period';
@@ -73,7 +71,7 @@ function accountSortValue(profile: Profile, key: AccountSortKey,
   }
 }
 
-export function AccountsPage({ active = true, profiles, proxies, devices, groups, executions, handlers, folderHandlers, busyIds, onCreate, onImport, onOpenDevice, deviceFocus, onDeviceFocused }: {
+export function AccountsPage({ active = true, profiles, proxies, devices, groups, executions, handlers, folderHandlers, busyIds, onCreate, onImport, onOpenDevice, onOpenPage, deviceFocus, onDeviceFocused }: {
   active?: boolean;
   profiles: Profile[]; proxies: ProxyItem[]; devices: AndroidDevice[]; groups: string[]; executions: QueueExecutionItem[];
   handlers: AccountHandlers; folderHandlers: FolderHandlers;
@@ -84,14 +82,14 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
   onImport: () => void;
   /** Opens the Devices page on this phone serial, or on This PC when null. */
   onOpenDevice: (serial: string | null) => void;
+  /** Opens Page Manager on one Page, by its Page ID. */
+  onOpenPage?: (pageId: string) => void;
   /** Set by the Devices page's View accounts: shows only that device's accounts. */
   deviceFocus?: { key: string } | null;
   /** Called once deviceFocus is applied, so coming back to the list later doesn't apply it again. */
   onDeviceFocused?: () => void;
 }) {
   const [status, setStatus] = useState<StatusFilter>('all');
-  const [groupByDevice, setGroupByDevice] = useState(readGroupByDevice);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [folder, setFolder] = useState(ALL_FOLDERS);
   const [search, setSearch] = useState('');
   const [pageFilter, setPageFilter] = useState(ANY_PAGE);
@@ -173,10 +171,6 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
     setProxyFilter(null);
     onDeviceFocused?.();
   }, [deviceFocus]); // eslint-disable-line react-hooks/exhaustive-deps
-  const setGrouping = (on: boolean) => {
-    setGroupByDevice(on);
-    try { localStorage.setItem(GROUP_BY_DEVICE_KEY, on ? '1' : '0'); } catch { /* remembered for this visit only */ }
-  };
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -197,17 +191,6 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
     if (sort) return sortRows(filtered, sort, (p, key) => accountSortValue(p, key, { devices, proxies, activity, pages: pageNames }));
     return filtered.sort((a, b) => Number(!a.group) - Number(!b.group) || (a.group || '').localeCompare(b.group || '') || a.name.localeCompare(b.name));
   }, [profiles, devices, proxies, status, deviceFilter, folder, search, stages, inStage, stageFilter, sort, activity, filterProxy, pageNames, pageFilter]);
-
-  // Grouped, each device's accounts keep the list's order under that device's header.
-  const sections = useMemo(() => {
-    if (!groupByDevice) return null;
-    const byDevice = new Map<string, Profile[]>();
-    visible.forEach(p => {
-      const key = deviceKeyOf(p, devices);
-      byDevice.set(key, [...(byDevice.get(key) ?? []), p]);
-    });
-    return deviceList.filter(entry => byDevice.has(entry.key)).map(entry => ({ entry, rows: byDevice.get(entry.key)! }));
-  }, [groupByDevice, visible, devices, deviceList]);
 
   const attentionCount = profiles.filter(p => stages.get(p.id)?.stage === 'attention').length;
   const runningCount = profiles.filter(p => p.status === 'running').length;
@@ -265,7 +248,7 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
     void folderHandlers.moveTo(moving, target).then(done => { if (done && draggedSelection) clearSelection(); });
   };
 
-  const renderRow = (profile: Profile) => <AccountRow key={profile.id} profile={profile} devices={devices} workingPage={workingPage(profile, pageNames)}
+  const renderRow = (profile: Profile) => <AccountRow key={profile.id} profile={profile} devices={devices} workingPage={workingPage(profile, pageNames)} onOpenPage={onOpenPage}
     onOpenDevice={() => { const key = deviceKeyOf(profile, devices); onOpenDevice(key === PC_DEVICE ? null : key); }} activity={activity.get(profile.id)!} stage={stages.get(profile.id)!}
             network={networkSignal(profile, proxies)} proxyShare={<ProxyShareBadge profile={profile} proxies={proxies} profiles={profiles}
               active={!!filterProxy && proxyHolders(filterProxy).includes(profile.id)} onFilter={toggleProxyFilter} />} selected={selected.has(profile.id)} busy={busyIds.has(profile.id)} onToggle={shiftKey => toggle(profile.id, shiftKey)}
@@ -333,9 +316,7 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
             <X className="h-3 w-3" aria-hidden="true" />
           </button>
         </>}
-        {deviceList.length > 1 && <button type="button" aria-pressed={groupByDevice} onClick={() => setGrouping(!groupByDevice)} title="Show each device's accounts under its own header"
-          className={cn(chip(groupByDevice), 'ml-auto inline-flex items-center gap-1.5')}><Rows3 className="h-3 w-3" aria-hidden="true" />Group by device</button>}
-        <div role="radiogroup" aria-label="Activity period" className={cn('flex items-center gap-2', deviceList.length > 1 ? 'ml-3' : 'ml-auto')}>
+        <div role="radiogroup" aria-label="Activity period" className="ml-auto flex items-center gap-2">
           <span className="text-[11px] text-zinc-500">{totals.posted} posted{totals.warmed ? ` · ${totals.warmed} warmed` : ''}</span>
           <div className="flex rounded-control border border-zinc-800 bg-zinc-950 p-0.5">
             {PERIOD_OPTIONS.map(option => <button key={option.value} type="button" role="radio" aria-checked={period === option.value}
@@ -376,33 +357,7 @@ export function AccountsPage({ active = true, profiles, proxies, devices, groups
             {stageFilter && !search && status === 'all' ? 'No accounts are in this stage right now.'
               : filterDevice && !search && status === 'all' ? 'No accounts on this device yet.'
               : folder !== ALL_FOLDERS && !search && status === 'all' ? 'This folder is empty. Drag accounts here, or use Move to folder.' : 'No accounts match these filters.'}</p>}
-          {sections
-            ? sections.map(({ entry, rows }) => {
-              const closed = collapsed.has(entry.key);
-              const Icon = entry.kind === 'pc' ? Monitor : Smartphone;
-              return <section key={entry.key} aria-label={`${entry.label} accounts`}>
-                <div onContextMenu={(event) => menu.open(event, deviceMenu(entry), entry.label)}
-                  className="flex items-center gap-2 border-b border-zinc-800 bg-zinc-900/60 px-3 py-2 text-xs">
-                  <button type="button" aria-expanded={!closed} onClick={() => setCollapsed(current => {
-                    const next = new Set(current);
-                    if (next.has(entry.key)) next.delete(entry.key); else next.add(entry.key);
-                    return next;
-                  })} className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-                    {closed ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500" />}
-                    <Icon className={cn('h-3.5 w-3.5 shrink-0', entry.kind === 'pc' ? 'text-violet-300' : 'text-teal-300')} aria-hidden="true" />
-                    <span className="truncate font-semibold text-zinc-100">{entry.label}</span>
-                    {entry.kind === 'phone' && <span className={cn('rounded-full px-1.5 py-px text-[10px]',
-                      entry.online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-zinc-800 text-zinc-400')}>{entry.online ? 'Online' : entry.online === false ? 'Offline' : 'Not connected'}</span>}
-                    <span className="truncate text-[11px] text-zinc-500">
-                      {entry.kind === 'pc' ? deviceSummary(entry) : deviceSummary(entry).split(' · ').slice(0, 1).join('')}
-                      {' · '}{rows.length === entry.count ? `${rows.length} account${rows.length === 1 ? '' : 's'}` : `${rows.length} of ${entry.count} shown`}</span>
-                  </button>
-                  <ActionMenu items={deviceMenu(entry)} ariaLabel={`Actions for ${entry.label}`} className="[&>button]:min-h-7 [&>button]:border-transparent [&>button]:px-1.5" />
-                </div>
-                {!closed && rows.map(renderRow)}
-              </section>;
-            })
-            : visible.map(renderRow)}
+          {visible.map(renderRow)}
         </div>
       </div>
     </div>
@@ -419,10 +374,12 @@ function Signal({ signal, onOpenQueue }: { signal: HealthSignal; onOpenQueue?: (
     : <span title={signal.hint} className={cn('whitespace-nowrap', TONE_CLASS[signal.tone])}>{signal.label}</span>;
 }
 
-function AccountRow({ profile, devices, workingPage: worksAs, onOpenDevice, network, proxyShare, activity, stage, selected, busy, onToggle, onOpen, onOpenQueue, onDragStart, menuItems, onContextMenu, onMenuKey }: {
+function AccountRow({ profile, devices, workingPage: worksAs, onOpenPage, onOpenDevice, network, proxyShare, activity, stage, selected, busy, onToggle, onOpen, onOpenQueue, onDragStart, menuItems, onContextMenu, onMenuKey }: {
   profile: Profile; devices: AndroidDevice[];
   /** The Page Manager Page this account works as, if any. */
   workingPage: AccountPage | null;
+  /** Opens that Page in Page Manager when the Page chip is clicked. */
+  onOpenPage?: (pageId: string) => void;
   /** Opens the account's device on the Devices page. */
   onOpenDevice: () => void; network: HealthSignal; proxyShare: React.ReactNode; activity: AccountActivity; stage: StageView; selected: boolean; busy: boolean;
   onToggle: (shiftKey?: boolean) => void; onOpen: () => void; onOpenQueue: () => void; onDragStart: (event: React.DragEvent) => void; menuItems: () => ReturnType<typeof accountMenu>;
@@ -446,15 +403,23 @@ function AccountRow({ profile, devices, workingPage: worksAs, onOpenDevice, netw
       <Checkbox checked={selected} onCheckedChange={() => onToggle()} ariaLabel={`Select ${profile.name}`} className="pointer-events-none" />
     </span>
     <div className="min-w-0">
-      <p className="flex items-center gap-1.5 truncate font-medium text-zinc-100">
-        {isAndroid(profile) && <Smartphone className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-label="Phone account" />}{profile.name}</p>
+      <p className="truncate font-medium text-zinc-100">{profile.name}</p>
       <p className="flex min-w-0 items-center gap-1.5 text-[11px] text-zinc-500"><StageBadge view={stage} compact quietReady />
         <span className="truncate">{profile.group || 'No folder'}</span></p>
     </div>
     {worksAs
-      ? <div className="flex min-w-0 items-center gap-1 text-[11px] text-zinc-300"
-        title={`${worksAs.adminOnly ? 'Admin of' : 'Works as'} ${worksAs.name} (Page ID ${worksAs.page_id}) in Pages.${page.sortName ? ` Last read on Facebook: ${page.page}.` : ''}`}>
-        <Flag className={cn('h-3 w-3 shrink-0', worksAs.adminOnly ? 'text-zinc-500' : 'text-blue-400')} aria-label={worksAs.adminOnly ? 'Admin of Page' : 'Working Page'} /><span className="truncate">{worksAs.name}</span></div>
+      ? (() => {
+          const chipTitle = `${worksAs.adminOnly ? 'Admin of' : 'Works as'} ${worksAs.name} (Page ID ${worksAs.page_id}) in Pages.${page.sortName ? ` Last read on Facebook: ${page.page}.` : ''}`;
+          const flag = <Flag className={cn('h-3 w-3 shrink-0', worksAs.adminOnly ? 'text-zinc-500' : 'text-blue-400')} aria-hidden="true" />;
+          return onOpenPage && worksAs.page_id
+            ? <button type="button" onClick={(e) => { e.stopPropagation(); onOpenPage(worksAs.page_id); }}
+                title={`Open ${worksAs.name} in Page Manager. ${chipTitle}`}
+                aria-label={`${worksAs.adminOnly ? 'Admin of Page' : 'Working Page'} ${worksAs.name}, open in Page Manager`}
+                className="flex min-w-0 items-center gap-1 text-left text-[11px] text-zinc-300 underline-offset-2 hover:text-blue-300 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500">
+                {flag}<span className="truncate">{worksAs.name}</span></button>
+            : <div className="flex min-w-0 items-center gap-1 text-[11px] text-zinc-300" title={chipTitle}>
+                {flag}<span className="truncate">{worksAs.name}</span></div>;
+        })()
       : <div className="min-w-0 truncate text-[11px] text-zinc-300" title={page.pageHint}>{page.page}</div>}
     <div className="text-[11px] tabular-nums text-zinc-300" title={page.followersHint}>{page.followers}</div>
     <div className="min-w-0"><DeviceChip profile={profile} devices={devices} onClick={onOpenDevice} /></div>

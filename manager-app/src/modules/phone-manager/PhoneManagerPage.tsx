@@ -1273,8 +1273,13 @@ const KIND: Record<OwnBackup['kind'], string> = { backup: 'Backup', before_resto
 
 type BackupGroup = { key: string; uid: string | null; name: string | null; backups: OwnBackup[] };
 /** Filters of the restore pickers, read from who uses each identity's newest backup. */
-type RestoreFilter = IdentityFilter | 'pc_account' | 'phone_account';
-const RESTORE_FILTERS: { value: RestoreFilter; label: string; test: (group: BackupGroup) => boolean }[] = [
+type RestoreFilter = IdentityFilter | 'pc_account' | 'phone_account' | 'ready' | 'attention';
+/** Unused, admin of no Page, and nothing needing attention: what a restore picker offers first. */
+function isReady(group: BackupGroup, flagged: Set<string>): boolean {
+  return !!group.uid && isUnused(bestBackup(group)) && !flagged.has(group.uid);
+}
+const RESTORE_FILTERS: { value: RestoreFilter; label: string; test: (group: BackupGroup, flagged: Set<string>) => boolean }[] = [
+  { value: 'ready', label: 'Ready to use', test: isReady },
   { value: 'all', label: 'All', test: () => true },
   { value: 'in_use', label: 'In use', test: group => !!group.backups[0]?.in_use },
   { value: 'with_account', label: 'Has an account', test: group => !!group.backups[0]?.in_use?.account },
@@ -1282,7 +1287,21 @@ const RESTORE_FILTERS: { value: RestoreFilter; label: string; test: (group: Back
   { value: 'phone_account', label: 'Account on a phone', test: group => !!group.backups[0]?.in_use?.account && group.backups[0].in_use.surface === 'phone' },
   { value: 'on_phone_no_account', label: 'On a phone, no account', test: group => !!group.backups[0]?.in_use && !group.backups[0].in_use.account },
   { value: 'unused', label: 'Unused', test: group => isUnused(bestBackup(group)) },
+  { value: 'attention', label: 'Needs attention', test: (group, flagged) => !!group.uid && flagged.has(group.uid) },
 ];
+
+/** UIDs of identities needing attention, from the Library: null until read, and while it can't be. */
+function useFlaggedIdentities(): { flagged: Set<string> | null; failed: boolean } {
+  const [flagged, setFlagged] = useState<Set<string> | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let current = true;
+    fetchIdentityLibrary().then(found => { if (current) setFlagged(new Set(found.identities.filter(row => row.flagged).map(row => row.uid))); })
+      .catch(() => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, []);
+  return { flagged, failed };
+}
 
 /** One row per identity with its backups, newest first. Backups with no known identity are listed by file. */
 function groupBackups(backups: OwnBackup[]): BackupGroup[] {
@@ -1310,6 +1329,7 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
   onClose: () => void; onStarted: (status: RestoreManyStatus) => void;
 }) {
   const [backups, setBackups] = useState<OwnBackup[] | null>(null);
+  const { flagged, failed: attentionError } = useFlaggedIdentities();
   // Users taken out of this run.
   const [removed, setRemoved] = useState<Set<number>>(new Set());
   const rows = users.filter(user => !removed.has(user.user_id));
@@ -1340,15 +1360,17 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
   }, [groups, phoneUsers, tickedKey]);
   const hiddenCount = groups.length - offered.length;
 
-  // To start with, each user gets an identity nobody uses, in name order.
+  // To start with, each user gets an identity nobody uses, that admins no Page and needs no
+  // attention, in name order. Until attention is known nothing is filled in.
   const fill = (only: PhoneIdentityRow[], current: Record<number, string>) => {
+    if (!flagged) return current;
     const taken = new Set(Object.values(current).filter(Boolean));
-    const free = offered.filter(group => !!group.uid && isUnused(bestBackup(group)) && !taken.has(group.key));
+    const free = offered.filter(group => isReady(group, flagged) && !taken.has(group.key));
     const next = { ...current };
     for (const user of only) if (!next[user.user_id]) { const group = free.shift(); if (group) next[user.user_id] = group.key; }
     return next;
   };
-  useEffect(() => { if (backups) setTargets(current => fill(users, current)); }, [backups]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (backups && flagged) setTargets(current => fill(users, current)); }, [backups, flagged]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const groupOf = (userId: number) => groupByKey.get(targets[userId]) ?? null;
   const missing = rows.filter(user => !groupOf(user.user_id));
@@ -1386,13 +1408,14 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
     const backup = bestBackup(group);
     const use = backup.in_use;
     const pages = adminOf(backup);
+    const attention = !!group.uid && !!flagged?.has(group.uid);
     return {
       value: group.key,
       label: `${group.name ?? (group.uid ? 'Name unknown' : group.backups[0].filename)}${group.uid ? ` · ${group.uid}` : ''}`
         + (use ? ` · ${use.account ? `${use.account.name}, ` : ''}${use.where ?? 'in use'}` : pages ? '' : ' · unused')
-        + (pages ? ` · ${pages}` : ''),
+        + (pages ? ` · ${pages}` : '') + (attention ? ' · needs attention' : ''),
     };
-  }), [offered]);
+  }), [offered, flagged]);
   const rowsKey = rows.map(user => user.user_id).join(',');
   const rowOptions = useMemo(() => {
     const ids = rowsKey ? rowsKey.split(',').map(Number) : [];
@@ -1432,7 +1455,7 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
       </div>}
       {backups && missing.length > 0 && <div className="flex flex-wrap items-center gap-2 text-zinc-500">
         <p className="flex-1">{missing.length} user{missing.length === 1 ? ' has' : 's have'} no identity chosen.</p>
-        <Button size="sm" variant="outline" onClick={() => setTargets(current => fill(missing, current))}>Fill with unused identities</Button>
+        <Button size="sm" variant="outline" disabled={!flagged} onClick={() => setTargets(current => fill(missing, current))}>Fill with unused identities</Button>
         {missing.length < rows.length && <Button size="sm" variant="outline"
           onClick={() => setRemoved(current => new Set([...current, ...missing.map(user => user.user_id)]))}>
           <X className="mr-1.5 h-3.5 w-3.5" />Leave them out</Button>}
@@ -1440,6 +1463,8 @@ function RestoreUsersDialog({ phone, users, phoneUsers, onClose, onStarted }: {
       {removed.size > 0 && <p className="text-[11px] text-zinc-500">
         {removed.size} user{removed.size === 1 ? '' : 's'} left out.{' '}
         <button type="button" className="text-blue-300 underline-offset-2 hover:underline" onClick={() => setRemoved(new Set())}>Put them back</button></p>}
+      {attentionError && <p className="text-[11px] text-amber-300">
+        Could not read which identities need attention, so none were filled in. Choose each one yourself.</p>}
       {hiddenCount > 0 && <p className="text-[11px] text-zinc-500">
         {hiddenCount} identit{hiddenCount === 1 ? 'y is' : 'ies are'} not listed: already on another user of this phone.</p>}
       <ul className="list-disc space-y-1 pl-4 text-zinc-400">
@@ -1505,7 +1530,11 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
   const { showToast } = useAppDialog();
   const [backups, setBackups] = useState<OwnBackup[] | null>(null);
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<RestoreFilter>('all');
+  const [filter, setFilter] = useState<RestoreFilter>('ready');
+  const { flagged: flaggedOrNull, failed: attentionError } = useFlaggedIdentities();
+  // Until attention is known, nothing counts as ready: a flagged identity is never offered first.
+  const flagged = useMemo(() => flaggedOrNull ?? new Set<string>(), [flaggedOrNull]);
+  const attentionKnown = !!flaggedOrNull;
   const [uid, setUid] = useState('');
   const [backupId, setBackupId] = useState('');
   const [preview, setPreview] = useState<RestorePreview | null>(null);
@@ -1534,11 +1563,13 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
   const shown = useMemo(() => {
     const needle = search.trim().toLowerCase();
     const test = RESTORE_FILTERS.find(item => item.value === filter)!.test;
-    return offered.filter(group => test(group) && (!needle || [group.name, group.uid, group.backups[0]?.in_use?.account?.name, group.backups[0]?.filename]
+    if (filter === 'ready' && !attentionKnown) return [];
+    return offered.filter(group => test(group, flagged) && (!needle || [group.name, group.uid, group.backups[0]?.in_use?.account?.name, group.backups[0]?.filename]
       .some(value => value?.toLowerCase().includes(needle))));
-  }, [offered, search, filter]);
+  }, [offered, search, filter, flagged, attentionKnown]);
   const counts = useMemo(() => Object.fromEntries(RESTORE_FILTERS.map(item =>
-    [item.value, offered.filter(item.test).length])) as Record<RestoreFilter, number>, [offered]);
+    [item.value, item.value === 'ready' && !attentionKnown ? 0 : offered.filter(group => item.test(group, flagged)).length])) as Record<RestoreFilter, number>,
+    [offered, flagged, attentionKnown]);
   const filterLabel = RESTORE_FILTERS.find(item => item.value === filter)!.label;
   const chosen = groups.find(group => group.key === uid) ?? null;
 
@@ -1608,6 +1639,7 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
           const use = group.backups[0]?.in_use;
           const pages = adminOf(bestBackup(group));
           const here = !!group.uid && user.identity?.uid === group.uid;
+          const attention = !!group.uid && flagged.has(group.uid);
           return <button key={group.key} type="button" role="option" aria-selected={uid === group.key} onClick={() => choose(group.key)}
             className={`flex w-full items-center gap-3 border-b border-zinc-800/70 px-3 py-2 text-left last:border-b-0 hover:bg-zinc-800/60 ${uid === group.key ? 'bg-blue-500/15' : ''}`}>
             <div className="min-w-0 flex-1">
@@ -1619,10 +1651,14 @@ function RestoreIntoUserDialog({ phone, user, onPhone, onClose, onStarted }: {
                 : use ? <span className="text-amber-300">{use.account ? `${use.account.name} · ` : ''}{use.where ?? 'In use'}</span>
                   : <span className="text-zinc-500">No account</span>}
               {pages && <span className="block max-w-56 truncate text-amber-200/90" title={pages}>{pages}</span>}
+              {attention && <span className="block text-amber-300">Needs attention</span>}
             </span>
           </button>;
         })}
-        {shown.length === 0 && <p className="px-3 py-2 text-zinc-500">
+        {filter === 'ready' && !attentionKnown && !attentionError && <p className="px-3 py-2 text-zinc-500">Checking which identities need attention…</p>}
+        {filter === 'ready' && attentionError && <p className="px-3 py-2 text-amber-300">
+          Could not read which identities need attention. Choose another filter to pick one yourself.</p>}
+        {shown.length === 0 && (filter !== 'ready' || attentionKnown) && <p className="px-3 py-2 text-zinc-500">
           No identities match{search.trim() ? ` “${search.trim()}”` : ''}{filter === 'all' ? '' : ` in “${filterLabel}”`}.</p>}
       </div>}
       {elsewhereOnPhone.length > 0 && <p className="text-[11px] text-zinc-500"

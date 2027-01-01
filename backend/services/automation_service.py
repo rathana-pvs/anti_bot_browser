@@ -465,8 +465,19 @@ async def _terminate_owned_worker(profile_id, token):
     record["lifecycle_active"] = False
 
 
+def _owned_worker_alive(profile_id, token) -> bool:
+    """This manager still runs the worker that holds `token` for the profile."""
+    record = active_automation_tasks.get(profile_id)
+    # A worker already marked stale is being stopped; let recovery finish it.
+    if not record or record.get("container_owner_token") != token or record.get("status") != "running":
+        return False
+    proc = record.get("process")
+    return bool(proc is not None and proc.returncode is None)
+
+
 async def cleanup_orphaned_automation_containers(force: bool = False) -> dict:
-    await lifecycle.recover(_stop_container_with_retries, _terminate_owned_worker, force=force)
+    await lifecycle.recover(_stop_container_with_retries, _terminate_owned_worker, force=force,
+                            worker_alive=_owned_worker_alive)
     return {"remaining": len(lifecycle.snapshot())}
 
 
@@ -1162,9 +1173,10 @@ async def _execute_queue_item_inner(execution_id: str, scheduler_kind: str = "pu
         asyncio.create_task(_delayed_dispatch(100))
         return {"success": False, "status": "skipped_unsupported", "error": reason}
 
-    if target_post.get("type") == "warming" and (target_post.get("warming_options") or {}).get("switch_page"):
-        # Switch to Page has only a phone flow; never let it fall through to a plain PC warm-up.
-        reason = "Switch to Page runs on phone accounts only."
+    phone_only = (target_post.get("warming_options") or {}) if target_post.get("type") == "warming" else {}
+    if phone_only.get("switch_page") or phone_only.get("check_followers"):
+        # Switch to Page and Check followers have only a phone flow; never let them fall through to a PC warm-up.
+        reason = ("Switch to Page" if phone_only.get("switch_page") else "Check followers") + " runs on phone accounts only."
         with _QUEUE_IO_LOCK:  # read and save as one step (see with_queue_claim_lock)
             queue = load_queue_for(execution_id)
             match = find_queue_execution(queue, execution_id)
@@ -2133,6 +2145,9 @@ async def dispatch_pending_queue():
                     continue
                 if await asyncio.to_thread(android_devices.phone_offline, serial):
                     # An unplugged phone: its jobs wait, unclaimed, until ADB sees it again.
+                    continue
+                if android_devices.phone_starting(serial):
+                    # A phone that just restarted: the next claim after the cached answer asks it again.
                     continue
                 phone_slot = "preparer" if standalone_warming else "publisher"
                 # A phone job takes none of this PC's slots: only its account being busy holds it back.

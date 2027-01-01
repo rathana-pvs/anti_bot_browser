@@ -52,6 +52,8 @@ export interface PixelImageMatch {
   usb: boolean;
   /** An `su` is on the phone now (the Magisk app alone does not count). */
   magisk_root: boolean;
+  /** `adb root` can work here (Rooted debugging, a debuggable build, or ADB already root). */
+  adb_root_possible?: boolean;
   /** The gallery markers are off (Fix gallery is in place); null when the phone could not be asked. */
   gallery_fixed: boolean | null;
   /** The Magisk app's version code on the phone; null when it is not installed. */

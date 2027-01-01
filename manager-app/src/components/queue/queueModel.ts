@@ -45,7 +45,7 @@ export function itemKind(item: QueueExecutionItem): Exclude<QueueTypeFilter, 'al
 export function kindLabel(item: QueueExecutionItem) {
   switch (itemKind(item)) {
     case 'live': return 'Live';
-    case 'warming': return item.warming_options?.page_info ? 'Page info' : item.warming_options?.add_email ? 'Update email' : item.warming_options?.create_page ? 'Create Page' : item.warming_options?.switch_page ? 'Switch to Page' : 'Warm-up';
+    case 'warming': return item.warming_options?.page_info ? 'Page info' : item.warming_options?.add_email ? 'Update email' : item.warming_options?.create_page ? 'Create Page' : item.warming_options?.switch_page ? 'Switch to Page' : item.warming_options?.check_followers ? 'Check followers' : 'Warm-up';
     case 'reel': return 'Reel';
     default: return isVideoFile(item.media_file) ? 'Feed video' : item.media_file ? 'Photo' : 'Text post';
   }
@@ -160,6 +160,7 @@ export function waitText(item: QueueExecutionItem): string | null {
     case 'prepared': return 'Warm-up done · waiting for a publishing slot';
     case 'paused': return 'Batch paused · starts after you resume it';
     case 'phone_rooted': return 'Waiting · ADB on the phone runs as root; turn off Rooted debugging';
+    case 'phone_starting': return 'Waiting · the phone is still starting up after a restart';
     case 'phone_offline': return 'Waiting · the phone is not connected; if it is still away when the rest of the batch is done, this job is skipped';
     default: return null;
   }

@@ -16,6 +16,7 @@ the account and phone locks and has checked the account's network before startin
   phone_runner.py --serial S --user 11 --task add_email --plan FILE   (add and confirm a new email)
   phone_runner.py --serial S --user 11 --task create_page --plan FILE (create a Page, switch into it)
   phone_runner.py --serial S --user 11 --task switch_page        (switch from the profile into its first Page)
+  phone_runner.py --serial S --user 11 --task check_followers    (read the Page's followers once, no browsing)
 """
 
 import argparse
@@ -39,7 +40,7 @@ from engine.resource_signal import read_signal, read_yield  # noqa: E402
 from engine.runtime_paths import runtime_root  # noqa: E402
 from phone.device import PhoneDevice  # noqa: E402
 from phone.flows import PostItem  # noqa: E402
-from phone.job import run_comment, run_get_ready, run_home_icon, run_post, run_recheck, run_warming  # noqa: E402
+from phone.job import run_comment, run_followers_check, run_get_ready, run_home_icon, run_post, run_recheck, run_warming  # noqa: E402
 from phone.email_update import run_email_update  # noqa: E402
 from phone.page_create import run_page_create  # noqa: E402
 from phone.page_info import run_page_info  # noqa: E402
@@ -72,6 +73,8 @@ async def main(args) -> dict:
                                          dry_run=args.dry_run)
         if args.task == "switch_page":
             return await run_page_switch(device, emit)
+        if args.task == "check_followers":
+            return await run_followers_check(device, emit)
         if args.task == "warming":
             started = time.time()
             return await run_warming(device, normalize_warming_options(json.loads(args.warming_options)), emit,
@@ -93,7 +96,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Phone job runner")
     parser.add_argument("--serial", required=True)
     parser.add_argument("--user", type=int, required=True, help="Android user of the account")
-    parser.add_argument("--task", required=True, choices=["photo", "reel", "comment", "recheck", "get_ready", "home_icon", "warming", "page_info", "add_email", "create_page", "switch_page"])
+    parser.add_argument("--task", required=True, choices=["photo", "reel", "comment", "recheck", "get_ready", "home_icon", "warming", "page_info", "add_email", "create_page", "switch_page", "check_followers"])
     parser.add_argument("--kind", choices=["photo", "reel"], default="photo", help="comment task: the post's kind")
     parser.add_argument("--media")
     parser.add_argument("--caption", default="")

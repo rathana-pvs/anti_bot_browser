@@ -48,7 +48,7 @@ def pair(root, product="cheetah", build=BUILD, partition="init_boot"):
 
 class Phone:
     def __init__(self, product="cheetah", build=BUILD, fingerprint=None):
-        self.commands = []
+        self.commands, self.adb_root = [], False
         self.output = "\n".join(["manufacturer=Google", f"product={product}", f"build_id={build}",
                                  "android_version=17", "slot=_a", "flash_locked=0",
                                  "fingerprint=" + (fingerprint or f"google/{product}/{product}:17/{build}/123:user/release-keys")])
@@ -62,6 +62,10 @@ class Phone:
 
     def root_signs(self, serial):
         return {"rooted": False, "reasons": []}
+
+    def adb_root_possible(self, serial):
+        return self.adb_root
+
 
 
 def test_import_copies_and_deduplicates_without_depending_on_source(images):

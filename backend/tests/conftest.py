@@ -51,6 +51,10 @@ def phones_not_rooted(monkeypatch):
     from backend.services import android_devices
     monkeypatch.setattr(android_devices, "adb_root_active", lambda serial, client=None: False)
     monkeypatch.setattr(android_devices, "_root_cache", {})
+    # Nor whether the phone is still starting up: a test's phone has long finished booting.
+    monkeypatch.setattr(android_devices, "phone_startup_state", lambda serial, client=None: None)
+    monkeypatch.setattr(android_devices, "_starting_cache", {})
+    monkeypatch.setattr(android_devices, "_starting_seen", {})
     # Nor the connection check, which lists this machine's real phones: a test's phone is never unplugged
     # unless the test says so.
     monkeypatch.setattr(android_devices, "phone_connected_now", lambda serial, client=None: None)
