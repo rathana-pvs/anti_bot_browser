@@ -64,6 +64,8 @@ class FilesPhone(FakePhone):
     def __init__(self, files=None, **kwargs):
         super().__init__(**kwargs)
         self.fs: dict[int, dict[str, bytes]] = {11: dict(OLD if files is None else files), 10: {}, 12: {}}
+        # Top folders that exist on a user but hold no file (a freshly cleaned or reinstalled user).
+        self.empty_tops: dict[int, set[str]] = {}
         self.remote: dict[str, bytes] = {}
         self.fail_extract = 0          # the next N payload extractions fail
         self.corrupt_after_extract = 0  # the next N extractions write a wrong byte
@@ -124,7 +126,8 @@ class FilesPhone(FakePhone):
                 return run_script(self, serial, script)
             path = script.split("test -d ")[1].split(" ")[0].strip("'")
             user, top = self._user(path), path.rsplit("/", 1)[1]
-            return "yes" if any(name.startswith(top + "/") for name in self.fs[user]) else ""
+            present = any(name.startswith(top + "/") for name in self.fs[user]) or top in self.empty_tops.get(user, set())
+            return "yes" if present else ""
         if command[0] == "tar" and command[1] == "-cf":
             self.calls.append(("snapshot", command[2]))
             data_dir, tops = command[command.index("-C") + 1], command[command.index("-C") + 2:]
@@ -318,6 +321,17 @@ def test_a_user_without_facebook_data_gets_the_backup_and_no_snapshot(tmp_path):
     out, restored = run_restore(phone, tmp_path, hybrid_archive(NEW))
     assert phone.fs[11] == NEW and restored["snapshot"] is False
     assert restore_op.read_snapshot(out) == {"had_data": False, "user_id": 11, "user_serial": 111, "sha256": None, "size": 0}
+
+
+def test_a_cleaned_user_with_empty_data_folders_restores_without_a_snapshot(tmp_path):
+    # A freshly cleaned (or reinstalled) user: Facebook's top folders exist but hold no file. The
+    # snapshot must treat that as "no data to save" instead of failing with "The backup has no app files".
+    phone = FilesPhone(files={})
+    phone.empty_tops[11] = {"databases", "files"}
+    out, restored = run_restore(phone, tmp_path, hybrid_archive(NEW))
+    assert phone.fs[11] == NEW and restored["snapshot"] is False
+    assert restore_op.read_snapshot(out) == {"had_data": False, "user_id": 11, "user_serial": 111, "sha256": None, "size": 0}
+    assert restore_op.read_state(out) == {"stage": "verified", "data_changed": True}
 
 
 def test_rolling_back_a_user_that_had_no_data_empties_it_again(tmp_path):

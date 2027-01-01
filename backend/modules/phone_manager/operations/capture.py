@@ -163,9 +163,12 @@ def _folders_size(client: AdbClient, serial: str, paths: list[str]) -> int:
     return total
 
 
-def _repackage(source: Path, destination: Path) -> None:
+def _repackage(source: Path, destination: Path, *, allow_empty: bool = False) -> bool:
     """Hybrid's archive format: one gzip tar with entries under data/data/<package>/. A unique gzip
-    name keeps every capture a separate version, even when nothing changed."""
+    name keeps every capture a separate version, even when nothing changed. Returns whether the
+    archive holds any app file. A backup with none is rejected, unless `allow_empty`: a user whose
+    Facebook data folders exist but hold no file (a freshly cleaned or reinstalled user) then gives
+    False, so the caller can treat it as having no data instead of failing."""
     total = 0
     with open(destination, "wb") as raw:
         os.chmod(destination, 0o600)
@@ -184,8 +187,10 @@ def _repackage(source: Path, destination: Path) -> None:
     if destination.stat().st_size > MAX_COMPRESSED:
         raise CaptureFailed("The compressed backup is larger than the library's 128 MiB limit.")
     with tarfile.open(destination) as check:
-        if not any(member.isfile() for member in check):
-            raise CaptureFailed("The backup has no app files.")
+        has_files = any(member.isfile() for member in check)
+    if not has_files and not allow_empty:
+        raise CaptureFailed("The backup has no app files.")
+    return has_files
 
 
 def copy_out(client: AdbClient, serial: str, user_id: int, work: Path, archive: Path, progress: Progress,
@@ -238,9 +243,14 @@ def copy_out(client: AdbClient, serial: str, user_id: int, work: Path, archive: 
             raise CaptureFailed("The copy from the phone did not match; nothing was saved.")
         progress("packing", "Packing the backup")
         try:
-            _repackage(local, archive)
+            has_files = _repackage(local, archive, allow_empty=allow_empty)
         finally:
             local.unlink(missing_ok=True)
+        if not has_files:
+            # The folders were there but held no file (a cleaned or freshly reinstalled user). With
+            # allow_empty the caller wants False, not an empty archive, so drop what was written.
+            archive.unlink(missing_ok=True)
+            return False
     finally:
         try:
             client.shell(serial, "rm", "-rf", remote)
