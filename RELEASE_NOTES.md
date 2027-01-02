@@ -1,3 +1,13 @@
+# Version 4.5.6
+
+- **Page Manager in Web access.** The Pages list can now be opened from
+  another device through Web access, like Phone Manager.
+- **Export Pages from a browser.** In Web access, Export downloads the CSV
+  file directly. The desktop app still saves it into a folder you choose.
+
+Includes everything in 4.5.5. This is a code-only update: it starts without
+Setup and repair.
+
 # Version 4.5.5
 
 - **Restoring into a cleaned phone user works.** A cleaned or freshly
