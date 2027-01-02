@@ -23,6 +23,8 @@ import { Spinner } from '../../components/ui/Spinner';
 import { useAppDialog } from '../../components/ui/AppDialogProvider';
 import { cn } from '../../components/ui/cn';
 import { pickFolder } from '../../services/pageInfo';
+import { isDesktopApp } from '../../services/desktopEnvironment';
+import { downloadText } from '../../services/api';
 import { cachedDevices, fetchDevices } from '../../services/devices';
 import type { AndroidDevice } from '../../types/device';
 
@@ -190,12 +192,14 @@ export function PagesPage({ active, focus, onOpenAccount }: {
   // Exports the Pages the list shows now (its search and filters apply), with all their admins.
   const exportShown = async () => {
     if (!visible.length) return;
-    const folder = await pickFolder(`Export ${plural(visible.length, 'Page')} to…`);
-    if (!folder) return;  // cancelled, or not in the desktop app
+    // The desktop app saves into a folder on this PC; a browser downloads the file.
+    const folder = isDesktopApp() ? await pickFolder(`Export ${plural(visible.length, 'Page')} to…`) : null;
+    if (isDesktopApp() && !folder) return;  // cancelled
     setTransferring('export');
     try {
       const all = visible.length === overview?.pages.length;
       const result = await exportPages(folder, all ? undefined : visible.map(page => page.page_id));
+      if (result.csv != null) downloadText(result.csv, result.path, 'text/csv');
       await showAlert(`${plural(result.pages, 'Page')} with ${plural(result.admins, 'admin')} saved to ${result.path}\n\n`
         + 'One row per Page and admin, with each admin\'s UID, account, device, proxy and backups. Import reads this same file. '
         + 'It holds no logins or cookies.',

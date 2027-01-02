@@ -37,7 +37,8 @@ class PageChanges(BaseModel):
 
 
 class PageExport(BaseModel):
-    folder: str
+    # A folder on this PC; None (a browser) returns the CSV text to download instead.
+    folder: Optional[str] = None
     # The Pages to export, in no particular order; None exports every Page.
     page_ids: Optional[list[str]] = None
 
@@ -92,6 +93,8 @@ def export_pages(body: PageExport) -> dict:
     """Writes the Pages, one row per Page and admin with where each admin is, into a CSV file in the
     chosen folder. Import reads the same file."""
     try:
+        if body.folder is None:
+            return transfer.export_as_text(body.page_ids)
         return transfer.export_to_folder(Path(body.folder), body.page_ids)
     except PageError as error:
         raise _refused(error) from error

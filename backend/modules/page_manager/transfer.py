@@ -170,6 +170,14 @@ def export_to_folder(folder: Path, page_ids: list[str] | None = None) -> dict[st
             "admins": sum(1 for page in data["pages"] for admin in page["admins"] if admin.get("uid"))}
 
 
+def export_as_text(page_ids: list[str] | None = None) -> dict[str, Any]:
+    """The same CSV as `export_to_folder`, returned for a browser to download; `path` is its file name."""
+    data = export_data(page_ids)
+    return {"path": f"facebook-pages-{datetime.now().strftime('%Y-%m-%d-%H%M')}.csv",
+            "csv": "\ufeff" + to_csv(data), "pages": len(data["pages"]),
+            "admins": sum(1 for page in data["pages"] for admin in page["admins"] if admin.get("uid"))}
+
+
 # --- import ---------------------------------------------------------------------------------------
 
 def _text_or_none(value: Any) -> str | None:

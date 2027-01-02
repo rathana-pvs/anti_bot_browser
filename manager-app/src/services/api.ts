@@ -971,6 +971,18 @@ export async function deleteSelectedProxies(proxyIds: string[]): Promise<ProxyDe
   return res.json();
 }
 
+/** Has the browser download the text as a file. */
+export function downloadText(contents: string, filename: string, type = 'text/plain'): void {
+  const url = URL.createObjectURL(new Blob([contents], { type }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 /** Saves the text to Downloads and returns where it went. */
 export async function saveProxyList(contents: string): Promise<string> {
   if (isDesktopApp()) return invoke<string>('save_proxy_list', { contents });

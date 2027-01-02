@@ -188,10 +188,11 @@ export const setWorkingPage = (profileId: string, pageId: string | null) =>
   send<{ profile_id: string; page_id: string | null }>(`/accounts/${encodeURIComponent(profileId)}/page`, 'PUT',
     { page_id: pageId }, "Could not change the account's Page");
 
-export interface PagesExportResult { path: string; pages: number; admins: number }
+export interface PagesExportResult { path: string; pages: number; admins: number; csv?: string | null }
 /** Writes the Pages (all when `pageIds` is left out) into one .csv in `folder`: a row per Page and admin, with
- *  the admin's UID and where it is. Import reads the same file. */
-export const exportPages = (folder: string, pageIds?: string[]) =>
+ *  the admin's UID and where it is. Import reads the same file. With no folder (a browser), the .csv text comes
+ *  back in `csv` and `path` is its file name. */
+export const exportPages = (folder: string | null, pageIds?: string[]) =>
   send<PagesExportResult>('/pages/export', 'POST', { folder, page_ids: pageIds ?? null }, 'Could not export the Pages');
 
 export interface PagesImportResult {
